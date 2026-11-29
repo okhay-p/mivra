@@ -169,6 +169,13 @@
       "when": 1795968256151,
       "tag": "0023_low_wiccan",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "6",
+      "when": 1795976014072,
+      "tag": "0024_windy_annihilus",
+      "breakpoints": true
     }
   ]
 }

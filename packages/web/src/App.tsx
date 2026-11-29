@@ -61,6 +61,8 @@ interface SessionStart {
   message?: string;
   /** Uploaded to the session. */
   file?: File;
+  /** Documents already uploaded to the session, shown with the first message. */
+  documentIds?: string[];
   /** Put in the message box, unsent. */
   input?: string;
 }
@@ -102,7 +104,7 @@ export function App() {
     setPane({ kind: "session", id: session.id });
   };
 
-  const startedCourse = ({ session, goal }: StartedCourse) => openStarted(session, { message: goal });
+  const startedCourse = ({ session, goal, documentIds }: StartedCourse) => openStarted(session, { message: goal, documentIds });
 
   const savedDraft = (session: Session, begin: Omit<SessionStart, "sessionId">) => {
     setDraftText("");
@@ -835,7 +837,7 @@ function Chat({
     started.current = true;
     onStartUsed();
     if (start.file) void upload(start.file);
-    if (start.message) void sendMessage({ text: start.message }, { body: { documentIds: [] } });
+    if (start.message) void sendMessage({ text: start.message }, { body: { documentIds: start.documentIds ?? [] } });
   }, [start, initialMessages.length, onStartUsed, sendMessage, upload]);
 
   useEffect(() => {

@@ -1540,8 +1540,8 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
       return c.body(null, 204);
     })
     .openapi(startCourse, (c) => {
-      const { goal, kind } = c.req.valid("json");
-      const { course, session } = store.createCourse(goal, kind);
+      const { goal, kind, placementDepth } = c.req.valid("json");
+      const { course, session } = store.createCourse(goal, kind, placementDepth);
       return c.json({ course: toCourseJson(course, store, lessons), session: toSessionJson({ ...session, courseId: course.id }) }, 201);
     })
     .openapi(listCourses, (c) => c.json(courseSummaries(store, lessons).map(toCourseSummaryJson), 200))
