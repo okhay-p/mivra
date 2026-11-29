@@ -15,6 +15,7 @@ import {
   type ResolvedCitation,
 } from "@mivra/protocol";
 import type { UIMessage, UIMessageChunk } from "ai";
+import { extractNoteSections } from "../notes/parse.js";
 import type { NoteStore } from "../store/note-store.js";
 import type { SessionStore } from "../store/session-store.js";
 
@@ -98,13 +99,14 @@ export function citationStreamFilter(shown: ReadonlySet<string>): TransformStrea
   });
 }
 
-const MAX_PASSAGE_CHARS = 2400;
+/** Generous safety cap so multi-chunk pages and long note sections keep the cited passage intact. */
+const MAX_PASSAGE_CHARS = 50_000;
 const clip = (text: string) => (text.length <= MAX_PASSAGE_CHARS ? text : `${text.slice(0, MAX_PASSAGE_CHARS).replace(/[\uD800-\uDBFF]$/, "")}…`);
 const headingLabel = (heading: string | null) => (heading ? heading.split(" > ").join(" › ") : undefined);
 
 export interface CitationSources {
   store: Pick<SessionStore, "findDocument" | "documentPageChunks">;
-  notes?: Pick<NoteStore, "findNote" | "noteChunks">;
+  notes?: Pick<NoteStore, "findNote">;
 }
 
 /**
@@ -119,15 +121,33 @@ export function resolveCitations({ store, notes }: CitationSources, refs: string
       const document = store.findDocument(parsed.documentId);
       if (!document) return { ref, status: "missing", kind: "doc" };
       const locator = `${document.kind === "pptx" ? "Slide" : "Page"} ${parsed.page}`;
-      const chunks = store.documentPageChunks(document.id, parsed.page, 50);
+      const chunks = store.documentPageChunks(document.id, parsed.page, 200);
       const text = chunks.map((c) => c.text).join("\n\n").trim();
       return text ? { ref, status: "ok", kind: "doc", source: document.filename, locator, text: clip(text) } : { ref, status: "changed", kind: "doc", source: document.filename, locator };
     }
     const note = notes?.findNote(parsed.noteId);
     if (!note) return { ref, status: "missing", kind: "note" };
-    const under = notes!.noteChunks(note.id).filter((c) => headingKey(c.heading) === parsed.headingKey);
-    const text = under.map((c) => c.text).join("\n\n").trim();
-    const locator = headingLabel(under[0]?.heading ?? null);
+    // Resolve against parsed heading sections directly, independent of retrieval chunk packing.
+    // A parent heading includes its subsections so a citation on a packed parent chunk still shows its child text.
+    const sections = extractNoteSections(note.body).sections;
+    const direct = sections.filter((s) => headingKey(s.heading) === parsed.headingKey);
+    const matchedHeading = direct[0]?.heading;
+    const under =
+      direct.length === 0
+        ? []
+        : matchedHeading === null
+          ? direct
+          : sections.filter((s) => s.heading === matchedHeading || (s.heading !== null && s.heading.startsWith(`${matchedHeading} > `)));
+    const text = under
+      .map((s) => {
+        const body = s.text || (s.heading?.split(" > ").at(-1) ?? "");
+        if (!body) return "";
+        return s.heading && s.heading !== matchedHeading ? `${headingLabel(s.heading)}\n${body}` : body;
+      })
+      .filter(Boolean)
+      .join("\n\n")
+      .trim();
+    const locator = headingLabel(matchedHeading ?? null);
     if (!text) return { ref, status: "changed", kind: "note", source: note.title };
     return { ref, status: "ok", kind: "note", source: note.title, ...(locator ? { locator } : {}), text: clip(text) };
   });

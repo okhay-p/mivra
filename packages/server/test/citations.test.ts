@@ -245,4 +245,36 @@ describe("resolveCitations", () => {
     // Without a note store, a note ref has nothing to resolve against.
     expect(resolveCitations({ store }, [FAKE_NOTE])).toEqual([{ ref: FAKE_NOTE, status: "missing", kind: "note" }]);
   });
+
+  it("resolves unchanged note headings even when shortening an earlier section repacks them into one chunk", async () => {
+    const { db, importVault, resolve } = setup();
+    const longA = "Section A intro. ".repeat(120);
+    const bodyB = "Unchanged section B holds the key invariant.";
+    const importId = await importVault([{ path: "CS/Pack.md", text: `# Section A\n${longA}\n## Section B\n${bodyB}\n` }]);
+    const noteId = db.select().from(notesTable).all().find((n) => n.path === "CS/Pack.md")!.id;
+    const refB = noteCitationRef(noteId, "Section A > Section B");
+    expect((await resolve([refB]))[0]).toMatchObject({ status: "ok", locator: "Section A › Section B", text: bodyB });
+
+    // Shortening Section A causes chunk packing to fold Section B into A's chunk; B's receipt still resolves.
+    await importVault([{ path: "CS/Pack.md", text: `# Section A\nShort A.\n## Section B\n${bodyB}\n` }], importId);
+    expect((await resolve([refB]))[0]).toMatchObject({ status: "ok", locator: "Section A › Section B", text: bodyB });
+  });
+
+  it("preserves later chunks on a long multi-chunk page without clipping at 2,400 chars", () => {
+    const db = openDb(":memory:");
+    const store = createSessionStore(db);
+    const session = store.createSession();
+    const doc = store.createDocument(
+      { sessionId: session.id, filename: "Long.pdf", kind: "pdf", byteSize: 5000, textChars: 5000, pageCount: 1, pagesWithText: 1 },
+      [
+        { page: 1, seq: 0, text: "A".repeat(1600) },
+        { page: 1, seq: 1, text: "B".repeat(1600) },
+        { page: 1, seq: 2, text: "The crucial theorem appears in chunk three." },
+      ],
+      5,
+    );
+    const [resolved] = resolveCitations({ store }, [documentCitationRef(doc.id, 1)]);
+    expect(resolved).toMatchObject({ status: "ok", kind: "doc", locator: "Page 1" });
+    expect(resolved!.text).toContain("The crucial theorem appears in chunk three.");
+  });
 });
