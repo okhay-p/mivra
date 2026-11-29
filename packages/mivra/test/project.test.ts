@@ -760,4 +760,102 @@ describe("a project course on another computer's Mivra", () => {
     child.kill("SIGTERM");
     expect(await exited).toBe(0);
   }, 60_000);
+
+  it("check --watch queues a follow-up check when a file is saved while the initial check is still in flight", async ({ expect, onTestFinished }) => {
+    const dataDir = tempDir("mivra-watch-inflight-");
+    const checks: { results: { stdout: string }[] }[] = [];
+    let activePosts = 0;
+    let maxActivePosts = 0;
+    let firstPostArrived: (() => void) | undefined;
+    const firstPostSeen = new Promise<void>((resolve) => {
+      firstPostArrived = resolve;
+    });
+    let releaseFirstPost: (() => void) | undefined;
+    const firstPostGate = new Promise<void>((resolve) => {
+      releaseFirstPost = resolve;
+    });
+
+    const server = createServer(async (req, res) => {
+      const send = (status: number, body: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+      if (req.url === "/api/health") return send(200, { ok: true });
+      if (req.headers.authorization !== "Bearer fake-token") return send(401, { error: "Unauthorized" });
+      if (req.method === "GET" && req.url === "/api/courses/course-1/milestone") {
+        return send(200, {
+          courseId: "course-1",
+          lessonId: "lesson-1",
+          artifactId: "artifact-1",
+          position: 1,
+          title: "Inflight watch",
+          checkType: "tests",
+          revision: "0123456789abcdef",
+          since: null,
+          cases: [{ name: "basic", input: "hi", compare: "stdout" }],
+        });
+      }
+      if (req.method === "POST" && req.url === "/api/artifacts/artifact-1/checks") {
+        let raw = "";
+        req.setEncoding("utf8").on("data", (c: string) => (raw += c));
+        await new Promise<void>((resolve) => req.on("end", resolve));
+        activePosts++;
+        maxActivePosts = Math.max(maxActivePosts, activePosts);
+        const body = JSON.parse(raw) as { results: { stdout: string }[] };
+        checks.push(body);
+        if (checks.length === 1) {
+          firstPostArrived?.();
+          await firstPostGate;
+        }
+        activePosts--;
+        const criterion = { passed: true, note: "Fine." };
+        return send(201, {
+          grade: { correct: true, passed: 1, total: 1, cases: [{ passed: true }] },
+          expected: [""],
+          review: { status: "done", review: { noHardCodedOutputs: criterion, concept: criterion, quality: criterion, summary: "Good.", suggestions: [], approved: true, judgedBy: "model", model: "fake:model" } },
+          passed: true,
+        });
+      }
+      send(404, { error: "Not found" });
+    });
+    const port = await freePort();
+    await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+    onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    writeFileSync(join(dataDir, "mivra.pid"), JSON.stringify({ pid: process.pid, port, url: `http://127.0.0.1:${port}`, startedAt: new Date().toISOString() }));
+    writeFileSync(join(dataDir, "auth-token"), "fake-token\n");
+
+    const repo = tempDir("mivra-watch-inflight-repo-");
+    writeFileSync(join(repo, "prog.mjs"), `console.log("v1");`);
+    linkFile(repo, { course: "course-1", run: `"${node}" prog.mjs` });
+
+    const child = spawn(node, [bin, "check", "--watch", "--approve"], {
+      cwd: repo,
+      env: { PATH: process.env.PATH, HOME: dataDir, MIVRA_DATA_DIR: dataDir },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    onTestFinished(() => {
+      if (child.exitCode === null) child.kill("SIGKILL");
+    });
+
+    // Wait until the initial check's POST (simulating a slow model review) is in flight.
+    await firstPostSeen;
+    expect(checks).toHaveLength(1);
+    expect(checks[0]!.results[0]!.stdout).toBe("v1");
+
+    // Save a new version while the initial check is still pending.
+    writeFileSync(join(repo, "prog.mjs"), `console.log("v2");`);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(checks).toHaveLength(1);
+
+    // Release the initial check; watch mode must automatically run the queued follow-up without overlapping.
+    releaseFirstPost?.();
+    const deadline = Date.now() + 15_000;
+    while (checks.length < 2) {
+      if (Date.now() > deadline) throw new Error("Timed out waiting for queued follow-up check");
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(checks[1]!.results[0]!.stdout).toBe("v2");
+    expect(maxActivePosts).toBe(1);
+
+    const exited = new Promise<number | null>((resolve) => child.once("close", resolve));
+    child.kill("SIGTERM");
+    expect(await exited).toBe(0);
+  }, 60_000);
 });

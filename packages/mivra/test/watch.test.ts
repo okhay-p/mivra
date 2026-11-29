@@ -1,5 +1,8 @@
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createWatchScheduler, isIgnoredEntry, isIgnoredPath } from "../src/watch.js";
+import { createWatchScheduler, isIgnoredEntry, isIgnoredPath, watchDirectory } from "../src/watch.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -113,5 +116,26 @@ describe("createWatchScheduler", () => {
     scheduler.stop();
     await vi.advanceTimersByTimeAsync(1_000);
     expect(runs).toBe(0);
+  });
+});
+
+describe("watchDirectory", () => {
+  it("warns once when the watched directory limit is reached", () => {
+    const root = mkdtempSync(join(tmpdir(), "mivra-watch-limit-"));
+    try {
+      mkdirSync(join(root, "a"), { recursive: true });
+      mkdirSync(join(root, "b"), { recursive: true });
+      mkdirSync(join(root, "c"), { recursive: true });
+      const warnings: string[] = [];
+      const watcher = watchDirectory(root, () => {}, {
+        maxDirs: 2,
+        onWarning: (msg) => warnings.push(msg),
+      });
+      watcher.close();
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("Watch limit reached (2 directories)");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

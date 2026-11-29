@@ -46,13 +46,38 @@ export interface DirectoryWatcher {
   close(): void;
 }
 
+export interface WatchDirectoryOptions {
+  /** Maximum number of directories to watch before warning and skipping deeper ones. */
+  maxDirs?: number;
+  /** Called at most once per reason when watch coverage is incomplete. */
+  onWarning?: (message: string) => void;
+}
+
 /**
  * Watches `root` and its non-ignored subdirectories without following symlinks. Calls `onChange` with the path
  * relative to `root` whenever a non-ignored file or folder changes.
  */
-export function watchDirectory(root: string, onChange: (relativePath: string) => void): DirectoryWatcher {
+export function watchDirectory(
+  root: string,
+  onChange: (relativePath: string) => void,
+  { maxDirs = MAX_WATCHED_DIRS, onWarning }: WatchDirectoryOptions = {},
+): DirectoryWatcher {
   const watchers = new Map<string, FSWatcher>();
   let closed = false;
+  let warnedLimit = false;
+  let warnedError = false;
+
+  const warnLimit = () => {
+    if (warnedLimit) return;
+    warnedLimit = true;
+    onWarning?.(`Watch limit reached (${maxDirs} directories); changes in deeper folders may not trigger automatic re-runs.`);
+  };
+
+  const warnError = () => {
+    if (warnedError) return;
+    warnedError = true;
+    onWarning?.(`Couldn't watch all directories in ${root}; some file changes may not trigger automatic re-runs.`);
+  };
 
   const removeDir = (dir: string) => {
     const existing = watchers.get(dir);
@@ -66,7 +91,11 @@ export function watchDirectory(root: string, onChange: (relativePath: string) =>
   };
 
   const addDir = (dir: string) => {
-    if (closed || watchers.has(dir) || watchers.size >= MAX_WATCHED_DIRS) return;
+    if (closed || watchers.has(dir)) return;
+    if (watchers.size >= maxDirs) {
+      warnLimit();
+      return;
+    }
     let watcher: FSWatcher;
     try {
       watcher = watch(dir, { persistent: true }, (_event, filename) => {
@@ -90,6 +119,7 @@ export function watchDirectory(root: string, onChange: (relativePath: string) =>
         if (!isIgnoredPath(rel)) onChange(rel || ".");
       });
     } catch {
+      warnError();
       return;
     }
     watcher.on("error", () => removeDir(dir));
@@ -97,7 +127,11 @@ export function watchDirectory(root: string, onChange: (relativePath: string) =>
   };
 
   const addTree = (dir: string) => {
-    if (closed || watchers.size >= MAX_WATCHED_DIRS) return;
+    if (closed) return;
+    if (watchers.size >= maxDirs) {
+      warnLimit();
+      return;
+    }
     addDir(dir);
     let entries;
     try {
@@ -106,9 +140,13 @@ export function watchDirectory(root: string, onChange: (relativePath: string) =>
       return;
     }
     for (const entry of entries) {
-      if (closed || watchers.size >= MAX_WATCHED_DIRS) return;
+      if (closed) return;
       if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
       if (isIgnoredEntry(entry.name)) continue;
+      if (watchers.size >= maxDirs) {
+        warnLimit();
+        return;
+      }
       addTree(join(dir, entry.name));
     }
   };

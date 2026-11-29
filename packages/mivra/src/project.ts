@@ -513,10 +513,13 @@ export async function check(
   }
 
   try {
+    // Start watching before the initial check runs so saves during a slow check or review queue a follow-up run.
+    if (!stopping) {
+      watcher = watchDirectory(root, () => scheduler.trigger(), { onWarning: (message) => io.err(message) });
+    }
     await scheduler.runNow();
     if (!stopping) {
       io.out(`\nWatching ${root} for changes… Press Ctrl+C to stop.`);
-      watcher = watchDirectory(root, () => scheduler.trigger());
       await done;
     }
     return 0;
