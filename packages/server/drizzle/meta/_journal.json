@@ -180,8 +180,15 @@
     {
       "idx": 25,
       "version": "6",
-      "when": 1795981645598,
-      "tag": "0025_strong_sentry",
+      "when": 1795978847848,
+      "tag": "0025_brief_rictor",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "6",
+      "when": 1795982525705,
+      "tag": "0026_greedy_sally_floyd",
       "breakpoints": true
     }
   ]

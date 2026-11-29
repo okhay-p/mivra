@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "a87df5c5-92fa-4eed-b441-f519967272de",
+  "id": "bec4f864-4e74-40e2-bd5b-5b715f8d6d7a",
   "prevId": "aa90f5d7-c20e-49de-bc52-e3f13c68558d",
   "tables": {
     "artifacts": {
@@ -2049,6 +2049,51 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
+    "review_sessions": {
+      "name": "review_sessions",
+      "columns": {
+        "session_id": {
+          "name": "session_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "concepts": {
+          "name": "concepts",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "review_sessions_session_id_sessions_id_fk": {
+          "name": "review_sessions_session_id_sessions_id_fk",
+          "tableFrom": "review_sessions",
+          "tableTo": "sessions",
+          "columnsFrom": [
+            "session_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
     "runs": {
       "name": "runs",
       "columns": {
@@ -2110,13 +2155,6 @@
         },
         "endpoint": {
           "name": "endpoint",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "lesson_id": {
-          "name": "lesson_id",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

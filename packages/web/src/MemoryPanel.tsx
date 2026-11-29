@@ -9,7 +9,8 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
-import { deleteImportedMemories, deleteMemory, editMemory, getMastery, listCourses, listMemories } from "./api.js";
+import { deleteImportedMemories, deleteMemory, editMemory, getMastery, listCourses, listMemories, type Session } from "./api.js";
+import { DueReview } from "./Review.js";
 import { MasteryGroups, hasMastery, recordEvidenceText } from "./Mastery.js";
 import { CourseIcon } from "./CourseIcon.js";
 import { ExportVault } from "./ExportVault.js";
@@ -37,7 +38,18 @@ const basisLabel = (memory: MemoryView) =>
  * Everything Mivra has inferred about the learner, for them to check, correct or delete (ADR-009), and their courses,
  * which come from the courses themselves rather than from memories (issue #135).
  */
-export function MemoryPanel({ open, onOpenChange, onOpenCourse }: { open: boolean; onOpenChange: (open: boolean) => void; onOpenCourse: (sessionId: string) => void }) {
+export function MemoryPanel({
+  open,
+  onOpenChange,
+  onOpenCourse,
+  onStartReview,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onOpenCourse: (sessionId: string) => void;
+  /** Opens a review session just started from the "Due for review" list, which sends `message` to begin. */
+  onStartReview?: (session: Session, message: string) => void;
+}) {
   const [memories, setMemories] = useState<MemoryView[]>();
   const [courses, setCourses] = useState<CourseSummaryView[]>();
   const [memoryError, setMemoryError] = useState<string>();
@@ -104,6 +116,14 @@ export function MemoryPanel({ open, onOpenChange, onOpenCourse }: { open: boolea
           {memoryError && <p className="text-destructive text-sm">{memoryError}</p>}
           {courseError && <p className="text-destructive text-sm">Couldn't load your courses: {courseError}</p>}
           {masteryError && <p className="text-destructive text-sm">Couldn't load your record: {masteryError}</p>}
+          {mastery && hasMastery(mastery) && onStartReview && (
+            <DueReview
+              onStart={(session, message) => {
+                onStartReview(session, message);
+                onOpenChange(false);
+              }}
+            />
+          )}
           {mastery && hasMastery(mastery) && (
             <section aria-labelledby="memory-record" className="flex flex-col gap-3 border-b pb-5" data-testid="learner-record">
               <div className="flex flex-col gap-0.5">
