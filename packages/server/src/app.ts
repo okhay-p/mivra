@@ -16,6 +16,10 @@ import {
   DistillationView,
   DueReviewItem,
   DueReviewQueue,
+  FlashcardDeckSchedule,
+  FlashcardSchedule,
+  RateFlashcard,
+  StartDrill,
   StartReview,
   CourseView,
   DocumentView,
@@ -81,7 +85,8 @@ import { createTurnRunner, type TurnError } from "./runtime/turn-runner.js";
 import { hostGuard, isLoopbackPeer, tokenGuard, type SecurityConfig } from "./security.js";
 import { conceptGraphView, noteGraphView } from "./notes/graph-view.js";
 import { courseMastery, globalMastery, masteryByConcept } from "./runtime/mastery.js";
-import { dueReviewQueue, startReview } from "./runtime/review-queue.js";
+import { dueReviewQueue, startDrill, startReview } from "./runtime/review-queue.js";
+import { createFlashcardStore, rateFlashcard, readDeckSchedule } from "./runtime/flashcards.js";
 import { exportVault } from "./notes/vault-export.js";
 import { importVault, importView, resolveGraph } from "./notes/vault-import.js";
 import { zipStream } from "./notes/zip-writer.js";
@@ -316,7 +321,7 @@ const getDueReviews = createRoute({
   method: "get",
   path: "/review/due",
   description:
-    "Concepts due for a fresh check (Phase 2A): missed ones first, then \"Not sure\" ones, then retention checks whose spaced interval has passed. Derived from graded attempts, never stored (ADR-009).",
+    "Concepts due for a fresh check (Phase 2A): missed ones first, then \"Not sure\" ones, then retention checks whose spaced interval has passed. `recommendations` (Phase 3C) names weak prerequisites to drill before the focus areas that depend on them, from the concept graph. Derived from graded attempts, never stored (ADR-009); flashcard self-ratings never count.",
   responses: {
     200: { description: "The due queue", content: { "application/json": { schema: DueReviewQueue } } },
   },
@@ -335,6 +340,47 @@ const startReviewSession = createRoute({
     },
     400: errorResponse("Invalid concepts"),
     409: errorResponse("Nothing (of what was named) is due for review"),
+  },
+});
+
+const startDrillSession = createRoute({
+  method: "post",
+  path: "/review/drill",
+  description:
+    "Start a focused drill on one of the due queue's prerequisite recommendations (Phase 3C): a review session that checks the prerequisite first, then the concept that depends on it. `message` is what the learner sends to begin.",
+  request: { body: { required: true, content: { "application/json": { schema: StartDrill } } } },
+  responses: {
+    201: { description: "The drill session", content: { "application/json": { schema: z.object({ session: Session, message: z.string() }) } } },
+    400: errorResponse("Invalid concepts"),
+    409: errorResponse("That pair isn't recommended any more"),
+  },
+});
+
+const getFlashcardSchedule = createRoute({
+  method: "get",
+  path: "/artifacts/{id}/flashcards",
+  description: "A flashcard deck's self-rating schedule (Phase 3C): each rated card's latest rating and when it is due again. Never evidence of mastery.",
+  request: { params: z.object({ id: z.string() }) },
+  responses: {
+    200: { description: "The deck's schedule", content: { "application/json": { schema: FlashcardDeckSchedule } } },
+    404: errorResponse("Unknown flashcard deck"),
+  },
+});
+
+const rateFlashcardRoute = createRoute({
+  method: "post",
+  path: "/artifacts/{id}/flashcards/{cardId}/ratings",
+  description:
+    "Record the learner's own rating of one flashcard (again, good or easy) and return its next review interval. A self-rating is a subjective scheduling signal kept in its own table: it is never an attempt, and never moves mastery or the due-for-review queue (ADR-006, ADR-009).",
+  request: {
+    params: z.object({ id: z.string(), cardId: z.string() }),
+    body: { required: true, content: { "application/json": { schema: RateFlashcard } } },
+  },
+  responses: {
+    201: { description: "The card's new schedule", content: { "application/json": { schema: FlashcardSchedule } } },
+    400: errorResponse("Invalid rating"),
+    404: errorResponse("Unknown deck or card"),
+    409: errorResponse("The deck's reply is still in progress, or was discarded"),
   },
 });
 
@@ -1471,6 +1517,7 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
   };
   const usage = createUsageTracker({ store: usageStore, describe: describeModel });
   const knowledge = createKnowledgeStore(db);
+  const flashcards = createFlashcardStore(db);
   const turns = createTurnRunner({ store, registry, model: resolveModel, models: runModels, lessons, notes: noteStore, knowledge, usage });
   const generator = createLessonGenerator({ store, lessons, registry, model: resolveModel, models: runModels, notes: noteStore, knowledge, usage });
   const reviewer = createMilestoneReviewer({ model: resolveModel, models: runModels, usage });
@@ -1613,7 +1660,26 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
       const record = courseMastery(c.req.valid("param").id, { store, lessons });
       return record ? c.json(record, 200) : c.json({ error: "Course not found" }, 404);
     })
-    .openapi(getDueReviews, (c) => c.json(dueReviewQueue({ store, lessons }), 200))
+    .openapi(getDueReviews, (c) => c.json(dueReviewQueue({ store, lessons, knowledge }), 200))
+    .openapi(startDrillSession, async (c) => {
+      const input = StartDrill.safeParse(await c.req.json().catch(() => undefined));
+      if (!input.success) return c.json({ error: "Name the prerequisite and the concept to drill." }, 400);
+      const result = startDrill(input.data, { store, knowledge });
+      if (!result.ok) return c.json({ error: result.message }, 409);
+      return c.json({ session: toSessionJson(result.session), message: result.message }, 201);
+    })
+    .openapi(getFlashcardSchedule, (c) => {
+      const result = readDeckSchedule(c.req.valid("param").id, { store, flashcards });
+      return result.ok ? c.json(result.value, 200) : c.json({ error: result.error.message }, 404);
+    })
+    .openapi(rateFlashcardRoute, async (c) => {
+      const input = RateFlashcard.safeParse(await c.req.json().catch(() => undefined));
+      if (!input.success) return c.json({ error: "Rate the card again, good or easy." }, 400);
+      const { id, cardId } = c.req.valid("param");
+      const result = rateFlashcard({ artifactId: id, cardId, rating: input.data.rating }, { store, flashcards, durableOnceSaved: lessons.isLessonArtifact });
+      if (!result.ok) return c.json({ error: result.error.message }, attemptErrorStatus[result.error.kind] as 400 | 404 | 409);
+      return c.json(result.value, 201);
+    })
     .openapi(startReviewSession, async (c) => {
       const body = await c.req.json().catch(() => ({}));
       const input = StartReview.safeParse(body ?? {});

@@ -658,3 +658,31 @@ export const reviewSessions = sqliteTable("review_sessions", {
   concepts: text("concepts", { mode: "json" }).notNull(),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
 });
+
+export const flashcardRatings = ["again", "good", "easy"] as const;
+
+/**
+ * Flashcard self-ratings (Phase 3C): one row per rating of one card in a flashcard_deck artifact, with the schedule it
+ * set. A self-rating is a subjective scheduling signal, not graded evidence (ADR-006, ADR-009), so it lives here and
+ * never in `attempts`: mastery, the due-for-review queue and the learner's concept state never read this table.
+ */
+export const flashcardReviews = sqliteTable(
+  "flashcard_reviews",
+  {
+    id: text("id").primaryKey(),
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => sessions.id, { onDelete: "cascade" }),
+    cardId: text("card_id").notNull(),
+    rating: text("rating", { enum: flashcardRatings }).notNull(),
+    repetitions: integer("repetitions").notNull(),
+    intervalDays: integer("interval_days").notNull(),
+    ease: real("ease").notNull(),
+    dueAt: integer("due_at", { mode: "timestamp_ms" }).notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [index("flashcard_reviews_card_idx").on(t.artifactId, t.cardId, t.createdAt), index("flashcard_reviews_session_idx").on(t.sessionId)],
+);

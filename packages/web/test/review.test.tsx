@@ -2,7 +2,8 @@ import type { DueReviewItem, DueReviewQueue, MasteryRecord } from "@mivra/protoc
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MemoryPanel } from "../src/MemoryPanel.js";
-import { dueText } from "../src/Review.js";
+import { dueText, recommendationText } from "../src/Review.js";
+import { studyGuidePrompt } from "../src/study-guide.js";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const urlOf = (input: unknown) => String(input instanceof Request ? input.url : input);
@@ -37,7 +38,7 @@ function openPanel(due: DueReviewQueue | Response, start: Response = json({ erro
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = urlOf(input);
     if (/\/api\/review\/due$/.test(url)) return due instanceof Response ? due : json(due);
-    if (/\/api\/review\/start$/.test(url)) {
+    if (/\/api\/review\/(start|drill)$/.test(url)) {
       const body = input instanceof Request ? await input.text() : String(init?.body ?? "");
       starts.push(JSON.parse(body || "{}"));
       return start;
@@ -112,5 +113,51 @@ describe("Due for review", () => {
   it("words when a retention check fell due", () => {
     expect(dueText(item({ reason: "retention", overdueDays: 0 }))).toBe("Due today");
     expect(dueText(item({ reason: "retention", overdueDays: 1 }))).toBe("Due 1 day ago");
+  });
+});
+
+describe("What next", () => {
+  const rec = { concept: "closures", prerequisite: "lexical scope", prerequisiteStatus: "focus" as const };
+
+  it("recommends drilling a weak prerequisite first, and starts the drill in one click", async () => {
+    const session = { id: "s7", title: "Drill: lexical scope → closures", updatedAt: "2026-11-30T12:00:00.000Z", courseId: null, icon: null };
+    const { starts, onStartReview } = openPanel({ ...queue([item()]), recommendations: [rec, { ...rec, prerequisite: "functions", prerequisiteStatus: "not_started" }] }, json({ session, message: "Let's drill lexical scope first, then closures." }, 201));
+    const cards = await screen.findAllByTestId("prerequisite-recommendation");
+    expect(cards.map((c) => c.textContent)).toEqual([
+      expect.stringContaining("Missed closures; prerequisite lexical scope is weak"),
+      expect.stringContaining("Missed closures; prerequisite functions is not practised yet"),
+    ]);
+    expect(screen.getByTestId("prerequisite-recommendations").innerHTML).not.toMatch(/amber|brand/);
+    fireEvent.click(screen.getByRole("button", { name: "Drill prerequisite lexical scope" }));
+    await waitFor(() => expect(onStartReview).toHaveBeenCalledWith(session, "Let's drill lexical scope first, then closures."));
+    expect(starts).toEqual([{ prerequisite: "lexical scope", concept: "closures" }]);
+  });
+
+  it("isn't shown without recommendations", async () => {
+    openPanel(queue([item()]));
+    await screen.findByTestId("due-review");
+    expect(screen.queryByTestId("prerequisite-recommendations")).toBeNull();
+  });
+
+  it("words each standing", () => {
+    expect(recommendationText({ ...rec, prerequisiteStatus: "unsure" })).toBe("Missed closures; prerequisite lexical scope is unsure");
+  });
+});
+
+describe("study guide prompt", () => {
+  it("leans on the course's focus and unsure concepts, at most six, clipped", () => {
+    const concept = (name: string) => ({ ...record.focus[0]!, concept: name });
+    const text = studyGuidePrompt({ focus: [concept("closures"), concept("x".repeat(200))], unsure: [concept("closures"), ...Array.from({ length: 6 }, (_, i) => concept(`u${i}`))] });
+    expect(text).toContain("study guide");
+    expect(text).toContain("syllabus");
+    expect(text).toContain("attached sources");
+    const named = /what I've found hard: (.*)\. End/.exec(text)![1]!.split(", ");
+    expect(named).toHaveLength(6);
+    expect(named[0]).toBe("closures");
+    expect(named[1]!.length).toBe(80);
+  });
+
+  it("asks generally without a record", () => {
+    expect(studyGuidePrompt()).toContain("anything my answers so far show I find hard");
   });
 });

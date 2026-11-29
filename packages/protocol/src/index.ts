@@ -4,6 +4,7 @@ import { AlgorithmTraceSpec } from "./algorithm-trace.js";
 import { CodeExerciseAnswer, CodeExerciseGrade, CodeExerciseInput, CodeExercisePublic, CodeExerciseSpec } from "./code-exercise.js";
 import { CodeWalkthroughSpec } from "./code-walkthrough.js";
 import { CompositionArtifactView, compositionArtifactKind } from "./composition.js";
+import { FlashcardDeckSpec } from "./flashcard.js";
 import {
   InterviewContextAnswer,
   InterviewContextGrade,
@@ -29,6 +30,7 @@ export * from "./code-exercise-python.js";
 export * from "./code-walkthrough.js";
 export * from "./composition.js";
 export * from "./course.js";
+export * from "./flashcard.js";
 export * from "./lesson.js";
 export * from "./review.js";
 export * from "./graph.js";
@@ -70,6 +72,14 @@ export const artifactKinds = {
     input: artifactMathInput(CodeWalkthroughSpec, ["title", "steps.*.explanation"]),
   },
   composition: compositionArtifactKind,
+  flashcard_deck: {
+    version: 1,
+    toolName: "show_flashcards",
+    description:
+      "Give the learner a short deck of flip cards to drill facts, terms or definitions they need to recall: each card has a front (a question or cue) and a back (the answer). They flip each card and rate their own recall Again, Good or Easy, which only schedules when the card comes back; it is never graded and never counts as evidence of what they know, so use ask_multiple_choice or ask_code_exercise to check understanding. Keep decks short (about 4-15 cards), one idea per card, with a short front and a back that answers it directly. Set a card's concept to the concept it practises, named as in <learner_concepts>, when one fits.",
+    spec: FlashcardDeckSpec,
+    input: artifactMathInput(FlashcardDeckSpec, ["title", "cards.*.front", "cards.*.back"]),
+  },
   graph: {
     version: 1,
     toolName: "show_graph",
@@ -196,6 +206,7 @@ export const ArtifactView = z.discriminatedUnion("kind", [
     .object({ ...ArtifactBase, kind: z.literal("code_walkthrough"), version: z.literal(1), spec: CodeWalkthroughSpec })
     .strict(),
   CompositionArtifactView,
+  z.object({ ...ArtifactBase, kind: z.literal("flashcard_deck"), version: z.literal(1), spec: FlashcardDeckSpec }).strict(),
   z.object({ ...ArtifactBase, kind: z.literal("graph"), version: z.literal(1), spec: GraphSpec }).strict(),
   z
     .object({

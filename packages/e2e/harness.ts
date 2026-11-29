@@ -645,6 +645,19 @@ const SCRIPTS: Record<string, Step[]> = {
     { tool: "show_table", input: wideTable },
     { text: "Step through the table." },
   ],
+  flashcards: [
+    {
+      tool: "show_flashcards",
+      input: {
+        title: "Closure terms",
+        cards: [
+          { id: "c1", front: "What does a closure capture?", back: "The variables in scope where it was defined.", concept: "closures" },
+          { id: "c2", front: "Lexical scope", back: "Scope fixed by where the code is written." },
+        ],
+      },
+    },
+    { text: "Flip through them." },
+  ],
   workedproof: [
     { tool: "show_worked_steps", input: proof },
     { text: "Reveal each step." },
@@ -856,6 +869,13 @@ function nextStep(prompt: PromptMessage[], effort?: string): Step {
     const first = /<review_concepts>n\{"concept":"([^"]+)"/.exec(system)?.[1] ?? "missing";
     return { tool: "ask_multiple_choice", input: { ...check, concept: first, question: `A fresh question on ${first}: how many swaps?` } };
   }
+  // A prerequisite drill (Phase 3C): a fresh check on the drill's prerequisite.
+  if (text.includes("Let's drill")) {
+    if (prompt.slice(lastUser).some((m) => m.role === "tool")) return { text: "Answer it." };
+    const system = JSON.stringify(prompt[0]?.content).replaceAll("\\", "");
+    const first = /<drill_concepts>n\{"concept":"([^"]+)"/.exec(system)?.[1] ?? "missing";
+    return { tool: "ask_multiple_choice", input: { ...check, concept: first, question: `A drill question on ${first}: how many swaps?` } };
+  }
   if (text.includes("fail")) throw new Error("PROVIDER-SECRET-DETAIL");
   const toolResults = prompt.slice(lastUser).filter((m) => m.role === "tool").length;
   if (text.includes("cancelthinking")) return { controlled: "cancelthinking" };
@@ -865,6 +885,13 @@ function nextStep(prompt: PromptMessage[], effort?: string): Step {
   if (text.includes("liveThinking")) return { controlled: "liveThinking" };
   // Reports the reasoning effort the selected model was asked for (ADR-012).
   if (text.includes("whateffort")) return { text: `Effort reached me: ${effort ?? "default"}.` };
+  // Links a prerequisite to a concept, then asks a check on the concept (Phase 3C).
+  const prereq = /prereq (\w+) (\w+)/.exec(text);
+  if (prereq) {
+    const [, concept, before] = prereq;
+    if (toolResults === 0) return { tool: "link_concepts", input: { from: before, to: concept, kind: "prerequisite" } };
+    return toolResults === 1 ? { tool: "ask_multiple_choice", input: { ...check, concept } } : { text: "Answer it." };
+  }
   // Asks a check on a concept named by the test, so its evidence is the test's own.
   const practise = /practise (\w+)/.exec(text)?.[1];
   if (practise) {
