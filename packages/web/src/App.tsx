@@ -6,7 +6,7 @@ import type { ArtifactView, CourseLessonsView, CourseView, LessonView } from "@m
 import { CHATGPT_USAGE_LIMIT_ERROR } from "@mivra/protocol";
 import { BarChart3, BookOpen, Brain, GraduationCap, KeyRound, Library, MessageSquare, MessagesSquare, Plus, Settings, SquarePlus, Waypoints } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
-import { OPEN_SETTINGS, OPEN_USAGE, addToLesson, attachLibraryDocument, createSessionTextDocument, undoSyllabusChange, api, authHeaders, createSession, errorMessage, type Session, getCourse, getDueReviews, getProviderKeys, listCourseLessons, loadMessages, startLesson, token } from "./api.js";
+import { OPEN_SETTINGS, OPEN_USAGE, addToLesson, attachLibraryDocument, createSessionTextDocument, deleteSession, undoSyllabusChange, api, authHeaders, createSession, errorMessage, type Session, getCourse, getDueReviews, getProviderKeys, listCourseLessons, loadMessages, startLesson, token } from "./api.js";
 import { ArtifactPart } from "./artifacts/ArtifactPart.js";
 import { artifactData, artifactViewsIn, isReplyInProgress, mergeViews } from "./chat-artifacts.js";
 import { CourseBar, StartCourseForm, type StartedCourse } from "./Course.js";
@@ -1269,7 +1269,10 @@ function DraftChat({
       const created = await createSession();
       if (!created.ok) return created.error;
       const attached = await attachLibraryDocument(created.value.id, documentId);
-      if (!attached.ok) return attached.error;
+      if (!attached.ok) {
+        await deleteSession(created.value.id);
+        return attached.error;
+      }
       onSaved(created.value, { input: text });
       return undefined;
     },
@@ -1277,7 +1280,10 @@ function DraftChat({
       const created = await createSession();
       if (!created.ok) return created.error;
       const attached = await createSessionTextDocument(created.value.id, input);
-      if (!attached.ok) return attached.error;
+      if (!attached.ok) {
+        await deleteSession(created.value.id);
+        return attached.error;
+      }
       onSaved(created.value, { input: text });
       return undefined;
     },

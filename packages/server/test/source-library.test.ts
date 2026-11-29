@@ -233,6 +233,31 @@ describe("pasted text and Markdown sources (ADR-010, ADR-018)", () => {
     expect(ok.status).toBe(201);
     expect(await ok.json()).toMatchObject({ filename: "Pasted text.txt", kind: "text", pageCount: 1, sessionId: s1 });
   });
+
+  it("retrieves a requested Markdown section by number even when section 1 exceeds the excerpt budget", async () => {
+    const { app, newSession, upload, toldFor } = setup();
+    const s1 = await newSession();
+    // Attach a PDF too so we verify "section 2" selects the Markdown source rather than PDF page 2.
+    await upload(s1, makePdf([["PDF opening page text."], ["PDF page two should not hijack section 2."]]), "Book.pdf");
+    const longIntro = `# Introduction\n\n${"Introductory background paragraph with filler words. ".repeat(220)}`;
+    const secondSection = "## Amortized Analysis\n\nPotential method assigns a non-negative potential to each data structure state.";
+    const res = await app.request(`/api/sessions/${s1}/documents/text`, {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ title: "Lecture.md", content: `${longIntro}\n\n${secondSection}`, kind: "markdown" }),
+    });
+    expect(res.status).toBe(201);
+
+    const told = await toldFor(s1, "Read section 2 of Lecture.md");
+    expect(told).toContain('"document":"Lecture.md","section":2');
+    expect(told).toContain("Potential method assigns a non-negative potential");
+    expect(told).not.toContain("PDF page two should not hijack");
+
+    // Without naming a file, "section 2" prefers the Markdown source over the PDF.
+    const toldUnqualified = await toldFor(s1, "Explain section 2");
+    expect(toldUnqualified).toContain('"document":"Lecture.md","section":2');
+    expect(toldUnqualified).toContain("Potential method assigns a non-negative potential");
+  });
 });
 
 describe("migration 0027 backfill", () => {
