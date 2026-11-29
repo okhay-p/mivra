@@ -1,9 +1,9 @@
-import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ModelMessage } from "ai";
 import Database from "better-sqlite3";
-import { asc, eq, inArray } from "drizzle-orm";
+import { asc, eq, inArray, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { openDb, type Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
@@ -141,7 +141,7 @@ export async function replayContext(db: Db, options: ReplayOptions = {}): Promis
 
   const reports: SessionReport[] = [];
   for (const session of sessions) {
-    const runs = db.select().from(schema.runs).where(eq(schema.runs.sessionId, session.id)).orderBy(asc(schema.runs.startedAt)).all();
+    const runs = db.select().from(schema.runs).where(eq(schema.runs.sessionId, session.id)).orderBy(asc(schema.runs.startedAt), asc(sql`rowid`)).all();
     if (runs.length === 0) continue;
     const stored = new Map(
       db.select({ id: schema.messages.id, seq: schema.messages.seq, createdAt: schema.messages.createdAt }).from(schema.messages).where(eq(schema.messages.sessionId, session.id)).all().map((m) => [m.id, m]),
@@ -153,6 +153,7 @@ export async function replayContext(db: Db, options: ReplayOptions = {}): Promis
     const turnMetrics: TurnMetrics[] = [];
     const courseHasLessons = session.courseId !== null && (sources.lessons?.listLessons(session.courseId).length ?? 0) > 0;
     let previous: string | undefined;
+    const seenUserMessages = new Set<string>();
     for (const run of runs) {
       // What the session held when the run started: everything before its reply, or, for a run that saved none,
       // everything written by the time it started.
@@ -163,7 +164,10 @@ export async function replayContext(db: Db, options: ReplayOptions = {}): Promis
       };
       const history = conversation.filter(before);
       if (!history.some((m) => m.role === "user")) continue;
-      const continuation = run.continuationOf !== null;
+      // A continuation shares its learner message with the run it continues. A failed one gives up its
+      // `continuationOf` claim to its retry, so the shared message is what still marks it.
+      const continuation = run.continuationOf !== null || seenUserMessages.has(run.userMessageId);
+      seenUserMessages.add(run.userMessageId);
       const lessonId = run.lessonId || undefined;
       const lessonContextUnknown = courseHasLessons && run.lessonId === null;
       const assembled = await assembleTurnContext(sources, modelConversation(history, sources, continuation), { sessionId: session.id, selection: selectionOf(run), lessonId });
@@ -278,12 +282,15 @@ function sum<T>(items: T[], pick: (item: T) => number) {
 
 /**
  * Copies the database at `source` into `dir` without writing to it. A database with a `-wal` file may be in use, so
- * SQLite itself copies it (read-only, `VACUUM INTO`), which takes a consistent snapshot, WAL included. Without one,
+ * SQLite itself copies it (read-only, `VACUUM INTO`), which takes a consistent snapshot, WAL included; like any reader,
+ * it marks its read in the shared-memory `-shm` file, which holds locks, not data. Without one,
  * everything is in the main file, which is copied as bytes: opening it, even read-only, could leave `-wal` and `-shm`
  * files beside it.
  */
 export function snapshotDatabase(source: string, dir: string): string {
   if (!existsSync(source) || !statSync(source).isFile()) throw new Error(`No database at ${source}`);
+  // SQLite keeps the WAL beside the real file, not beside a link to it.
+  source = realpathSync(source);
   const target = join(dir, "replay.db");
   if (existsSync(`${source}-wal`)) {
     const sqlite = new Database(source, { readonly: true, fileMustExist: true });
@@ -306,7 +313,14 @@ export async function replayDatabaseFile(path: string, options: ReplayOptions = 
   const dir = mkdtempSync(join(tmpdir(), "mivra-context-replay-"));
   try {
     const copy = snapshotDatabase(source, dir);
-    openDb(copy).$client.close();
+    // Bring the private copy up to date while it is still writable: the migrations, and the backfill the note store
+    // does when it starts on a database from before note links had target keys.
+    const writable = openDb(copy);
+    try {
+      createNoteStore(writable);
+    } finally {
+      writable.$client.close();
+    }
     const sqlite = new Database(copy, { readonly: true, fileMustExist: true });
     try {
       const db = drizzle(sqlite, { schema }) as unknown as Db;
