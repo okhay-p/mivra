@@ -13,7 +13,8 @@
     "start": "node --env-file-if-exists=../../.env dist/main.js",
     "db:generate": "drizzle-kit generate",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "eval:context": "tsx --conditions=@mivra/source src/evals/context-replay-cli.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.91",

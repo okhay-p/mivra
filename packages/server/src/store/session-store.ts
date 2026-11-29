@@ -513,7 +513,7 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
      * Saves the user message and claims the session's single running slot, atomically.
      * Throws Conflict if the message id was used before or a run is already in progress.
      */
-    startRun(session: SessionRow, message: UIMessage, selection?: ModelSelection): string {
+    startRun(session: SessionRow, message: UIMessage, selection?: ModelSelection, lessonId?: string): string {
       return db.transaction((tx) => {
         if (tx.select({ id: messages.id }).from(messages).where(eq(messages.id, message.id)).get()) {
           throw new Conflict("This message id has already been used");
@@ -532,7 +532,7 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
           .run();
         const runId = randomUUID();
         tx.insert(runs)
-          .values({ id: runId, sessionId: session.id, userMessageId: message.id, status: "running", startedAt: now, model: selection?.model, effort: selection?.effort, endpoint: selection?.endpoint })
+          .values({ id: runId, sessionId: session.id, userMessageId: message.id, status: "running", startedAt: now, model: selection?.model, effort: selection?.effort, endpoint: selection?.endpoint, lessonId: lessonId ?? "" })
           .run();
 
         const title = seq === 1 && session.title === DEFAULT_TITLE && !session.titleSetByLearner ? firstText(message)?.trim().slice(0, 60) : undefined;
@@ -577,7 +577,7 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
         if (retry) tx.update(runs).set({ continuationOf: null }).where(eq(runs.id, retry.id)).run();
         if (tx.select({ id: runs.id }).from(runs).where(eq(runs.continuationOf, source.id)).get()) return;
         const row = { id: randomUUID(), sessionId, userMessageId: source.userMessageId,
-          continuationOf: source.id, status: "running" as const, startedAt, model: selection?.model, effort: selection?.effort, endpoint: selection?.endpoint };
+          continuationOf: source.id, status: "running" as const, startedAt, model: selection?.model, effort: selection?.effort, endpoint: selection?.endpoint, lessonId: source.lessonId };
         tx.insert(runs).values(row).run();
         return row;
       });
