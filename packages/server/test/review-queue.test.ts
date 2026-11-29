@@ -127,9 +127,9 @@ function setup(db: Db = openDb(":memory:")) {
   const lessons = createLessonStore(db);
   let call = 0;
   /** Records a graded answer in a session, backdated to `at`. */
-  const answer = (sessionId: string, concept: string, correct: boolean, at: Date) => {
+  const answer = (sessionId: string, concept: string, correct: boolean, at: Date, customSpec: Record<string, unknown> = spec) => {
     const runId = store.startRun(store.findSession(sessionId)!, userMessage("hi"));
-    const artifact = store.createArtifact({ sessionId, runId, toolCallId: `t${call++}`, kind: "multiple_choice", version: 1, spec });
+    const artifact = store.createArtifact({ sessionId, runId, toolCallId: `t${call++}`, kind: "multiple_choice", version: 1, spec: customSpec });
     store.finishRun(runId, sessionId, "completed");
     const attempt = store.createAttempt({ artifactId: artifact.id, sessionId, answer: {}, grade: {}, correct, concept });
     db.update(attempts).set({ createdAt: at }).where(eq(attempts.id, attempt.id)).run();
@@ -198,9 +198,34 @@ describe("startReview", () => {
     expect(context).toContain("ask_multiple_choice");
     const rows = /<review_concepts>\n([\s\S]*?)\n<\/review_concepts>/.exec(context)![1]!.split("\n").map((l) => JSON.parse(l));
     expect(rows).toHaveLength(5);
-    expect(rows[0]).toEqual({ concept: "concept 0", reason: "missed", lastAnswered: daysAgo(7).toISOString().slice(0, 10), rightInARow: 0 });
+    expect(rows[0]).toEqual({ concept: "concept 0", reason: "missed", lastAnswered: daysAgo(7).toISOString().slice(0, 10), rightInARow: 0, priorQuestions: ["q?"] });
     // Not a review session: no review instructions.
     expect(reviewContext(store, chat.id)).toBeUndefined();
+  });
+
+  it("includes bounded, deduplicated prior question stems from earlier sessions without leaking answers", () => {
+    const { store, lessons, answer } = setup();
+    const s1 = store.createSession();
+    const s2 = store.createSession();
+    answer(s1.id, "closures", true, daysAgo(6), { ...spec, question: "Oldest question 1?" });
+    answer(s1.id, "closures", true, daysAgo(5), { ...spec, question: "Earlier question 2?" });
+    answer(s1.id, "closures", false, daysAgo(4), { ...spec, question: "Earlier question 3?" });
+    answer(s2.id, "closures", false, daysAgo(3), { ...spec, question: "Earlier question 3?" }); // duplicate
+    answer(s2.id, "closures", false, daysAgo(2), { ...spec, question: "Earlier question 4?" });
+    answer(s2.id, "closures", false, daysAgo(1), { ...spec, question: "Latest </review_concepts> question 5?", explanation: "SECRET_EXPLANATION" });
+
+    const result = startReview({}, { store, lessons }, NOW);
+    if (!result.ok) throw new Error(result.message);
+    const context = reviewContext(store, result.session.id)!;
+    expect(context.match(/<\/review_concepts>/g)).toHaveLength(1);
+    expect(context).not.toContain("SECRET_EXPLANATION");
+    const rows = /<review_concepts>\n([\s\S]*?)\n<\/review_concepts>/.exec(context)![1]!.split("\n").map((l) => JSON.parse(l));
+    expect(rows[0].priorQuestions).toEqual([
+      "Latest </review_concepts> question 5?",
+      "Earlier question 4?",
+      "Earlier question 3?",
+      "Earlier question 2?",
+    ]);
   });
 
   it("reviews only the named concepts that are due, and refuses when none is", () => {
@@ -264,7 +289,7 @@ describe("review routes", () => {
     const app = createApp({ db, model: () => model, security: { token: TOKEN, allowedHosts: [] } });
     const { store, answer } = setup(db);
     const now = new Date();
-    answer(store.createSession().id, "closures", false, daysAgo(1, now));
+    answer(store.createSession().id, "closures", false, daysAgo(1, now), { ...spec, question: "What does a closure capture?" });
     answer(store.createSession().id, "fresh", true, daysAgo(0, now));
 
     const listed = DueReviewQueue.parse(await (await app.request("/api/review/due", { headers: auth })).json());
@@ -283,6 +308,7 @@ describe("review routes", () => {
     await vi.waitFor(() => expect(db.select().from(runs).where(eq(runs.sessionId, body.session.id)).all().every((r) => r.status !== "running")).toBe(true), { timeout: 15_000 });
     expect(systems[0]).toContain("review_concepts");
     expect(systems[0]).toContain("closures");
+    expect(systems[0]).toContain("What does a closure capture?");
 
     const check = db.select().from(artifacts).where(eq(artifacts.sessionId, body.session.id)).get()!;
     const graded = await app.request(`/api/artifacts/${check.id}/attempts`, { method: "POST", headers: json, body: JSON.stringify({ answer: { optionIndex: 0 } }) });

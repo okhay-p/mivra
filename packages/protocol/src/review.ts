@@ -42,6 +42,8 @@ export const DueReviewQueue = z
     total: z.number().int().nonnegative(),
     /** When the queue was worked out. */
     asOf: z.string().datetime(),
+    /** True when the learner has more graded attempts than the queue's lookback window. */
+    truncated: z.boolean().optional(),
   })
   .strict();
 export type DueReviewQueue = z.infer<typeof DueReviewQueue>;

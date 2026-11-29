@@ -704,6 +704,26 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
     },
 
     /**
+     * Recent attempted artifacts that name a concept, newest first, for giving a spaced-review session the earlier
+     * question stems it should not repeat.
+     */
+    listRecentAttemptArtifacts(limit: number): { concept: string; kind: string; spec: unknown }[] {
+      return db
+        .select({
+          concept: attempts.concept,
+          kind: artifacts.kind,
+          spec: artifacts.spec,
+        })
+        .from(attempts)
+        .innerJoin(artifacts, eq(artifacts.id, attempts.artifactId))
+        .where(isNotNull(attempts.concept))
+        .orderBy(desc(attempts.createdAt), desc(sql`"attempts"."rowid"`))
+        .limit(limit)
+        .all()
+        .filter((row): row is { concept: string; kind: string; spec: unknown } => row.concept !== null);
+    },
+
+    /**
      * Saves a memory written during a run; it is reconsidered when the run completes. Repeating a known
      * memory returns the existing one.
      */
