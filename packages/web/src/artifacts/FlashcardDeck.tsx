@@ -18,10 +18,14 @@ import { ArtifactBody, ArtifactCard, ArtifactHeader, ArtifactTitle } from "./art
 export const RATING_LABEL: Record<FlashcardRating, string> = { again: "Again", good: "Good", easy: "Easy" };
 const RATINGS: FlashcardRating[] = ["again", "good", "easy"];
 
-/** When a rated card comes back, in words. */
-export function nextReviewText(schedule: FlashcardSchedule): string {
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** When a rated card comes back, in words, counted from now to its due date (a deck may be reopened days later). */
+export function nextReviewText(schedule: FlashcardSchedule, now = new Date()): string {
   if (schedule.intervalDays === 0) return "Back again this session";
-  return `Next review in ${schedule.intervalDays.toLocaleString("en")} day${schedule.intervalDays === 1 ? "" : "s"}`;
+  const days = Math.ceil((new Date(schedule.dueAt).getTime() - now.getTime()) / DAY_MS);
+  if (days <= 0) return "Due for review now";
+  return `Next review in ${days.toLocaleString("en")} day${days === 1 ? "" : "s"}`;
 }
 
 export function FlashcardDeck({ view, replyInProgress }: ArtifactProps<"flashcard_deck">) {
@@ -39,7 +43,8 @@ export function FlashcardDeck({ view, replyInProgress }: ArtifactProps<"flashcar
     mounted.current = true;
     if (!replyInProgress) {
       void getFlashcardSchedule(view.id).then((result) => {
-        if (mounted.current && result.ok) setSchedules(Object.fromEntries(result.value.cards.map((c) => [c.cardId, c])));
+        // A rating made while this loaded is newer than the snapshot, so it wins.
+        if (mounted.current && result.ok) setSchedules((local) => ({ ...Object.fromEntries(result.value.cards.map((c) => [c.cardId, c])), ...local }));
       });
     }
     return () => {

@@ -33,7 +33,7 @@ const schedule = (over: Partial<FlashcardSchedule> = {}): FlashcardSchedule => (
   ...over,
 });
 
-function renderDeck(rated: Response = json(schedule(), 201), existing: FlashcardSchedule[] = []) {
+function renderDeck(rated: Response = json(schedule({ dueAt: new Date(Date.now() + 86_400_000).toISOString() }), 201), existing: FlashcardSchedule[] = []) {
   const ratings: { url: string; body: unknown }[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = urlOf(input);
@@ -101,8 +101,34 @@ describe("FlashcardDeck", () => {
     expect(await screen.findByText("This deck was discarded because its reply didn't finish")).toBeTruthy();
   });
 
-  it("words the next review", () => {
-    expect(nextReviewText(schedule({ intervalDays: 0 }))).toBe("Back again this session");
-    expect(nextReviewText(schedule({ intervalDays: 3 }))).toBe("Next review in 3 days");
+  it("words the next review from its due date, as days pass", () => {
+    const rated = new Date("2026-11-30T00:00:00.000Z");
+    const day = 86_400_000;
+    const s = schedule({ intervalDays: 3, dueAt: "2026-12-03T00:00:00.000Z" });
+    expect(nextReviewText(schedule({ intervalDays: 0 }), rated)).toBe("Back again this session");
+    expect(nextReviewText(s, rated)).toBe("Next review in 3 days");
+    expect(nextReviewText(s, new Date(rated.getTime() + 2 * day))).toBe("Next review in 1 day");
+    expect(nextReviewText(s, new Date(rated.getTime() + 3 * day))).toBe("Due for review now");
+    expect(nextReviewText(s, new Date(rated.getTime() + 9 * day))).toBe("Due for review now");
+  });
+
+  it("keeps a rating made while the saved schedule was still loading", async () => {
+    let release!: (r: Response) => void;
+    const slow = new Promise<Response>((resolve) => (release = resolve));
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = urlOf(input);
+      if (/\/flashcards$/.test(url)) return slow;
+      if (/\/ratings$/.test(url)) return json(schedule({ rating: "easy", intervalDays: 4, dueAt: new Date(Date.now() + 4 * 86_400_000).toISOString() }), 201);
+      return json({ error: "Unexpected" }, 500);
+    });
+    render(<ArtifactPart data={deck} replyInProgress={false} onUpdate={() => {}} onRefresh={async () => {}} />);
+    fireEvent.click(card());
+    fireEvent.click(screen.getByRole("button", { name: "Easy" }));
+    await waitFor(() => expect(screen.getByText("1 of 2 rated")).toBeTruthy());
+    // The older snapshot arrives late, with an earlier rating of the same card.
+    release(json({ artifactId: "deck1", cards: [schedule({ rating: "again", intervalDays: 0 })] }));
+    fireEvent.click(screen.getByRole("button", { name: "Previous card" }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByTestId("flashcard-schedule").textContent).toMatch(/^Rated Easy · Next review in [34] days$/);
   });
 });
