@@ -343,6 +343,28 @@ describe("reviewing a milestone's code", () => {
     expect(system).toContain("Mistakes shape this lesson");
   });
 
+  it("doesn't tell the next lesson about a failure a dispute has since invalidated", async () => {
+    const ctx = await started();
+    // Fails a case, has it withdrawn on dispute, and finishes without checking again.
+    await checkWith(ctx.app, ctx.cases.artifactId, ["tokens: 1", "tokens: 2"], { revision: ctx.cases.revision });
+    ctx.steps.push({ toolCall: { name: "resolve_case_dispute", input: { outcome: "withdraw", explanation: "Fair: the spec doesn't say." } } });
+    expect((await dispute(ctx.app, ctx.cases.artifactId, { target: "case", caseIndex: 1, reason: "The spec doesn't say operators are tokens." })).status).toBe(201);
+    const { system, attempts } = await nextLessonInstructions(ctx);
+    expect(attempts).toEqual([expect.objectContaining({ concept: "tokenizing", result: "not answered", note: expect.stringContaining("cases changed") })]);
+    expect(system).not.toContain("Mistakes shape this lesson");
+  });
+
+  it("doesn't tell the next lesson about a rejected review of a check a dispute has since invalidated", async () => {
+    const ctx = await started();
+    ctx.steps.push({ toolCall: { name: "record_review", input: review({ quality: { passed: false, note: "Copy-pasted blocks." } }) } });
+    await checkWith(ctx.app, ctx.cases.artifactId, ["tokens: 1", "tokens: 3"], { revision: ctx.cases.revision, files: [tokenizer] });
+    ctx.steps.push({ toolCall: { name: "resolve_case_dispute", input: { outcome: "withdraw", explanation: "Fair." } } });
+    expect((await dispute(ctx.app, ctx.cases.artifactId, { target: "case", caseIndex: 1, reason: "Operators aren't tokens." })).status).toBe(201);
+    const { attempts } = await nextLessonInstructions(ctx);
+    expect(attempts).toEqual([expect.objectContaining({ result: "not answered" })]);
+    expect(attempts[0]).not.toHaveProperty("reviewFeedback");
+  });
+
   it("tells the next lesson a milestone that passed its tests and its review was right", async () => {
     const ctx = await started();
     ctx.steps.push({ toolCall: { name: "record_review", input: review() } });

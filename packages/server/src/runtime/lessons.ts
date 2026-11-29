@@ -5,6 +5,7 @@ import {
   LessonTextInput,
   MAX_LESSON_SECTIONS,
   ProjectLessonOutlineInput,
+  ProjectMilestoneSpec,
   artifactKinds,
   type CourseLessonsView,
   type LessonSectionKind,
@@ -21,6 +22,7 @@ import type { UsageTracker } from "../usage/tracker.js";
 import { artifactView } from "./artifacts.js";
 import type { CapabilityRegistry } from "./capabilities.js";
 import { errorText } from "./errors.js";
+import { checkIsCurrent } from "../exercises/milestone-revision.js";
 import { milestoneCheckPassed, readReview } from "./milestones.js";
 import { withDocumentExcerpts } from "./document-context.js";
 import { MAX_CONCEPTS, MAX_CONCEPT_EDGES, MAX_EVIDENCE, MAX_IMPORTED_MEMORIES, MAX_MEMORIES, dataRows, deriveConceptState, learnerContext } from "./learner-context.js";
@@ -136,14 +138,17 @@ const clipText = (text: string, max: number) => (text.length > max ? `${text.sli
  * lesson can revisit it. Passing tests with no review yet, or a check of cases a dispute has since changed, count as
  * neither right nor missed.
  */
-function milestoneResult(artifactId: string, store: SessionStore) {
+function milestoneResult(artifactId: string, spec: unknown, store: SessionStore) {
   const attempt = store.findAttempt(artifactId);
   if (!attempt) return { result: "not answered" };
+  // Checked first: a dispute that changed the cases invalidates a failure as much as a pass (ADR-009).
+  const parsed = ProjectMilestoneSpec.safeParse(spec);
+  if (!parsed.success || !checkIsCurrent(parsed.data, attempt.answer)) return { result: "not answered", note: "the milestone's cases changed after the last check" };
   if (milestoneCheckPassed(artifactId, store)) return { result: "correct" };
   if (!attempt.correct) return { result: "missed", failed: "tests" };
   const review = readReview(store.findReview(artifactId));
   if (!review) return { result: "not reviewed" };
-  if (review.approved) return { result: "not answered", note: "the milestone's cases changed after this check" };
+  if (review.approved) return { result: "not reviewed" };
   const criteria = (["noHardCodedOutputs", "concept", "quality"] as const).filter((name) => !review[name].passed);
   return {
     result: "missed",
@@ -162,7 +167,7 @@ export function lessonResults(lesson: LessonRow, { store, lessons, registry }: P
     if (!artifact || !check) return [];
     const spec = artifact.spec as { concept?: string; question?: string; title?: string; options?: { text: string }[]; correctOptionIndex?: number };
     const base = { sectionId: section.id, sectionTitle: section.title, concept: spec.concept, question: spec.question ?? spec.title };
-    if (artifact.kind === "project_milestone") return [{ ...base, ...milestoneResult(artifact.id, store) }];
+    if (artifact.kind === "project_milestone") return [{ ...base, ...milestoneResult(artifact.id, artifact.spec, store) }];
     const attempt = store.findAttempt(artifact.id);
     const chosen = (attempt?.answer as { optionIndex?: number } | undefined)?.optionIndex;
     return [
