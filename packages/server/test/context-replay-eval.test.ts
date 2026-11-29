@@ -3,13 +3,16 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { UIMessage } from "ai";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { openDb, type Db } from "../src/db/client.js";
+import * as schema from "../src/db/schema.js";
 import { notes as notesTable, usageRecords } from "../src/db/schema.js";
-import { formatReport, main, replayDatabaseFile, type ContextReplayReport } from "../src/evals/context-replay.js";
+import { formatReport, main, replayContext, replayDatabaseFile, type ContextReplayReport } from "../src/evals/context-replay.js";
 import { importVault } from "../src/notes/vault-import.js";
 import { MAX_TRANSCRIPT_CHARS, budgetTranscript } from "../src/runtime/transcript-budget.js";
 import { createKnowledgeStore } from "../src/store/knowledge-store.js";
+import { createLessonStore } from "../src/store/lesson-store.js";
 import { createNoteStore } from "../src/store/note-store.js";
 import { createSessionStore } from "../src/store/session-store.js";
 
@@ -220,5 +223,52 @@ describe("context replay eval", () => {
     expect(fingerprint(path)).toEqual(closed);
     expect(readdirSync(dir).sort()).toEqual(closedFiles);
     expect(replayed).toEqual(report);
+  });
+
+  it("replays recorded open lessons, detects lesson-switch instruction changes, and flags legacy course runs", async () => {
+    const lessonDb = openDb(":memory:");
+    const store = createSessionStore(lessonDb);
+    const lessonStore = createLessonStore(lessonDb);
+    const { course, session: courseSession } = store.createCourse("Graph theory");
+    store.writeFirstSyllabus(course.id, null, {
+      topics: [
+        { title: "BFS", summary: "Breadth-first traversal", reason: "Start", requestedByLearner: false, concepts: ["BFS"] },
+        { title: "DFS", summary: "Depth-first traversal", reason: "Next", requestedByLearner: false, concepts: ["DFS"] },
+      ],
+      known: [],
+    });
+    const [t1, t2] = store.latestSyllabus(course.id)!.topics;
+    const l1 = lessonStore.createLesson({ courseId: course.id, topicId: t1!.id, topicTitle: t1!.title, position: 0 }).lesson;
+    const l2 = lessonStore.createLesson({ courseId: course.id, topicId: t2!.id, topicTitle: t2!.title, position: 1 }).lesson;
+    lessonStore.writeOutline(l1.id, { title: "BFS", summary: "Breadth-first traversal", sections: [] });
+    lessonStore.writeOutline(l2.id, { title: "DFS", summary: "Depth-first traversal", sections: [] });
+
+    const recordTurn = (text: string, lessonId?: string) => {
+      const runId = store.startRun(store.findSession(courseSession.id)!, user(text), { model: "openai:gpt-4o", effort: null }, lessonId);
+      store.finishRun(runId, courseSession.id, "completed", reply("Got it."));
+      return runId;
+    };
+
+    // Turn 1 & 2 on lesson 1 (stable), Turn 3 switches to lesson 2 (unstable), Turn 4 is a legacy run (lessonId = null).
+    recordTurn("Explain BFS queues", l1.id);
+    recordTurn("What is its complexity?", l1.id);
+    recordTurn("Now compare with DFS", l2.id);
+    const legacyRunId = recordTurn("Legacy question");
+    lessonDb.update(schema.runs).set({ lessonId: null }).where(eq(schema.runs.id, legacyRunId)).run();
+
+    const replayed = await replayContext(lessonDb);
+    const rep = replayed.sessions[0]!;
+    expect(rep.turnMetrics).toHaveLength(4);
+    expect(rep.turnMetrics[0]!.lessonId).toBe(l1.id);
+    expect(rep.turnMetrics[1]!.lessonId).toBe(l1.id);
+    expect(rep.turnMetrics[1]!.instructionsStable).toBe(true);
+    expect(rep.turnMetrics[2]!.lessonId).toBe(l2.id);
+    expect(rep.turnMetrics[2]!.instructionsStable).toBe(false);
+    // Open-lesson turn has more courseContext than legacy turn without lessonId.
+    expect(rep.turnMetrics[0]!.chars.courseContext).toBeGreaterThan(rep.turnMetrics[3]!.chars.courseContext);
+    expect(rep.turnMetrics[3]!.lessonContextUnknown).toBe(true);
+    expect(rep.unknownLessonTurns).toBe(1);
+    expect(replayed.aggregate.unknownLessonTurns).toBe(1);
+    expect(formatReport({ database: ":memory:", ...replayed })).toContain("Incomplete lesson context: 1 legacy course turn did not record which lesson was open");
   });
 });

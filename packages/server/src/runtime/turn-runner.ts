@@ -467,7 +467,7 @@ export function createTurnRunner({ store, registry, model, models, lessons, note
       }
 
       if (!continuation) try {
-        runId = store.startRun(session, message, selection);
+        runId = store.startRun(session, message, selection, lessonId);
       } catch (error) {
         if (error instanceof Conflict) return { ok: false, error: { kind: "conflict", message: error.message } };
         throw error;

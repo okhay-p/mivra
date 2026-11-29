@@ -176,6 +176,13 @@
       "when": 1795976014072,
       "tag": "0024_windy_annihilus",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1795981645598,
+      "tag": "0025_strong_sentry",
+      "breakpoints": true
     }
   ]
 }

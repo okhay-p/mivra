@@ -40,6 +40,10 @@ export const estimateTokens = (chars: number) => Math.ceil(chars / 4);
 export interface TurnMetrics {
   runId: string;
   continuation: boolean;
+  /** The open lesson replayed for this run, when recorded. */
+  lessonId?: string;
+  /** True for legacy course runs recorded before `runs.lesson_id` existed, when the course has lessons. */
+  lessonContextUnknown?: boolean;
   chars: SectionChars;
   /** Everything the model call carries: the instructions plus every message. */
   totalChars: number;
@@ -81,6 +85,8 @@ export interface Summary {
   };
   /** Provider-reported prompt-cache reads over input tokens, across runs that recorded both. */
   cache: { runs: number; inputTokens: number; cacheReadTokens: number; rate: number | null };
+  /** Legacy course turns whose open lesson selection was not recorded, so course context may be incomplete. */
+  unknownLessonTurns: number;
 }
 
 export interface SessionReport extends Summary {
@@ -145,6 +151,7 @@ export async function replayContext(db: Db, options: ReplayOptions = {}): Promis
     const usage = usageByRun(db, runs.map((r) => r.id));
 
     const turnMetrics: TurnMetrics[] = [];
+    const courseHasLessons = session.courseId !== null && (sources.lessons?.listLessons(session.courseId).length ?? 0) > 0;
     let previous: string | undefined;
     for (const run of runs) {
       // What the session held when the run started: everything before its reply, or, for a run that saved none,
@@ -157,7 +164,9 @@ export async function replayContext(db: Db, options: ReplayOptions = {}): Promis
       const history = conversation.filter(before);
       if (!history.some((m) => m.role === "user")) continue;
       const continuation = run.continuationOf !== null;
-      const assembled = await assembleTurnContext(sources, modelConversation(history, sources, continuation), { sessionId: session.id, selection: selectionOf(run) });
+      const lessonId = run.lessonId || undefined;
+      const lessonContextUnknown = courseHasLessons && run.lessonId === null;
+      const assembled = await assembleTurnContext(sources, modelConversation(history, sources, continuation), { sessionId: session.id, selection: selectionOf(run), lessonId });
       const instructions = systemInstructions(assembled.instructions);
       const { sections } = assembled;
       const chars: SectionChars = {
@@ -173,6 +182,8 @@ export async function replayContext(db: Db, options: ReplayOptions = {}): Promis
       turnMetrics.push({
         runId: run.id,
         continuation,
+        ...(lessonId ? { lessonId } : {}),
+        ...(lessonContextUnknown ? { lessonContextUnknown: true } : {}),
         chars,
         totalChars: instructions.length + contentChars(assembled.messages),
         ...(previous !== undefined ? { instructionsStable: previous === instructions } : {}),
@@ -257,6 +268,7 @@ function summarise(turns: TurnMetrics[], sessions?: Summary[]): Summary {
       avgConceptGraphChars: avg(withGraph, (t) => t.chars.conceptGraph),
     },
     cache: { runs: used.length, inputTokens: input, cacheReadTokens: cacheRead, rate: input > 0 ? cacheRead / input : null },
+    unknownLessonTurns: turns.filter((t) => t.lessonContextUnknown).length,
   };
 }
 
@@ -347,6 +359,9 @@ export function formatReport(report: ContextReplayReport): string {
     a.cache.rate === null
       ? "Provider cache: no recorded usage with cache counts"
       : `Provider cache: ${percent(a.cache)} of ${a.cache.inputTokens.toLocaleString("en-US")} input tokens read from cache, over ${a.cache.runs} runs`,
+    ...(a.unknownLessonTurns > 0
+      ? [`Incomplete lesson context: ${a.unknownLessonTurns} legacy course ${a.unknownLessonTurns === 1 ? "turn did" : "turns did"} not record which lesson was open`]
+      : []),
   ];
   return lines.join("\n");
 }
