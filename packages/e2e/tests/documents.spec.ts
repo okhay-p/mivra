@@ -41,9 +41,21 @@ test.describe("uploaded documents", () => {
     await expect(drawer.getByTestId("citation-passage")).toContainText(word);
     await page.keyboard.press("Escape");
 
-    // Once the file is removed, the receipt says so instead of showing a passage, and still does from the stored reply.
+    // Detaching from the chat keeps the file in the Source Library, so the receipt still opens until it is deleted from Sources.
     await chips(page).getByRole("button", { name: "Remove Graphs.pdf" }).click();
     await expect(chips(page)).toHaveCount(0);
+    await reply.getByRole("button", { name: "Show source 1" }).click();
+    await expect(page.getByRole("dialog").getByTestId("citation-passage")).toContainText(word);
+    await page.keyboard.press("Escape");
+
+    // Permanently deleting the file from Sources makes the receipt say it was deleted, both now and after reload.
+    await page.getByRole("button", { name: "Source library" }).click();
+    const sourceRow = page.getByRole("list", { name: "Source library" }).getByRole("listitem").filter({ hasText: "Graphs.pdf" });
+    await sourceRow.getByRole("button", { name: "Delete Graphs.pdf from library" }).click();
+    await sourceRow.getByRole("button", { name: "Delete permanently" }).click();
+    await expect(sourceRow).toHaveCount(0);
+    await page.keyboard.press("Escape");
+
     await reply.getByRole("button", { name: "Show source 1" }).click();
     await expect(page.getByRole("dialog").getByTestId("citation-unavailable")).toContainText("deleted");
     await page.keyboard.press("Escape");
