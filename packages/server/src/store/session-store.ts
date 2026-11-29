@@ -825,6 +825,10 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
         .where(and(eq(documents.sessionId, sessionId), isNull(documents.messageId), inArray(documents.id, ids))).run();
     },
 
+    findDocument(id: string): DocumentRow | undefined {
+      return db.select().from(documents).where(eq(documents.id, id)).get();
+    },
+
     /** A session's documents in upload order. */
     listDocuments(sessionId: string): DocumentRow[] {
       return db.select().from(documents).where(eq(documents.sessionId, sessionId)).orderBy(asc(sql`rowid`)).all();

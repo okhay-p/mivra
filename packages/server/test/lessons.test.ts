@@ -440,6 +440,17 @@ describe("lessons", () => {
       expect(documents).not.toContain("Kneading");
     });
 
+    it("keeps a prose section's citation markers only for the passages this lesson was shown", async () => {
+      const steps: Step[] = [];
+      const { app, store, course, topics } = await setup(steps);
+      const document = upload(store, course.sessionId, ["Preface.", "A limit describes the value a function approaches.", "Kneading bread dough develops gluten."]);
+      const [shown, unshown] = [`[cite:doc:${document.id}:p2]`, `[cite:doc:${document.id}:p3]`];
+      steps.push(outline([{ title: "Intro", kind: "prose" }, { title: "Check", kind: "multiple_choice" }]), prose(`A limit is approached ${shown}. Bread ${unshown}. Made up [cite:doc:${document.id}:p77].`), check, { text: "" });
+      const { lesson } = (await (await start(app, course.id, topics[0]!.id)).json()) as LessonJson;
+      const ready = await until(app, lesson.id, "ready");
+      expect(ready.lesson.sections[0]!.markdown).toBe(`A limit is approached ${shown}. Bread. Made up.`);
+    });
+
     it("falls back to the start of the documents when nothing matches the topic", async () => {
       const { app, store, course, topics, prompts } = await setup(basic);
       upload(store, course.sessionId, ["Kneading bread dough develops gluten."]);

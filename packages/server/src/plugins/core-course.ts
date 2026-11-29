@@ -15,6 +15,7 @@ import {
   type PlacementGrade,
 } from "@mivra/protocol";
 import { tool } from "ai";
+import { verifyCitations } from "../citations/citations.js";
 import type { Plugin, TurnContext } from "../runtime/capabilities.js";
 import { dataRows } from "../runtime/learner-context.js";
 import { reconcileCompletion } from "../runtime/lessons.js";
@@ -162,7 +163,8 @@ export const coreCourse: Plugin = {
                 if (artifact?.kind === "project_milestone") return { status: "rejected", reason: "A milestone can't be removed from its lesson." };
               }
               if (op.op !== "insert_artifact") {
-                resolved.push(op);
+                // A tool call can't be checked against the turn's excerpts, so its prose keeps no citation markers.
+                resolved.push("markdown" in op ? { ...op, markdown: verifyCitations(op.markdown, new Set()) } : op);
                 continue;
               }
               const artifact = store.findArtifact(op.artifactId);

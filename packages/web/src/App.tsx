@@ -1031,7 +1031,7 @@ function Chat({
                 </ChainOfThought>
               )}
               {m.parts.map((part, i) => {
-                if (part.type === "text") return m.role === "user" ? <p key={i}>{part.text}</p> : <MathText key={i} text={part.text} />;
+                if (part.type === "text") return m.role === "user" ? <p key={i}>{part.text}</p> : <MathText key={i} text={part.text} citations />;
                 if (part.type === "data-artifact") {
                   return (
                     <ArtifactPart

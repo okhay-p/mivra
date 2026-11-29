@@ -70,6 +70,7 @@ import { createLessonStore, type LessonStore } from "./store/lesson-store.js";
 import { createKnowledgeStore } from "./store/knowledge-store.js";
 import { createNoteStore, type NoteRow, type VaultImportRow } from "./store/note-store.js";
 import { createDistiller } from "./runtime/distiller.js";
+import { resolveCitations, resolveCitationsRoute } from "./citations/citations.js";
 import { createSettingsStore } from "./store/settings-store.js";
 import { createSessionStore, type CourseRow, type DocumentRow, type MemoryRow, type MemorySource, type SessionRow, type SessionStore } from "./store/session-store.js";
 import { createUsageStore } from "./store/usage-store.js";
@@ -1642,6 +1643,7 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
       reconcileCompletion(course.id, { store, lessons });
       return c.json(toCourseJson(store.findCourse(course.id)!, store, lessons), 200);
     })
+    .openapi(resolveCitationsRoute, (c) => c.json({ citations: resolveCitations({ store, notes: noteStore }, c.req.valid("json").refs) }, 200))
     .openapi(addToLesson, (c) => {
       const { id } = c.req.valid("param");
       const { messageId, afterSectionId, title } = c.req.valid("json");

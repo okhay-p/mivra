@@ -2,6 +2,8 @@ import { toJsxRuntime, type Components } from "hast-util-to-jsx-runtime";
 import "katex/dist/katex.min.css";
 import { Component, createContext, Fragment, memo, useContext, useDeferredValue, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
+import { ANY_CITATION_MARKER, citationRefsIn } from "@mivra/protocol";
+import { CitationContext, CitationMarker } from "./Citation.js";
 import { createSyncRenderer, createWorkerRenderer, type BlockRenderer, type BlockResult } from "./block-renderer.js";
 import { blockSections, isTooDeep, replyBlocks, splitMath, type ReplyBlock } from "./math-syntax.js";
 import { clearFormulaCache, typeset, type RenderedBlock } from "./render-markdown.js";
@@ -20,6 +22,11 @@ interface MathTextProps {
    */
   mode?: "block" | "math";
   className?: string;
+  /**
+   * Shows citation markers (`[cite:<ref>]`) as numbered receipts that open the cited passage. Only for text whose
+   * markers the server checked against what it showed the model: replies and lesson prose. Elsewhere they show as nothing.
+   */
+  citations?: boolean;
 }
 
 /** One formula in math mode. Memoised, and typeset results are cached, so streaming doesn't typeset it again. */
@@ -48,7 +55,9 @@ function RenderedTree({ block }: { block: RenderedBlock }) {
         ) : (
           <span>{children}</span>
         ),
-      span: (props: ComponentProps<"span"> & { "data-formula"?: number }) => {
+      span: (props: ComponentProps<"span"> & { "data-formula"?: number; "data-citation"?: string }) => {
+        const citation = props["data-citation"];
+        if (citation !== undefined) return <CitationMarker refId={String(citation)} />;
         const index = props["data-formula"];
         if (index === undefined) return <span className={props.className}>{props.children}</span>;
         return <span className="math-text-formula" dangerouslySetInnerHTML={{ __html: block.formulas[Number(index)] ?? "" }} />;
@@ -80,7 +89,7 @@ function PlainBlock({ text }: { text: string }) {
       </pre>
     ) : (
       <p key={i} className="math-text-literal">
-        {section.text}
+        {section.text.replace(ANY_CITATION_MARKER, "")}
       </p>
     ),
   );
@@ -205,7 +214,21 @@ function LiteralText({ text, className }: { text: string; className: string }) {
  * Renders model-written text safely: raw HTML shows as text, remote images as their alt text, and only http,
  * https and mailto links work. Long maths, code and tables scroll in their own box. See `mode` for which to use.
  */
-export function MathText({ text, mode = "block", className }: MathTextProps) {
+export function MathText({ text, mode = "block", className, citations = false }: MathTextProps) {
   const classes = className ? `math-text ${className}` : "math-text";
-  return mode === "math" ? <LiteralText text={text} className={classes} /> : <BlockText text={text} className={classes} />;
+  if (mode === "math") return <LiteralText text={text} className={classes} />;
+  return citations ? <CitedBlockText text={text} className={classes} /> : <BlockText text={text} className={classes} />;
+}
+
+/** Block text whose markers are receipts, numbered in the order the text first cites each passage. */
+function CitedBlockText({ text, className }: { text: string; className: string }) {
+  const refs = citationRefsIn(text);
+  const key = refs.join(" ");
+  // Keyed on the refs, not the text, so a streaming reply doesn't hand every block a new context per delta.
+  const order = useMemo(() => new Map(key ? key.split(" ").map((ref, i) => [ref, i + 1] as const) : []), [key]);
+  return (
+    <CitationContext.Provider value={order}>
+      <BlockText text={text} className={className} />
+    </CitationContext.Provider>
+  );
 }
