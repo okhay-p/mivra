@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { CHATGPT_FILE, chatGptFileStore, createChatGptSession } from "../../server/src/chatgpt/session.js";
 import { CREDENTIALS_FILE } from "../../server/src/credentials.js";
 import { TOKEN_FILE } from "../../server/src/security.js";
+import { APPROVALS_FILE } from "./approval.js";
 import { LOG_FILE, STATE_FILE } from "./state.js";
 
 const PACKAGE = "@okhay-p/mivra";
@@ -11,7 +12,7 @@ const PACKAGE = "@okhay-p/mivra";
  * Everything Mivra writes into its data folder. Only these are deleted, never the folder wholesale:
  * MIVRA_DATA_DIR can point at a folder that holds other things.
  */
-const DATA_FILES = ["mivra.db", "mivra.db-wal", "mivra.db-shm", "mivra.db-journal", CREDENTIALS_FILE, CHATGPT_FILE, TOKEN_FILE, STATE_FILE, LOG_FILE];
+const DATA_FILES = ["mivra.db", "mivra.db-wal", "mivra.db-shm", "mivra.db-journal", CREDENTIALS_FILE, CHATGPT_FILE, TOKEN_FILE, STATE_FILE, LOG_FILE, APPROVALS_FILE];
 
 const BACKUPS_DIR = "backups";
 /** The names Mivra gives its own backups (see `backupBeforeMigrating`). A copy the learner put there has another name and stays. */

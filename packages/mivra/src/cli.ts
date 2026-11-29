@@ -10,7 +10,7 @@ import { ApiKey, CREDENTIALS_FILE, PROVIDER_ENV, PROVIDER_LABELS, createCredenti
 import { TOKEN_FILE, loadOrCreateToken } from "../../server/src/security.js";
 import { USAGE, UsageError, parseCommand, type Command } from "./args.js";
 import { LOG_FILE, STATE_FILE, claim, clearState, isAlive, readState, running, waitForHolder, writeState } from "./state.js";
-import { confirm, openBrowser, readSecret } from "./terminal.js";
+import { canAsk, confirm, openBrowser, readSecret } from "./terminal.js";
 import { check, link } from "./project.js";
 import { uninstall } from "./uninstall.js";
 import { importObsidian } from "./vault.js";
@@ -81,8 +81,9 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     case "check":
       return check(
         command,
-        // Asks only at a terminal; piped or in a script, unapproved commands are refused instead.
-        { dataDir: config.dataDir, cwd: process.cwd(), ...(process.stdin.isTTY && process.stdout.isTTY ? { ask: (question: string) => confirm(question) } : {}) },
+        // Asks only at a terminal, where the question and commands (on stderr) are seen; piped, redirected or in a
+        // script, unapproved commands are refused instead.
+        { dataDir: config.dataDir, cwd: process.cwd(), ...(canAsk() ? { ask: (question: string) => confirm(question) } : {}) },
         { out, err },
       );
     case "uninstall":

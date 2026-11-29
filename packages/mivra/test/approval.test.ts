@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { APPROVALS_FILE, approve, isApproved, shown } from "../src/approval.js";
 import { check } from "../src/project.js";
+import { canAsk } from "../src/terminal.js";
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -56,6 +57,16 @@ describe("approved commands", () => {
 });
 
 describe("mivra check asking at a terminal", () => {
+  it("asks only when the question can be seen and answered", () => {
+    const tty = { isTTY: true };
+    const pipe = {};
+    expect(canAsk({ stdin: tty, stdout: tty, stderr: tty })).toBe(true);
+    // `mivra check 2>log` would otherwise wait on a question nobody sees.
+    expect(canAsk({ stdin: tty, stdout: tty, stderr: pipe })).toBe(false);
+    expect(canAsk({ stdin: tty, stdout: pipe, stderr: tty })).toBe(false);
+    expect(canAsk({ stdin: pipe, stdout: tty, stderr: tty })).toBe(false);
+  });
+
   const io = () => {
     const lines: string[] = [];
     return { lines, io: { out: (m: string) => lines.push(m), err: (m: string) => lines.push(m) } };
