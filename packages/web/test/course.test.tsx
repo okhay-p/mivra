@@ -214,6 +214,23 @@ describe("StartCourseForm", () => {
     expect(String(fetch.mock.calls.find(([url]) => String(url).endsWith("/documents"))![0])).toBe("/api/sessions/s1/documents");
   });
 
+  it("doesn't open the course if the learner leaves while its files are read", async () => {
+    let finishReading!: (r: Response) => void;
+    const fetch = serveUploads([() => new Promise<Response>((resolve) => (finishReading = resolve)), async () => json(documentView("d2", "slides.pdf"), 201)]);
+    const onStarted = vi.fn();
+    const { unmount } = render(<StartCourseForm onStarted={onStarted} onFreeChat={() => {}} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Learning goal" }), { target: { value: "Calculus" } });
+    attach(pdf("textbook.pdf"), pdf("slides.pdf"));
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await screen.findByText("Reading…");
+    unmount();
+    finishReading(json(documentView("d1", "textbook.pdf"), 201));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(onStarted).not.toHaveBeenCalled();
+    // Nothing more is uploaded once the learner has left.
+    expect(uploadCalls(fetch)).toEqual(["textbook.pdf"]);
+  });
+
   it("refuses files that aren't PDF or PowerPoint", () => {
     serve(courseResponse());
     render(<StartCourseForm onStarted={() => {}} onFreeChat={() => {}} />);

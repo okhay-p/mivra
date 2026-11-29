@@ -1,6 +1,6 @@
 import { MAX_DOCUMENT_BYTES, MAX_GOAL_CHARS, type CourseKind, type CourseView, type KnownSource, type PlacementDepth } from "@mivra/protocol";
 import { Check, ChevronDown, CircleAlert, FileText, GraduationCap, Paperclip, X } from "lucide-react";
-import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -47,6 +47,14 @@ export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started
   const goalId = useId();
   const fileInput = useRef<HTMLInputElement>(null);
   const nextKey = useRef(0);
+  // A learner who leaves while files are read has moved on: their course mustn't open, nor its first turn start.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [goal, setGoal] = useState("");
   const [kind, setKind] = useState<CourseKind>("lessons");
   const [depth, setDepth] = useState<PlacementDepth>("quick");
@@ -75,6 +83,7 @@ export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started
   };
 
   const finish = (course: { session: StartedCourse["session"]; goal: string }, uploaded: SourceFile[]) =>
+    mounted.current &&
     onStarted({ ...course, documentIds: uploaded.flatMap((f) => (f.status === "ready" && f.documentId ? [f.documentId] : [])) });
 
   /** Uploads each waiting or failed file in turn, waiting for its text to be read; returns the files as they ended. */
@@ -87,6 +96,7 @@ export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started
       }
       update(item.key, { status: "reading", error: undefined });
       const result = await uploadDocument(sessionId, item.file);
+      if (!mounted.current) return done;
       const next: SourceFile = result.ok ? { ...item, status: "ready", documentId: result.value.id, error: undefined } : { ...item, status: "failed", error: result.error };
       update(item.key, next);
       done.push(next);
@@ -103,6 +113,7 @@ export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started
     let course = created;
     if (!course) {
       const result = await startCourse(text, kind, depth);
+      if (!mounted.current) return;
       if (!result.ok) {
         setBusy(false);
         return setError(result.error);
@@ -111,6 +122,7 @@ export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started
       setCreated(course);
     }
     const uploaded = await uploadAll(course.session.id, files);
+    if (!mounted.current) return;
     setBusy(false);
     // A file that couldn't be read waits for the learner: retry it, or start without it.
     if (uploaded.every((f) => f.status === "ready")) finish(course, uploaded);
