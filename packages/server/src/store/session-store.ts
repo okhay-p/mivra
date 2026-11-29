@@ -11,7 +11,8 @@ export type { RunStatus };
 export type SessionRow = typeof sessions.$inferSelect;
 export type ArtifactRow = typeof artifacts.$inferSelect;
 export type AttemptRow = typeof attempts.$inferSelect;
-export type EvidenceRow = Pick<AttemptRow, "id" | "concept" | "correct" | "createdAt"> & Partial<Pick<AttemptRow, "judge">>;
+/** One graded attempt as evidence. `unsure` marks a placement "Not sure": not correct, but not a wrong answer either. */
+export type EvidenceRow = Pick<AttemptRow, "id" | "concept" | "correct" | "createdAt"> & Partial<Pick<AttemptRow, "judge">> & { unsure?: boolean };
 export type MemoryRow = typeof memories.$inferSelect;
 /** The imported note a memory was drawn from. */
 export type MemorySource = { noteId: string; importId: string; importName: string; path: string; title: string };
@@ -664,7 +665,15 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
     /** The learner's most recent graded attempts across all sessions, newest first. Rowid breaks timestamp ties. */
     listRecentEvidence(limit: number): EvidenceRow[] {
       return db
-        .select({ id: attempts.id, concept: attempts.concept, correct: attempts.correct, createdAt: attempts.createdAt, judge: attempts.judge })
+        .select({
+          id: attempts.id,
+          concept: attempts.concept,
+          correct: attempts.correct,
+          createdAt: attempts.createdAt,
+          judge: attempts.judge,
+          // Only a placement grade has result "unsure" (its "Not sure" answer); read from the stored grade, so old rows count too.
+          unsure: sql<number>`coalesce(json_extract(${attempts.grade}, '$.result') = 'unsure', 0)`.mapWith(Boolean),
+        })
         .from(attempts)
         .orderBy(desc(attempts.createdAt), desc(sql`rowid`))
         .limit(limit)

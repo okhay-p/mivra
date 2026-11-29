@@ -27,7 +27,16 @@ export interface DistillerDeps {
   usage?: Pick<UsageTracker, "middleware">;
 }
 
-type Job = { status: "queued" | "running" | "cancelled" | "failed" | "idle"; groups: number; groupsDone: number; error: string | null; controller?: AbortController; again?: boolean };
+type Job = {
+  status: "queued" | "running" | "cancelled" | "failed" | "idle";
+  groups: number;
+  groupsDone: number;
+  error: string | null;
+  /** New concepts this run left out because the concept graph was full. */
+  conceptsSkipped: number;
+  controller?: AbortController;
+  again?: boolean;
+};
 
 /**
  * Distils imported notes into concepts, edges and memories in the background (ADR-014). One import at a time, one
@@ -47,7 +56,7 @@ export function createDistiller({ notes, knowledge, model, models, usage }: Dist
    * Reads one group of notes. True once record_from_notes saved what they yielded (even nothing), and the notes are
    * marked distilled; false if the model never recorded, after one call to correct itself, and the notes stay waiting.
    */
-  async function distilGroup(group: NoteGroup, { tags, other }: RunContext, signal: AbortSignal): Promise<boolean> {
+  async function distilGroup(group: NoteGroup, { tags, other }: RunContext, signal: AbortSignal, job: Job): Promise<boolean> {
     const nodes = knowledge.conceptNodes();
     const existing = [...new Set([...nodes.map((n) => n.name), ...other])];
     const { text, refs } = distilPrompt(group, { existing, tags });
@@ -74,6 +83,7 @@ export function createDistiller({ notes, knowledge, model, models, usage }: Dist
         if (signal.aborted) return { status: "cancelled" };
         // Notes are marked distilled once the whole call has finished, not here, so a failure leaves them waiting.
         const saved = knowledge.saveDistilled(read, valid);
+        job.conceptsSkipped += saved.conceptsSkipped;
         recorded = true;
         return { status: "saved", saved, rejected: valid.rejected.slice(0, MAX_REJECTIONS_LISTED), rejectedCount: valid.rejected.length };
       },
@@ -114,7 +124,7 @@ export function createDistiller({ notes, knowledge, model, models, usage }: Dist
 
   async function run(importId: string, job: Job) {
     const controller = new AbortController();
-    Object.assign(job, { status: "running", groups: 0, groupsDone: 0, error: null, controller, again: false });
+    Object.assign(job, { status: "running", groups: 0, groupsDone: 0, error: null, conceptsSkipped: 0, controller, again: false });
     try {
       // Reading a large import's notes and links takes a while; each step lets other requests through after it.
       const pending = knowledge.pendingNotes(importId);
@@ -134,7 +144,7 @@ export function createDistiller({ notes, knowledge, model, models, usage }: Dist
         await yieldToEventLoop();
         if (controller.signal.aborted) return;
         // A group the model didn't record stays waiting, and the run goes on: the next group may well work.
-        if (await distilGroup(group, context, controller.signal)) job.groupsDone++;
+        if (await distilGroup(group, context, controller.signal, job)) job.groupsDone++;
         else if (!controller.signal.aborted) unrecorded++;
       }
       if (unrecorded > 0) {
@@ -180,7 +190,7 @@ export function createDistiller({ notes, knowledge, model, models, usage }: Dist
       }
       if (job?.status === "queued") return;
       if (knowledge.countPending(importId) === 0) return;
-      jobs.set(importId, { status: "queued", groups: 0, groupsDone: 0, error: null });
+      jobs.set(importId, { status: "queued", groups: 0, groupsDone: 0, error: null, conceptsSkipped: 0 });
       queue.push(importId);
       void pump();
     },
@@ -210,6 +220,7 @@ export function createDistiller({ notes, knowledge, model, models, usage }: Dist
         groupsDone: job?.groupsDone ?? 0,
         error: job?.error ?? null,
         ...knowledge.counts(importId),
+        ...(job?.conceptsSkipped ? { conceptsSkipped: job.conceptsSkipped } : {}),
       };
     },
 

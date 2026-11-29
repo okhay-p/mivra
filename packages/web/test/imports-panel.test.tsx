@@ -137,6 +137,19 @@ describe("ImportsPanel distillation", () => {
     expect(await within(failed).findByText("Waiting to read these notes for concepts…")).toBeTruthy();
     expect(fetch.mock.calls[1]![1]?.method).toBe("POST");
   });
+
+  it("says when the concept graph was full and new concepts were left out", async () => {
+    openPanel(
+      json([
+        view({ distillation: distillation({ concepts: 1, memories: 3, conceptsSkipped: 2 }) }),
+        view({ id: "i2", name: "Nothing fit", distillation: distillation({ conceptsSkipped: 1 }) }),
+      ]),
+    );
+    const entry = await screen.findByRole("listitem", { name: "Vault" });
+    expect(within(entry).getByText("1 concept and 3 memories drawn from these notes.")).toBeTruthy();
+    expect(within(entry).getByText(/^2 new concepts left out: the concept graph is full\./)).toBeTruthy();
+    expect(within(screen.getByRole("listitem", { name: "Nothing fit" })).getByText(/^1 new concept left out/)).toBeTruthy();
+  });
 });
 
 describe("ImportsPanel", () => {

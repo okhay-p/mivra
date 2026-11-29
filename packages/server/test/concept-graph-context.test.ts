@@ -169,6 +169,33 @@ describe("KnowledgeStore concept lookups", () => {
     // Respects limit.
     expect(knowledge.conceptNeighborhood(["recursion", "stack"], 2)).toEqual(twoSeedsA.slice(0, 2));
   });
+
+  it("conceptNeighborhood ranks an edge between two seeds first even with more than 250 seeds", async () => {
+    const db = openDb(":memory:");
+    const knowledge = createKnowledgeStore(db);
+    const { byPath, read } = await seedNotes(db, "Many", [{ path: "n.md", text: "Note" }]);
+    const n = byPath.get("n.md")!.id;
+    const pad = (i: number) => String(i).padStart(3, "0");
+    const seeds = Array.from({ length: 300 }, (_, i) => `seed ${pad(i)}`);
+    knowledge.saveDistilled(read, {
+      concepts: [
+        ...seeds.map((key) => ({ key, name: key, noteIds: [n] })),
+        ...seeds.map((_, i) => ({ key: `leaf ${pad(i)}`, name: `leaf ${pad(i)}`, noteIds: [n] })),
+      ],
+      edges: [
+        // Every seed has a prerequisite to a non-seed, which outranks a related edge unless both ends are seeds.
+        ...seeds.map((key, i) => ({ fromKey: key, toKey: `leaf ${pad(i)}`, kind: "prerequisite" as const, noteId: n })),
+        // One related edge between the first and last seed: 250 seeds apart, so any batching of 250 splits them.
+        { fromKey: "seed 000", toKey: "seed 299", kind: "related" as const, noteId: n },
+      ],
+      memories: [],
+    });
+
+    const edges = knowledge.conceptNeighborhood(seeds, 5);
+    expect(edges).toHaveLength(5);
+    expect(edges[0]).toEqual({ from: "seed 000", to: "seed 299", kind: "related" });
+    expect(knowledge.conceptNeighborhood([...seeds].reverse(), 5)).toEqual(edges);
+  });
 });
 
 describe("concept graph in chat turns, placement interviews, and lesson generation", () => {

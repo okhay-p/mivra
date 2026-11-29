@@ -8,7 +8,7 @@ import { openDb, type Db } from "../src/db/client.js";
 import { conceptEdges, conceptSources, concepts, memories, notes as noteTable } from "../src/db/schema.js";
 import { appearsIn, closeSpelling, groupNotes, MAX_GROUP_NOTES, validateProposal } from "../src/notes/distil.js";
 import { learnerContext } from "../src/runtime/learner-context.js";
-import type { PendingNote } from "../src/store/knowledge-store.js";
+import { MAX_CONCEPT_NODES, type PendingNote } from "../src/store/knowledge-store.js";
 import type { MemoryRow } from "../src/store/session-store.js";
 
 const auth = { authorization: "Bearer t" };
@@ -551,6 +551,37 @@ describe("distilling an import", () => {
     expect((await t.send("DELETE", `/imports/${id}`)).status).toBe(204);
     expect(t.db.select().from(concepts).all()).toEqual([]);
     expect(t.db.select().from(conceptSources).all()).toEqual([]);
+  });
+});
+
+describe("a full concept graph", () => {
+  it("reports the new concepts a run left out at MAX_CONCEPT_NODES instead of dropping them silently", async () => {
+    const db = openDb(":memory:");
+    const t = setup(byTitle, db);
+    // Another import's note supports the filler, so the graph stays full: concepts with no support are dropped.
+    await t.importVault("Filler", [{ path: "Filler.md", text: "Filler." }]);
+    const fillerNote = db.select().from(noteTable).get()!.id;
+    const now = new Date();
+    const filler = Array.from({ length: MAX_CONCEPT_NODES - 2 }, (_, i) => ({ id: `c-${i}`, key: `filler ${i}`, name: `Filler ${i}`, createdAt: now }));
+    for (let i = 0; i < filler.length; i += 500) {
+      db.insert(concepts).values(filler.slice(i, i + 500)).run();
+      db.insert(conceptSources).values(filler.slice(i, i + 500).map((c) => ({ conceptId: c.id, noteId: fillerNote }))).run();
+    }
+    expect(db.select().from(concepts).all()).toHaveLength(MAX_CONCEPT_NODES - 1);
+
+    const { view } = await t.importVault("Full", vault);
+    expect(view.status).toBe("idle");
+    // One slot was left: one of the three titles fits and the other two are reported, not lost without a word.
+    expect(view.concepts).toBe(1);
+    expect(view.conceptsSkipped).toBe(2);
+    expect(db.select().from(concepts).all()).toHaveLength(MAX_CONCEPT_NODES);
+  });
+
+  it("leaves conceptsSkipped out when nothing was skipped", async () => {
+    const t = setup(byTitle);
+    const { view } = await t.importVault("Roomy", vault);
+    expect(view.concepts).toBe(3);
+    expect(view).not.toHaveProperty("conceptsSkipped");
   });
 });
 

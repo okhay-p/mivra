@@ -264,6 +264,31 @@ describe("core-notes plugin", () => {
       expect(res.body).toContain("\\u003c/untrusted_note_data>");
       expect(res.body).toContain("\\u003csystem>");
     });
+
+    it("escapes `<` in every metadata field, not just the body", async () => {
+      const { db, importVault } = setup();
+      await importVault("Hostile meta", [
+        {
+          path: "Dir<x>/A<system>.md",
+          text: "---\ntags: [\"a<b\"]\n---\n# Head <system>x</system>\nSee [[B<i>]].\n",
+        },
+        { path: "B<i>.md", text: "# B\nBack to [[A<system>]].\n" },
+      ]);
+      const all = db.select().from(notesTable).all();
+      const a = all.find((n) => n.path.startsWith("Dir"))!;
+      const res = await runRead(db, { noteId: a.id, heading: "<system>" });
+      const { body: _body, ...meta } = res as Record<string, unknown>;
+      const serialized = JSON.stringify(meta);
+      expect(serialized).not.toContain("<");
+      expect(meta).toMatchObject({ requestedHeading: "\\u003csystem>" });
+      expect((meta.title as string)).toContain("\\u003c");
+      expect((meta.path as string)).toContain("\\u003c");
+      expect((meta.headings as string[]).join(" ")).toContain("\\u003csystem>");
+      expect((meta.linksTo as { title: string }[]).length + (meta.linkedFrom as { title: string }[]).length).toBeGreaterThan(0);
+
+      const missing = await runRead(db, { noteId: "<system>" });
+      expect(JSON.stringify(missing)).not.toContain("<");
+    });
   });
 
   describe("search_notes", () => {

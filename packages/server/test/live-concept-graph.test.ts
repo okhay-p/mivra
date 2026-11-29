@@ -222,6 +222,30 @@ describe("KnowledgeStore.saveSessionEdge & provenance", () => {
     const existingPair = knowledge.saveSessionEdge({ sessionId: session.id, from: "Concept 0", to: "Concept 1", kind: "prerequisite" });
     expect(existingPair.ok).toBe(true);
   });
+
+  it("counts the distilled concepts saveDistilled leaves out at MAX_CONCEPT_NODES", async () => {
+    const db = openDb(":memory:");
+    const knowledge = createKnowledgeStore(db);
+    const { byPath, read } = await seedVault(db, "Cap", [{ path: "A.md", text: "A" }]);
+    const note = byPath.get("A.md")!.id;
+    const now = new Date();
+    const rows = Array.from({ length: MAX_CONCEPT_NODES - 1 }, (_, i) => ({ id: `c-${i}`, key: `concept ${i}`, name: `Concept ${i}`, createdAt: now }));
+    for (let i = 0; i < rows.length; i += 500) db.insert(concepts).values(rows.slice(i, i + 500)).run();
+
+    const saved = knowledge.saveDistilled(read, {
+      concepts: [
+        { key: "concept 0", name: "Concept 0", noteIds: [note] },
+        { key: "new a", name: "New A", noteIds: [note] },
+        { key: "new b", name: "New B", noteIds: [note] },
+        { key: "new c", name: "New C", noteIds: [note] },
+      ],
+      edges: [],
+      memories: [],
+    });
+    // An existing concept never counts against the cap; of the new ones, one fits and two are reported.
+    expect(saved).toMatchObject({ concepts: 2, conceptsSkipped: 2 });
+    expect(db.select().from(concepts).all()).toHaveLength(MAX_CONCEPT_NODES);
+  });
 });
 
 describe("link_concepts tutor tool", () => {

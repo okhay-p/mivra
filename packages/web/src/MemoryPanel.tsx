@@ -39,7 +39,8 @@ const basisLabel = (memory: MemoryView) =>
 export function MemoryPanel({ open, onOpenChange, onOpenCourse }: { open: boolean; onOpenChange: (open: boolean) => void; onOpenCourse: (sessionId: string) => void }) {
   const [memories, setMemories] = useState<MemoryView[]>();
   const [courses, setCourses] = useState<CourseSummaryView[]>();
-  const [error, setError] = useState<string>();
+  const [memoryError, setMemoryError] = useState<string>();
+  const [courseError, setCourseError] = useState<string>();
   const [filter, setFilter] = useState<Filter>("all");
   const fromNotes = memories?.filter((m) => m.basis === "import").length ?? 0;
   const shown = memories?.filter((m) => matches(filter, m));
@@ -50,14 +51,19 @@ export function MemoryPanel({ open, onOpenChange, onOpenCourse }: { open: boolea
     setMemories(undefined);
     setCourses(undefined);
     setFilter("all");
+    // Memories and courses load and fail apart, so a failed course list never hides memories the learner can correct.
     const load = () => {
-      setError(undefined);
-      void Promise.all([listMemories(), listCourses()]).then(([memoryResult, courseResult]) => {
+      setMemoryError(undefined);
+      setCourseError(undefined);
+      void listMemories().then((result) => {
         if (stale) return;
-        if (memoryResult.ok && courseResult.ok) {
-          setMemories(memoryResult.value);
-          setCourses(courseResult.value);
-        } else setError(memoryResult.ok ? (courseResult.ok ? undefined : courseResult.error) : memoryResult.error);
+        if (result.ok) setMemories(result.value);
+        else setMemoryError(result.error);
+      });
+      void listCourses().then((result) => {
+        if (stale) return;
+        if (result.ok) setCourses(result.value);
+        else setCourseError(result.error);
       });
     };
     load();
@@ -85,9 +91,10 @@ export function MemoryPanel({ open, onOpenChange, onOpenCourse }: { open: boolea
           <SheetDescription>What Mivra has noted about you across sessions. It can be wrong, so correct or delete anything here.</SheetDescription>
         </SheetHeader>
         <div className="flex flex-col gap-5 px-5 py-5" aria-live="polite">
-          {error && <p className="text-destructive text-sm">{error}</p>}
-          {!memories && !error && <p className="text-muted-foreground flex items-center gap-2 text-sm" role="status"><Spinner aria-hidden="true" /> Loading memories…</p>}
-          {memories && courses && courses.length > 0 && (
+          {memoryError && <p className="text-destructive text-sm">{memoryError}</p>}
+          {courseError && <p className="text-destructive text-sm">Couldn't load your courses: {courseError}</p>}
+          {!memories && !memoryError && <p className="text-muted-foreground flex items-center gap-2 text-sm" role="status"><Spinner aria-hidden="true" /> Loading memories…</p>}
+          {courses && courses.length > 0 && (
             <section aria-labelledby="memory-courses" className="flex flex-col gap-1.5">
               <h2 id="memory-courses" className={EYEBROW}>Courses</h2>
               <ul className="flex flex-col gap-0.5">
@@ -102,10 +109,13 @@ export function MemoryPanel({ open, onOpenChange, onOpenCourse }: { open: boolea
                   />
                 ))}
               </ul>
-              {memories.length === 0 && (
+              {memories?.length === 0 && (
                 <p className="text-muted-foreground border-t pt-4 text-sm">No memories yet. As you learn, Mivra can remember your goals, preferences and concepts to revisit.</p>
               )}
             </section>
+          )}
+          {memories?.length === 0 && !courses && courseError && (
+            <p className="text-muted-foreground text-sm">No memories yet. As you learn, Mivra can remember your goals, preferences and concepts to revisit.</p>
           )}
           {memories?.length === 0 && courses?.length === 0 && (
             <Empty className="bg-sunken/50 border border-dashed p-6 md:p-6">
