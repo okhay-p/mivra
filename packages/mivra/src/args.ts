@@ -13,7 +13,7 @@ export type Command =
   | { name: "import-obsidian"; folder: string; importName?: string }
   | { name: "link"; course?: string; run?: string; runOutput?: string; server?: string; local: boolean }
   | { name: "token" }
-  | { name: "check"; timeoutS: number; dryRun: boolean; approve: boolean }
+  | { name: "check"; timeoutS: number; dryRun: boolean; approve: boolean; watch: boolean }
   | { name: "uninstall"; deleteData: boolean | undefined }
   | { name: "help" }
   | { name: "version" };
@@ -51,6 +51,7 @@ Commands:
     --approve              Approve the commands in .mivra.json for this folder without asking. Check runs only
                            commands you approved here: \`mivra link\` approves the ones it writes, and a
                            .mivra.json that's new here or changed (from a clone or a pull) needs approving again
+    --watch                Watch the project folder and re-run check when files change
   uninstall                Stop Mivra and ask whether to delete its data, before you remove the package
     --delete-data          Delete the data without asking
     --keep-data            Keep the data without asking
@@ -101,6 +102,7 @@ export function parseCommand(argv: string[]): Command {
         timeout: { type: "string" },
         "dry-run": { type: "boolean", default: false },
         approve: { type: "boolean", default: false },
+        watch: { type: "boolean", default: false },
         detach: { type: "boolean", default: false },
         open: { type: "boolean", default: true },
         check: { type: "boolean", default: true },
@@ -186,7 +188,8 @@ export function parseCommand(argv: string[]): Command {
         if (!Number.isFinite(timeoutS) || timeoutS < 1 || timeoutS > 600) throw new UsageError(`--timeout needs a number of seconds from 1 to 600, not "${values.timeout}".`);
       }
       if (values.approve && values["dry-run"]) throw new UsageError("Use --approve or --dry-run, not both: a dry run runs nothing.");
-      return { name: "check", timeoutS, dryRun: values["dry-run"], approve: values.approve };
+      if (values.watch && values["dry-run"]) throw new UsageError("Use --watch or --dry-run, not both: a dry run runs once and runs nothing.");
+      return { name: "check", timeoutS, dryRun: values["dry-run"], approve: values.approve, watch: values.watch };
     }
     case "uninstall":
       tooMany(1);
