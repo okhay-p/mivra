@@ -77,7 +77,13 @@ export function openDb(path: string, { migrationsFolder = defaultMigrations, onB
       if (backup) onBackup?.(backup);
     }
     const db = drizzle(sqlite, { schema });
+    // SQLite ignores PRAGMA foreign_keys = OFF inside a transaction (which Drizzle's migrator opens), so table-rebuild
+    // migrations need foreign keys disabled outside migrate() and verified immediately afterwards.
+    sqlite.pragma("foreign_keys = OFF");
     migrate(db, { migrationsFolder });
+    sqlite.pragma("foreign_keys = ON");
+    const violations = sqlite.pragma("foreign_key_check") as unknown[];
+    if (violations.length > 0) throw new Error(`Database foreign key check failed after migration (${violations.length} violation(s)).`);
     return db;
   } catch (error) {
     sqlite.close();

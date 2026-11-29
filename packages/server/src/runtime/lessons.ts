@@ -66,6 +66,7 @@ const toolForKind: Record<LessonSectionKind, string> = {
   code_exercise: artifactKinds.code_exercise.toolName,
   code_walkthrough: artifactKinds.code_walkthrough.toolName,
   composition: artifactKinds.composition.toolName,
+  flashcard_deck: artifactKinds.flashcard_deck.toolName,
   graph: artifactKinds.graph.toolName,
   multiple_choice: artifactKinds.multiple_choice.toolName,
   project_milestone: artifactKinds.project_milestone.toolName,

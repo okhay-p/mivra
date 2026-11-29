@@ -4,15 +4,15 @@ import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport, type UIMessage } from "ai";
 import type { ArtifactView, CourseLessonsView, CourseView, LessonView } from "@mivra/protocol";
 import { CHATGPT_USAGE_LIMIT_ERROR } from "@mivra/protocol";
-import { BarChart3, Brain, GraduationCap, KeyRound, Library, MessageSquare, MessagesSquare, Plus, Settings, SquarePlus, Waypoints } from "lucide-react";
+import { BarChart3, BookOpen, NotebookPen, Brain, GraduationCap, KeyRound, Library, MessageSquare, MessagesSquare, Plus, Settings, SquarePlus, Waypoints } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
-import { OPEN_SETTINGS, OPEN_USAGE, addToLesson, undoSyllabusChange, api, authHeaders, createSession, errorMessage, type Session, getCourse, getDueReviews, getProviderKeys, listCourseLessons, loadMessages, startLesson, token } from "./api.js";
+import { OPEN_SETTINGS, OPEN_USAGE, addToLesson, attachLibraryDocument, createSessionTextDocument, deleteSession, undoSyllabusChange, api, authHeaders, createSession, errorMessage, type Session, getCourse, getCourseMastery, getDueReviews, getProviderKeys, listCourseLessons, loadMessages, startLesson, token } from "./api.js";
 import { ArtifactPart } from "./artifacts/ArtifactPart.js";
 import { artifactData, artifactViewsIn, isReplyInProgress, mergeViews } from "./chat-artifacts.js";
 import { CourseBar, StartCourseForm, type StartedCourse } from "./Course.js";
 import { CourseIcon } from "./CourseIcon.js";
 import { LessonPage, TopicList, type LessonSection } from "./Lesson.js";
-import { AttachButton, DocumentChips, useDocuments, type Documents } from "./Documents.js";
+import { AttachButton, DocumentChips, LibraryAttachButton, notifyDocumentsChanged, useDocuments, type Documents } from "./Documents.js";
 import { ChainOfThought, ChainOfThoughtHeader, ChainOfThoughtContent, ChainOfThoughtStep } from "@/components/ai-elements/chain-of-thought";
 import { MathText } from "./MathText.js";
 import { ImportsPanel } from "./ImportsPanel.js";
@@ -21,11 +21,13 @@ import { ModelPicker, modelLabel, useModelPicker, type ModelPickerState } from "
 import { ALL_CONCEPTS, NotesGraph } from "./NotesGraph.js";
 import { ProvidersPanel, hasAnyKey } from "./ProvidersPanel.js";
 import { SettingsPanel } from "./SettingsPanel.js";
+import { SourcesPanel } from "./SourcesPanel.js";
 import { UsagePanel } from "./UsagePanel.js";
 import { ChatGptWelcome, UsageLimitNotice } from "./ChatGpt.js";
 import { ThemeToggle } from "./ThemeToggle.js";
 import { useTheme, type ThemeChoice } from "./theme.js";
 import { groupSessions } from "./session-groups.js";
+import { studyGuidePrompt } from "./study-guide.js";
 import { DeleteSessionDialog, SessionMenu, SessionTitleEditor } from "./SessionActions.js";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
@@ -142,6 +144,7 @@ export function App() {
   const [theme, setTheme] = useTheme();
   // Lives here for the same reason: it has to stay open after the mobile sidebar closes.
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
   const [importsOpen, setImportsOpen] = useState(false);
   const [providersOpen, setProvidersOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -191,6 +194,7 @@ export function App() {
         onOpenMemory={() => setMemoryOpen(true)}
         dueCount={dueCount}
         onOpenConceptGraph={() => setGraphScope(ALL_CONCEPTS)}
+        onOpenSources={() => setSourcesOpen(true)}
         onOpenImports={() => setImportsOpen(true)}
         onOpenProviders={() => setProvidersOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
@@ -208,6 +212,12 @@ export function App() {
           setGraphScope(undefined);
           openStarted(session, { message });
         }}
+      />
+      <SourcesPanel
+        open={sourcesOpen}
+        onOpenChange={setSourcesOpen}
+        activeSessionId={activeId}
+        onLibraryChanged={() => notifyDocumentsChanged(activeId)}
       />
       <ImportsPanel open={importsOpen} onOpenChange={setImportsOpen} onOpenGraph={setGraphScope} />
       <ProvidersPanel open={providersOpen} onOpenChange={setProvidersOpen} firstRun={firstRun} />
@@ -267,6 +277,7 @@ function SessionSidebar({
   onOpenMemory,
   dueCount,
   onOpenConceptGraph,
+  onOpenSources,
   onOpenImports,
   onOpenProviders,
   onOpenSettings,
@@ -289,6 +300,7 @@ function SessionSidebar({
   /** Concepts due for review, shown beside Memory. */
   dueCount: number;
   onOpenConceptGraph: () => void;
+  onOpenSources: () => void;
   onOpenImports: () => void;
   onOpenProviders: () => void;
   onOpenSettings: () => void;
@@ -410,6 +422,19 @@ function SessionSidebar({
             >
               <Waypoints />
               <span>Concept graph</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem>
+            <SidebarMenuButton
+              tooltip="Source library"
+              data-sources-trigger
+              onClick={() => {
+                onOpenSources();
+                closeOnMobile();
+              }}
+            >
+              <BookOpen />
+              <span>Source library</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
           <SidebarMenuItem>
@@ -573,6 +598,23 @@ function CourseSession(props: SessionProps) {
     setPrompt({ text, send, nonce: ++promptNonce.current });
     openTutor();
   };
+  // One click asks the tutor for a study guide, leaning on the course's focus areas (Phase 3C).
+  const [guideBusy, setGuideBusy] = useState(false);
+  const studyGuide = async () => {
+    if (!course || guideBusy) return;
+    setGuideBusy(true);
+    const mastery = await getCourseMastery(course.id);
+    setGuideBusy(false);
+    const text = studyGuidePrompt(mastery.ok ? mastery.value : undefined);
+    // Beside a lesson, the tutor is a drawer; before the first lesson, it's the page's own chat.
+    if (lessonId) ask(text, true);
+    else setPrompt({ text, send: true, nonce: ++promptNonce.current });
+  };
+  const guideButton = course?.syllabus && (
+    <Button size="sm" variant="outline" onClick={() => void studyGuide()} disabled={guideBusy} data-testid="study-guide">
+      <NotebookPen aria-hidden /> Study guide
+    </Button>
+  );
   const addAnswer = async (messageId: string) => {
     if (!lessonId) return "No lesson is open.";
     // The section last asked about, if it's still in the open lesson; otherwise the lesson's last section.
@@ -621,13 +663,14 @@ function CourseSession(props: SessionProps) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <CourseBar course={course}>
+          {guideButton}
           {next && (
             <Button size="sm" onClick={() => void start(next.topicId)}>
               Start lesson 1
             </Button>
           )}
         </CourseBar>
-        <SessionLoader {...props} onSettled={refresh} />
+        <SessionLoader {...props} onSettled={refresh} prompt={prompt} onPromptUsed={() => setPrompt(undefined)} />
       </div>
     );
   }
@@ -635,6 +678,7 @@ function CourseSession(props: SessionProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <CourseBar course={course} onUndo={undo}>
+        {guideButton}
         <Button size="sm" variant="outline" onClick={openTutor} data-tutor-trigger>
           <MessagesSquare aria-hidden /> Tutor
         </Button>
@@ -703,6 +747,10 @@ function CourseSession(props: SessionProps) {
             onChange={(section) => {
               explained.current = undefined;
               ask(`Change "${section.title}": `, false);
+            }}
+            onPracticeMilestone={(text) => {
+              explained.current = undefined;
+              ask(text, true);
             }}
           />
         </div>
@@ -1178,6 +1226,7 @@ function Composer({
         <InputGroup className="bg-card dark:bg-card border-border-strong shadow-paper h-auto min-h-11 rounded-xl" aria-label="Message composer">
           <InputGroupAddon align="inline-start">
             <AttachButton documents={documents} />
+            <LibraryAttachButton documents={documents} />
           </InputGroupAddon>
           <InputGroupInput
             ref={inputRef}
@@ -1234,12 +1283,34 @@ function DraftChat({
     onSaved(result.value, start);
   };
 
-  // Stands in for the session's documents: a file creates the session, which then uploads it.
+  // Stands in for the session's documents: a file or source creates the session, which then attaches it.
   const documents: Documents = {
     documents: [],
     uploading: saving?.file,
     error,
     upload: (file) => save({ file, input: text }, file.name),
+    attachFromLibrary: async (documentId) => {
+      const created = await createSession();
+      if (!created.ok) return created.error;
+      const attached = await attachLibraryDocument(created.value.id, documentId);
+      if (!attached.ok) {
+        await deleteSession(created.value.id);
+        return attached.error;
+      }
+      onSaved(created.value, { input: text });
+      return undefined;
+    },
+    pasteText: async (input) => {
+      const created = await createSession();
+      if (!created.ok) return created.error;
+      const attached = await createSessionTextDocument(created.value.id, input);
+      if (!attached.ok) {
+        await deleteSession(created.value.id);
+        return attached.error;
+      }
+      onSaved(created.value, { input: text });
+      return undefined;
+    },
     remove: async () => {},
     refresh: async () => {},
   };

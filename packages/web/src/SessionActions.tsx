@@ -169,8 +169,8 @@ export function DeleteSessionDialog({
           <AlertDialogTitle className="font-heading wrap-anywhere">Delete “{session?.title}”?</AlertDialogTitle>
           <AlertDialogDescription>
             {session?.courseId
-              ? "This deletes the course with its syllabus, lessons and every lesson's chat. It can't be undone. What Mivra remembers about you is kept."
-              : "This deletes the session with its messages and attached documents. It can't be undone. What Mivra remembers about you is kept."}
+              ? "This deletes the course with its syllabus, lessons and every lesson's chat. It can't be undone. What Mivra remembers about you and your library sources are kept."
+              : "This deletes the session and its messages. It can't be undone. What Mivra remembers about you and your library sources are kept."}
           </AlertDialogDescription>
         </AlertDialogHeader>
         {error && <p className="text-destructive text-sm" role="alert">{error}</p>}

@@ -9,7 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { OPEN_SETTINGS, finishLesson, getLesson, retryLesson } from "./api.js";
 import { ArtifactPart } from "./artifacts/ArtifactPart.js";
-import { MilestoneCourseContext } from "./artifacts/ProjectMilestone.js";
+import { MilestoneCourseContext, MilestonePracticeContext } from "./artifacts/ProjectMilestone.js";
 import { mergeViews } from "./chat-artifacts.js";
 import { MathText } from "./MathText.js";
 
@@ -125,6 +125,7 @@ export function LessonPage({
   onStartNext,
   onExplain,
   onChange,
+  onPracticeMilestone,
   onLoaded,
   onOpenSection,
   focusSectionId,
@@ -141,6 +142,8 @@ export function LessonPage({
   onExplain?: (section: LessonSection) => void;
   /** Ask the tutor to change a section, which makes a new version. */
   onChange?: (section: LessonSection) => void;
+  /** Ask the tutor for a focused practice drill on a failed project milestone. */
+  onPracticeMilestone?: (prompt: string) => void;
   /** The lesson as last loaded, for the tutor drawer. */
   onLoaded?: (lesson: LessonView) => void;
   /** The topic after this one, if it has no lesson yet. */
@@ -185,6 +188,7 @@ export function LessonPage({
 
   return (
     <MilestoneCourseContext.Provider value={lesson.courseId}>
+    <MilestonePracticeContext.Provider value={onPracticeMilestone}>
     <article className="mx-auto flex w-full max-w-3xl flex-col gap-6 p-4 pb-16" aria-busy={generating} aria-labelledby="lesson-title">
       <header className="flex flex-col gap-1">
         <p className="text-muted-foreground text-sm">Lesson {lesson.position + 1}</p>
@@ -338,6 +342,7 @@ export function LessonPage({
       )}
       {error && <p className="text-destructive text-sm">{error}</p>}
     </article>
+    </MilestonePracticeContext.Provider>
     </MilestoneCourseContext.Provider>
   );
 }

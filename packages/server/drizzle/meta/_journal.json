@@ -190,6 +190,20 @@
       "when": 1795982525705,
       "tag": "0026_greedy_sally_floyd",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "6",
+      "when": 1795983246814,
+      "tag": "0027_regular_calypso",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "6",
+      "when": 1795985897745,
+      "tag": "0028_lazy_agent_zero",
+      "breakpoints": true
     }
   ]
 }

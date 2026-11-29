@@ -980,11 +980,15 @@ describe("migration", () => {
     expect(store.listDocuments("old")).toEqual([]);
     const row = store.createDocument({ sessionId: "old", filename: "a.pdf", kind: "pdf", byteSize: 1, textChars: 5, pageCount: 1, pagesWithText: 1 }, [{ page: 1, seq: 0, text: "Hello migrated world" }], 20);
     expect(store.searchDocumentChunks("old", '"migrated"', 5).map((e) => e.text)).toEqual(["Hello migrated world"]);
-    // Removing the session cascades to documents and their search entries.
+    // Removing the session detaches it from session_documents while keeping the document in the Source Library (ADR-018).
     sqlite.exec(`delete from sessions where id = 'old'`);
     expect(store.searchDocumentChunks("old", '"migrated"', 5)).toEqual([]);
-    expect(sqlite.prepare(`select count(*) as n from document_chunks_fts where document_chunks_fts match 'migrated'`).get()).toEqual({ n: 0 });
     expect(store.listDocuments("old").map((d) => d.id)).not.toContain(row.id);
+    expect(store.listSources().map((s) => s.id)).toContain(row.id);
+    expect(sqlite.prepare(`select count(*) as n from document_chunks_fts where document_chunks_fts match 'migrated'`).get()).toEqual({ n: 1 });
+    // Permanently deleting the library document cascades to chunks and cleans FTS.
+    expect(store.deleteDocument(row.id)).toBe(true);
+    expect(sqlite.prepare(`select count(*) as n from document_chunks_fts where document_chunks_fts match 'migrated'`).get()).toEqual({ n: 0 });
   });
 
   it("also applies through the normal migrator", () => {

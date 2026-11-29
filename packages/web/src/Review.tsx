@@ -1,11 +1,11 @@
-import { MAX_REVIEW_CONCEPTS, type DueReason, type DueReviewItem, type DueReviewQueue } from "@mivra/protocol";
-import { CircleAlert, CircleHelp, History, type LucideIcon } from "lucide-react";
+import { MAX_REVIEW_CONCEPTS, type DueReason, type DueReviewItem, type DueReviewQueue, type PrerequisiteRecommendation, type PrerequisiteStatus } from "@mivra/protocol";
+import { ArrowRight, CircleAlert, CircleHelp, History, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-import { getDueReviews, startReview, type Session } from "./api.js";
+import { getDueReviews, startDrill, startReview, type Session } from "./api.js";
 import { EYEBROW } from "./paper.js";
 
 /**
@@ -39,6 +39,67 @@ export function dueText(item: DueReviewItem): string {
   if (item.reason !== "retention") return item.reason === "missed" ? "Wrong last time" : "Not sure last time";
   if (item.overdueDays === 0) return "Due today";
   return `Due ${item.overdueDays.toLocaleString("en")} day${item.overdueDays === 1 ? "" : "s"} ago`;
+}
+
+const PREREQUISITE_TEXT: Record<PrerequisiteStatus, string> = { focus: "weak", unsure: "unsure", not_started: "not practised yet" };
+
+/** A recommendation in words: "Missed X; prerequisite Y is weak". */
+export function recommendationText(r: PrerequisiteRecommendation): string {
+  return `Missed ${r.concept}; prerequisite ${r.prerequisite} is ${PREREQUISITE_TEXT[r.prerequisiteStatus]}`;
+}
+
+/**
+ * Phase 3C "What next": weak prerequisites of the learner's focus areas, each with a one-click drill that checks the
+ * prerequisite first, then the concept that depends on it.
+ */
+export function PrerequisiteRecommendations({ recommendations, onStart }: { recommendations: PrerequisiteRecommendation[]; onStart: (session: Session, message: string) => void }) {
+  const [busy, setBusy] = useState<string>();
+  const [error, setError] = useState<string>();
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const drill = async (r: PrerequisiteRecommendation) => {
+    if (busy) return;
+    const id = `${r.prerequisite}\u0000${r.concept}`;
+    setBusy(id);
+    setError(undefined);
+    const result = await startDrill(r.prerequisite, r.concept);
+    if (!mounted.current) return;
+    setBusy(undefined);
+    if (result.ok) onStart(result.value.session, result.value.message);
+    else setError(result.error);
+  };
+
+  return (
+    <div className="flex flex-col gap-2" data-testid="prerequisite-recommendations">
+      <h3 className={EYEBROW}>What next</h3>
+      <ul className="flex flex-col gap-2" aria-label="Prerequisites to drill first">
+        {recommendations.map((r) => {
+          const id = `${r.prerequisite}\u0000${r.concept}`;
+          return (
+            <li key={id} className="bg-sunken flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg px-3 py-2 text-[0.9rem] leading-snug" data-testid="prerequisite-recommendation">
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="wrap-anywhere">{recommendationText(r)}</span>
+                <span className="text-muted-foreground flex items-center gap-1 text-[0.8125rem] wrap-anywhere">
+                  Drill {r.prerequisite} first <ArrowRight className="size-3.5 shrink-0" aria-label="then" /> {r.concept}
+                </span>
+              </div>
+              <Button type="button" size="sm" variant="outline" className="shrink-0" disabled={Boolean(busy)} onClick={() => void drill(r)} aria-label={`Drill prerequisite ${r.prerequisite}`}>
+                {busy === id && <Spinner aria-hidden="true" />}
+                Drill prerequisite
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+      {error && <p className="text-destructive text-sm">{error}</p>}
+    </div>
+  );
 }
 
 /** How many due concepts the list shows. */
@@ -110,6 +171,7 @@ export function DueReview({ onStart }: { onStart: (session: Session, message: st
           ))}
         </ul>
       )}
+      {queue.recommendations && queue.recommendations.length > 0 && <PrerequisiteRecommendations recommendations={queue.recommendations} onStart={onStart} />}
       {queue.total > SHOWN && <p className="text-muted-foreground text-[0.8125rem]">And {(queue.total - SHOWN).toLocaleString("en")} more, for later sessions.</p>}
       {error && <p className="text-destructive text-sm">{error}</p>}
     </section>

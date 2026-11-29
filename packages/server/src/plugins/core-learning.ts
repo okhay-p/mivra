@@ -16,6 +16,7 @@ import type { Plugin } from "../runtime/capabilities.js";
 import type { RunCases } from "../exercises/reference-check.js";
 import { codeExerciseKindDefinition } from "./code-exercise.js";
 import { compositionKindDefinition } from "./composition.js";
+import { flashcardDeckKindDefinition } from "./flashcard-deck.js";
 import { projectMilestoneKindDefinition } from "./project-milestone.js";
 
 /**
@@ -62,6 +63,9 @@ export const createCoreLearning = ({ runCases }: { runCases?: RunCases } = {}): 
 
     // Explanatory only, like the walkthrough: no check, so stepping records no attempt or evidence.
     api.registerArtifactKind(compositionKindDefinition);
+
+    // Self-rated, never graded: no check, so its ratings stay out of attempts and evidence (Phase 3C).
+    api.registerArtifactKind(flashcardDeckKindDefinition);
 
     const graph = artifactKinds.graph;
     api.registerArtifactKind({

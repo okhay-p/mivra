@@ -154,19 +154,18 @@ export const memories = sqliteTable(
   (t) => [index("memories_status_idx").on(t.status, t.createdAt), index("memories_run_idx").on(t.runId), index("memories_note_idx").on(t.noteId)],
 );
 
-export const documentKinds = ["pdf", "pptx"] as const;
+export const documentKinds = ["pdf", "pptx", "text", "markdown"] as const;
 
 /**
- * A file the learner attached to a session (ADR-010). Only its extracted text is kept, never the file.
- * Extraction finishes before the row is written, so `status` is always "ready" for now.
+ * A document in the learner's Source Library (ADR-010, ADR-018). Only extracted/cleaned text is kept in
+ * `document_chunks`, never the original binary file. Documents outlive individual sessions; attachments
+ * to chats and courses live in `session_documents`.
  */
 export const documents = sqliteTable(
   "documents",
   {
     id: text("id").primaryKey(),
-    sessionId: text("session_id")
-      .notNull()
-      .references(() => sessions.id, { onDelete: "cascade" }),
+    sessionId: text("session_id").references(() => sessions.id, { onDelete: "set null" }),
     messageId: text("message_id").references(() => messages.id, { onDelete: "set null" }),
     filename: text("filename").notNull(),
     kind: text("kind", { enum: documentKinds }).notNull(),
@@ -178,6 +177,29 @@ export const documents = sqliteTable(
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   },
   (t) => [index("documents_session_idx").on(t.sessionId, t.createdAt)],
+);
+
+/**
+ * Links a library document to a session (chat or course), with the optional user message whose chip displays it.
+ * Deleting a session removes only this link, keeping the document in the Source Library (ADR-018).
+ */
+export const sessionDocuments = sqliteTable(
+  "session_documents",
+  {
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => sessions.id, { onDelete: "cascade" }),
+    documentId: text("document_id")
+      .notNull()
+      .references(() => documents.id, { onDelete: "cascade" }),
+    messageId: text("message_id").references(() => messages.id, { onDelete: "set null" }),
+    attachedAt: integer("attached_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.sessionId, t.documentId] }),
+    index("session_documents_session_idx").on(t.sessionId, t.attachedAt),
+    index("session_documents_document_idx").on(t.documentId),
+  ],
 );
 
 /**
@@ -636,3 +658,31 @@ export const reviewSessions = sqliteTable("review_sessions", {
   concepts: text("concepts", { mode: "json" }).notNull(),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
 });
+
+export const flashcardRatings = ["again", "good", "easy"] as const;
+
+/**
+ * Flashcard self-ratings (Phase 3C): one row per rating of one card in a flashcard_deck artifact, with the schedule it
+ * set. A self-rating is a subjective scheduling signal, not graded evidence (ADR-006, ADR-009), so it lives here and
+ * never in `attempts`: mastery, the due-for-review queue and the learner's concept state never read this table.
+ */
+export const flashcardReviews = sqliteTable(
+  "flashcard_reviews",
+  {
+    id: text("id").primaryKey(),
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => sessions.id, { onDelete: "cascade" }),
+    cardId: text("card_id").notNull(),
+    rating: text("rating", { enum: flashcardRatings }).notNull(),
+    repetitions: integer("repetitions").notNull(),
+    intervalDays: integer("interval_days").notNull(),
+    ease: real("ease").notNull(),
+    dueAt: integer("due_at", { mode: "timestamp_ms" }).notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [index("flashcard_reviews_card_idx").on(t.artifactId, t.cardId, t.createdAt), index("flashcard_reviews_session_idx").on(t.sessionId)],
+);

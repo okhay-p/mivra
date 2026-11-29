@@ -4,6 +4,7 @@ import { AlgorithmTrace } from "./AlgorithmTrace.js";
 import { CodeExercise } from "./CodeExercise.js";
 import { CodeWalkthrough } from "./CodeWalkthrough.js";
 import { Composition } from "./Composition.js";
+import { FlashcardDeck } from "./FlashcardDeck.js";
 import { Graph } from "./Graph.js";
 import { InterviewContext } from "./InterviewContext.js";
 import { MultipleChoice } from "./MultipleChoice.js";
@@ -29,6 +30,7 @@ const renderers: { [K in ArtifactKind]: ComponentType<ArtifactProps<K>> } = {
   code_exercise: CodeExercise,
   code_walkthrough: CodeWalkthrough,
   composition: Composition,
+  flashcard_deck: FlashcardDeck,
   graph: Graph,
   interview_context: InterviewContext,
   multiple_choice: MultipleChoice,

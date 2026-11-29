@@ -33,6 +33,29 @@ export const DueReviewItem = z
   .strict();
 export type DueReviewItem = z.infer<typeof DueReviewItem>;
 
+/** Most prerequisite recommendations the due queue carries. */
+export const MAX_PREREQUISITE_RECOMMENDATIONS = 5;
+
+/**
+ * Phase 3C "what next": the learner is weak on `concept` (a focus area: their latest scored answer was wrong, or most
+ * were), and the concept graph says `prerequisite` comes before it, while the learner is also weak or unsure on that
+ * prerequisite, or has never answered on it. Drilling the prerequisite first is the suggestion. Derived from graded
+ * attempts and the concept graph on every request, never stored (ADR-009).
+ */
+export const PrerequisiteStatus = z.enum(["focus", "unsure", "not_started"]);
+export type PrerequisiteStatus = z.infer<typeof PrerequisiteStatus>;
+
+export const PrerequisiteRecommendation = z
+  .object({
+    /** The concept the learner is weak on. */
+    concept: z.string(),
+    /** The concept the graph says comes before it. */
+    prerequisite: z.string(),
+    prerequisiteStatus: PrerequisiteStatus,
+  })
+  .strict();
+export type PrerequisiteRecommendation = z.infer<typeof PrerequisiteRecommendation>;
+
 /** What is due now: missed concepts first, then "Not sure" ones, then retention checks, most overdue first within each. */
 export const DueReviewQueue = z
   .object({
@@ -44,6 +67,8 @@ export const DueReviewQueue = z
     asOf: z.string().datetime(),
     /** True when the learner has more graded attempts than the queue's lookback window. */
     truncated: z.boolean().optional(),
+    /** Weak prerequisites to drill before the concepts that depend on them, if the concept graph shows any. */
+    recommendations: z.array(PrerequisiteRecommendation).max(MAX_PREREQUISITE_RECOMMENDATIONS).optional(),
   })
   .strict();
 export type DueReviewQueue = z.infer<typeof DueReviewQueue>;
@@ -55,3 +80,12 @@ export const StartReview = z
   })
   .strict();
 export type StartReview = z.infer<typeof StartReview>;
+
+/** Starts a focused drill on one recommendation: the prerequisite first, then the concept that depends on it. */
+export const StartDrill = z
+  .object({
+    prerequisite: z.string().trim().min(1).max(200),
+    concept: z.string().trim().min(1).max(200),
+  })
+  .strict();
+export type StartDrill = z.infer<typeof StartDrill>;

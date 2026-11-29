@@ -4,7 +4,7 @@ import { and, asc, desc, eq, inArray, isNull, isNotNull, max, ne, or, sql } from
 import type { Db } from "../db/client.js";
 import type { ModelSelection } from "../model.js";
 import { dropPendingSessionConcepts, settleSessionConcepts } from "./knowledge-store.js";
-import { artifacts, attempts, courses, documentChunks, documents, lessons, memories, messages, notes, reviewSessions, runs, sessions, syllabusVersions, vaultImports, type RunStatus } from "../db/schema.js";
+import { artifacts, attempts, courses, documentChunks, documents, lessons, memories, messages, notes, reviewSessions, runs, sessionDocuments, sessions, syllabusVersions, vaultImports, type RunStatus } from "../db/schema.js";
 
 export type { RunStatus };
 
@@ -17,6 +17,10 @@ export type MemoryRow = typeof memories.$inferSelect;
 /** The imported note a memory was drawn from. */
 export type MemorySource = { noteId: string; importId: string; importName: string; path: string; title: string };
 export type DocumentRow = typeof documents.$inferSelect;
+/** A library document as attached to a specific session, carrying that session's link metadata. */
+export type SessionDocumentRow = Omit<DocumentRow, "sessionId" | "messageId"> & { sessionId: string; messageId: string | null; attachedAt: Date };
+/** A document in the Source Library with how many sessions currently attach it (ADR-018). */
+export type SourceLibraryRow = DocumentRow & { attachmentCount: number };
 export type CourseRow = typeof courses.$inferSelect;
 export type SyllabusRow = typeof syllabusVersions.$inferSelect;
 export type SyllabusTopicRow = { id: string; title: string; summary: string; reason: string; requestedByLearner: boolean; concepts: string[] };
@@ -842,42 +846,151 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
     },
 
     /**
-     * Saves a document and its text together; triggers index the text for search. Throws Conflict if the
-     * session already has `maxDocuments`, which other uploads may have filled since this one started.
+     * Saves a document and its text together; triggers index the text for search. When `sessionId` is given,
+     * also attaches it to that session, throwing Conflict if the session already has `maxDocuments`.
      */
     createDocument(
-      input: Pick<DocumentRow, "sessionId" | "filename" | "kind" | "byteSize" | "textChars" | "pageCount" | "pagesWithText">,
+      input: Pick<DocumentRow, "filename" | "kind" | "byteSize" | "textChars" | "pageCount" | "pagesWithText"> & { sessionId?: string | null },
       chunks: { page: number; seq: number; text: string }[],
-      maxDocuments: number,
+      maxDocuments = 20,
     ): DocumentRow {
       return db.transaction((tx) => {
-        if (tx.select({ id: documents.id }).from(documents).where(eq(documents.sessionId, input.sessionId)).all().length >= maxDocuments) {
+        const sessionId = input.sessionId ?? null;
+        if (sessionId && tx.select({ documentId: sessionDocuments.documentId }).from(sessionDocuments).where(eq(sessionDocuments.sessionId, sessionId)).all().length >= maxDocuments) {
           throw new Conflict(`A session can have at most ${maxDocuments} documents`);
         }
-        const row = { id: randomUUID(), ...input, messageId: null, status: "ready" as const, createdAt: new Date() };
+        const createdAt = new Date();
+        const row: DocumentRow = {
+          id: randomUUID(),
+          sessionId,
+          messageId: null,
+          filename: input.filename,
+          kind: input.kind,
+          byteSize: input.byteSize,
+          textChars: input.textChars,
+          pageCount: input.pageCount,
+          pagesWithText: input.pagesWithText,
+          status: "ready",
+          createdAt,
+        };
         tx.insert(documents).values(row).run();
         for (const chunk of chunks) tx.insert(documentChunks).values({ documentId: row.id, ...chunk }).run();
+        if (sessionId) {
+          tx.insert(sessionDocuments).values({ sessionId, documentId: row.id, messageId: null, attachedAt: createdAt }).run();
+        }
         return row;
       });
+    },
+
+    /**
+     * Attaches an existing library document to a session (idempotent if already attached).
+     * Returns undefined if the document doesn't exist; throws Conflict if the session is at `maxDocuments`.
+     */
+    attachDocument(sessionId: string, documentId: string, maxDocuments = 20): SessionDocumentRow | undefined {
+      return db.transaction((tx) => {
+        const doc = tx.select().from(documents).where(eq(documents.id, documentId)).get();
+        if (!doc) return undefined;
+        const existing = tx
+          .select()
+          .from(sessionDocuments)
+          .where(and(eq(sessionDocuments.sessionId, sessionId), eq(sessionDocuments.documentId, documentId)))
+          .get();
+        if (existing) return { ...doc, sessionId: existing.sessionId, messageId: existing.messageId, attachedAt: existing.attachedAt };
+        if (tx.select({ documentId: sessionDocuments.documentId }).from(sessionDocuments).where(eq(sessionDocuments.sessionId, sessionId)).all().length >= maxDocuments) {
+          throw new Conflict(`A session can have at most ${maxDocuments} documents`);
+        }
+        const attachedAt = new Date();
+        tx.insert(sessionDocuments).values({ sessionId, documentId, messageId: null, attachedAt }).run();
+        return { ...doc, sessionId, messageId: null, attachedAt };
+      });
+    },
+
+    /** Detaches a document from one session without removing it from the Source Library. Returns false if not attached. */
+    detachDocument(sessionId: string, documentId: string): boolean {
+      return db.delete(sessionDocuments).where(and(eq(sessionDocuments.sessionId, sessionId), eq(sessionDocuments.documentId, documentId))).run().changes > 0;
     },
 
     /** Display association only; retrieval remains session-wide. Never reassign an earlier attachment. */
     bindDocuments(sessionId: string, messageId: string, ids: string[]) {
       if (ids.length === 0) return;
-      db.update(documents).set({ messageId })
-        .where(and(eq(documents.sessionId, sessionId), isNull(documents.messageId), inArray(documents.id, ids))).run();
+      db.update(sessionDocuments)
+        .set({ messageId })
+        .where(and(eq(sessionDocuments.sessionId, sessionId), isNull(sessionDocuments.messageId), inArray(sessionDocuments.documentId, ids)))
+        .run();
     },
 
     findDocument(id: string): DocumentRow | undefined {
       return db.select().from(documents).where(eq(documents.id, id)).get();
     },
 
-    /** A session's documents in upload order. */
-    listDocuments(sessionId: string): DocumentRow[] {
-      return db.select().from(documents).where(eq(documents.sessionId, sessionId)).orderBy(asc(sql`rowid`)).all();
+    /** A session's attached documents in attachment order. */
+    listDocuments(sessionId: string): SessionDocumentRow[] {
+      const rows = db
+        .select({
+          document: documents,
+          sessionId: sessionDocuments.sessionId,
+          messageId: sessionDocuments.messageId,
+          attachedAt: sessionDocuments.attachedAt,
+        })
+        .from(sessionDocuments)
+        .innerJoin(documents, eq(documents.id, sessionDocuments.documentId))
+        .where(eq(sessionDocuments.sessionId, sessionId))
+        .orderBy(asc(sql`${sessionDocuments}.rowid`))
+        .all();
+      return rows.map((row) => ({ ...row.document, sessionId: row.sessionId, messageId: row.messageId, attachedAt: row.attachedAt }));
     },
 
-    /** Deletes a document; its chunks follow by cascade and triggers remove them from search. Returns false if unknown. */
+    /** Every document in the Source Library, newest first, with how many sessions currently attach it (ADR-018). */
+    listSources(): SourceLibraryRow[] {
+      const rows = db.all<
+        Omit<SourceLibraryRow, "createdAt"> & { createdAt: number }
+      >(sql`
+        select
+          d.id,
+          d.session_id as sessionId,
+          d.message_id as messageId,
+          d.filename,
+          d.kind,
+          d.byte_size as byteSize,
+          d.text_chars as textChars,
+          d.page_count as pageCount,
+          d.pages_with_text as pagesWithText,
+          d.status,
+          d.created_at as createdAt,
+          count(sd.session_id) as attachmentCount
+        from documents d
+        left join session_documents sd on sd.document_id = d.id
+        group by d.id
+        order by d.created_at desc, d.rowid desc`);
+      return rows.map((row) => ({ ...row, createdAt: new Date(row.createdAt), attachmentCount: Number(row.attachmentCount) }));
+    },
+
+    /** One Source Library document with its attachment count, or undefined if unknown. */
+    findSource(id: string): SourceLibraryRow | undefined {
+      const row = db.get<
+        Omit<SourceLibraryRow, "createdAt"> & { createdAt: number }
+      >(sql`
+        select
+          d.id,
+          d.session_id as sessionId,
+          d.message_id as messageId,
+          d.filename,
+          d.kind,
+          d.byte_size as byteSize,
+          d.text_chars as textChars,
+          d.page_count as pageCount,
+          d.pages_with_text as pagesWithText,
+          d.status,
+          d.created_at as createdAt,
+          count(sd.session_id) as attachmentCount
+        from documents d
+        left join session_documents sd on sd.document_id = d.id
+        where d.id = ${id}
+        group by d.id`);
+      return row ? { ...row, createdAt: new Date(row.createdAt), attachmentCount: Number(row.attachmentCount) } : undefined;
+    },
+
+    /** Permanently deletes a document from the library; chunks and session links follow by cascade and triggers clean FTS. */
     deleteDocument(id: string): boolean {
       return db.delete(documents).where(eq(documents.id, id)).run().changes > 0;
     },
@@ -885,11 +998,12 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
     /** The session's chunks matching an FTS5 query, best first, from one document if given. The query must already be safe: see ftsQuery. */
     searchDocumentChunks(sessionId: string, query: string, limit: number, documentId?: string): DocumentExcerpt[] {
       return db.all<DocumentExcerpt>(sql`
-        select d.id as documentId, d.filename, d.kind, c.page, c.seq, c.text, d.rowid as documentOrder
+        select d.id as documentId, d.filename, d.kind, c.page, c.seq, c.text, sd.rowid as documentOrder
         from document_chunks_fts f
         join document_chunks c on c.id = f.rowid
         join documents d on d.id = c.document_id
-        where document_chunks_fts match ${query} and d.session_id = ${sessionId}${documentId ? sql` and d.id = ${documentId}` : sql``}
+        join session_documents sd on sd.document_id = d.id
+        where document_chunks_fts match ${query} and sd.session_id = ${sessionId}${documentId ? sql` and d.id = ${documentId}` : sql``}
         order by f.rank
         limit ${limit}`);
     },
@@ -897,16 +1011,27 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
     /** Each of the session's documents from its start, taking turns so one long document can't crowd out the others; or just one document, if given. */
     firstDocumentChunks(sessionId: string, limit: number, documentId?: string): DocumentExcerpt[] {
       return db.all<DocumentExcerpt>(sql`
-        select d.id as documentId, d.filename, d.kind, c.page, c.seq, c.text, d.rowid as documentOrder
+        select d.id as documentId, d.filename, d.kind, c.page, c.seq, c.text, sd.rowid as documentOrder
         from document_chunks c
         join documents d on d.id = c.document_id
-        where d.session_id = ${sessionId}${documentId ? sql` and d.id = ${documentId}` : sql``}
-        order by c.seq, d.rowid
+        join session_documents sd on sd.document_id = d.id
+        where sd.session_id = ${sessionId}${documentId ? sql` and d.id = ${documentId}` : sql``}
+        order by c.seq, sd.rowid
         limit ${limit}`);
     },
 
-    /** One page or slide of a document, in reading order. */
-    documentPageChunks(documentId: string, page: number, limit: number): DocumentExcerpt[] {
+    /** One page, slide or section of a document, in reading order. */
+    documentPageChunks(documentId: string, page: number, limit: number, sessionId?: string): DocumentExcerpt[] {
+      if (sessionId) {
+        return db.all<DocumentExcerpt>(sql`
+          select d.id as documentId, d.filename, d.kind, c.page, c.seq, c.text, sd.rowid as documentOrder
+          from document_chunks c
+          join documents d on d.id = c.document_id
+          join session_documents sd on sd.document_id = d.id
+          where c.document_id = ${documentId} and c.page = ${page} and sd.session_id = ${sessionId}
+          order by c.seq
+          limit ${limit}`);
+      }
       return db.all<DocumentExcerpt>(sql`
         select d.id as documentId, d.filename, d.kind, c.page, c.seq, c.text, d.rowid as documentOrder
         from document_chunks c

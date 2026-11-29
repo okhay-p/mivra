@@ -1,4 +1,4 @@
-import { ArtifactView, CitationResolveResponse, ConceptSummary, CourseLessonsView, CourseSummaryView, CourseView, DistillationView, DocumentView, LessonView, DueReviewItem, DueReviewQueue, MasteryRecord, MAX_VAULT_BYTES, MemoryView, NoteGraphView, NoteSummary, NoteView, VaultImportResult, VaultImportView, type CodeExerciseAnswer, type CourseKind, type InterviewContextAnswer, type MilestoneDisputeRequest, type PlacementAnswer, type PlacementDepth, type VaultFile } from "@mivra/protocol";
+import { ArtifactView, CitationResolveResponse, ConceptSummary, FlashcardDeckSchedule, FlashcardSchedule, type FlashcardRating, CourseLessonsView, CourseSummaryView, CourseView, DistillationView, DocumentView, LessonView, DueReviewItem, DueReviewQueue, MasteryRecord, MAX_VAULT_BYTES, MemoryView, NoteGraphView, NoteSummary, NoteView, SourceView, VaultImportResult, VaultImportView, type CodeExerciseAnswer, type CourseKind, type InterviewContextAnswer, type MilestoneDisputeRequest, type PlacementAnswer, type PlacementDepth, type VaultFile } from "@mivra/protocol";
 import type { AppType } from "@mivra/server";
 import type { UIMessage } from "ai";
 import { hc, type InferResponseType } from "hono/client";
@@ -128,6 +128,30 @@ export const startReview = (concepts?: string[]) =>
     },
   );
 
+/** Starts a focused drill on a prerequisite recommendation: the prerequisite first, then the concept. `message` is sent to begin. */
+export const startDrill = (prerequisite: string, concept: string) =>
+  request(
+    () => api.review.drill.$post({ json: { prerequisite, concept } }),
+    async (res) => {
+      const body = (await res.json()) as { session: Session; message: string };
+      return { session: body.session, message: body.message };
+    },
+  );
+
+/** A flashcard deck's self-rating schedule. Ratings only schedule cards; they're never graded evidence. */
+export const getFlashcardSchedule = (artifactId: string) =>
+  request(
+    () => api.artifacts[":id"].flashcards.$get({ param: { id: artifactId } }),
+    async (res) => FlashcardDeckSchedule.parse(await res.json()),
+  );
+
+/** Records the learner's own rating of one flashcard; returns its next review interval. */
+export const rateFlashcard = (artifactId: string, cardId: string, rating: FlashcardRating) =>
+  request(
+    () => api.artifacts[":id"].flashcards[":cardId"].ratings.$post({ param: { id: artifactId, cardId }, json: { rating } }),
+    async (res) => FlashcardSchedule.parse(await res.json()),
+  );
+
 /** One course's mastery record: its placement and lessons' evidence, and the syllabus concepts not started yet. */
 export const getCourseMastery = (courseId: string) =>
   request(
@@ -187,6 +211,42 @@ export const resolveCitations = (refs: string[]) =>
 export const deleteDocument = (id: string) =>
   request(
     () => api.documents[":id"].$delete({ param: { id } }),
+    () => undefined,
+  );
+
+export const listSources = () =>
+  request(
+    () => api.sources.$get(),
+    async (res) => SourceView.array().parse(await res.json()),
+  );
+
+export const createTextSource = (input: { title?: string; content: string; kind?: "text" | "markdown"; sessionId?: string }) =>
+  request(
+    () => api.sources.text.$post({ json: input }),
+    async (res) => SourceView.parse(await res.json()),
+  );
+
+export const deleteSource = (id: string) =>
+  request(
+    () => api.sources[":id"].$delete({ param: { id } }),
+    () => undefined,
+  );
+
+export const createSessionTextDocument = (sessionId: string, input: { title?: string; content: string; kind?: "text" | "markdown" }) =>
+  request(
+    () => api.sessions[":id"].documents.text.$post({ param: { id: sessionId }, json: input }),
+    async (res) => DocumentView.parse(await res.json()),
+  );
+
+export const attachLibraryDocument = (sessionId: string, documentId: string) =>
+  request(
+    () => api.sessions[":id"].documents.attach.$post({ param: { id: sessionId }, json: { documentId } }),
+    async (res) => DocumentView.parse(await res.json()),
+  );
+
+export const detachSessionDocument = (sessionId: string, documentId: string) =>
+  request(
+    () => api.sessions[":id"].documents[":documentId"].$delete({ param: { id: sessionId, documentId } }),
     () => undefined,
   );
 

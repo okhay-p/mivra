@@ -120,7 +120,7 @@ export function resolveCitations({ store, notes }: CitationSources, refs: string
     if (parsed.kind === "doc") {
       const document = store.findDocument(parsed.documentId);
       if (!document) return { ref, status: "missing", kind: "doc" };
-      const locator = `${document.kind === "pptx" ? "Slide" : "Page"} ${parsed.page}`;
+      const locator = `${document.kind === "pptx" ? "Slide" : document.kind === "pdf" ? "Page" : "Section"} ${parsed.page}`;
       const chunks = store.documentPageChunks(document.id, parsed.page, 200);
       const text = chunks.map((c) => c.text).join("\n\n").trim();
       return text ? { ref, status: "ok", kind: "doc", source: document.filename, locator, text: clip(text) } : { ref, status: "changed", kind: "doc", source: document.filename, locator };
