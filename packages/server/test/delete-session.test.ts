@@ -115,7 +115,7 @@ describe("deleting a session", () => {
     expect((await remove(app, "nope")).status).toBe(404);
   });
 
-  it("removes a chat with its messages, runs, artifacts, attempts and documents, keeping its memories", async () => {
+  it("removes a chat with its messages, runs, artifacts and attempts, keeping its memories and Source Library documents", async () => {
     const { app, db, store } = setup([{ tool: "remember", input: goal }, check, { text: "Try it." }]);
     const keep = store.createSession("Keep me");
     const session = store.createSession("Delete me");
@@ -128,9 +128,10 @@ describe("deleting a session", () => {
 
     expect((await remove(app, session.id)).status).toBe(204);
     expect(await listed(app)).toEqual([keep.id]);
-    expect(counts(db)).toEqual({ ...empty, sessions: 1 });
-    // The search index forgets the document's text too.
-    expect(db.all(sql`SELECT rowid FROM document_chunks_fts WHERE document_chunks_fts MATCH 'zebrafish'`)).toEqual([]);
+    // Deleting a session detaches it from session_documents without deleting the document from the Source Library (ADR-018).
+    expect(counts(db)).toEqual({ ...empty, sessions: 1, documents: 1, document_chunks: 1 });
+    expect(db.get<{ n: number }>(sql`SELECT count(*) AS n FROM session_documents`)!.n).toBe(0);
+    expect(db.all(sql`SELECT rowid FROM document_chunks_fts WHERE document_chunks_fts MATCH 'zebrafish'`)).toHaveLength(1);
     // Memories describe the learner, not the session.
     expect(db.all(sql`SELECT text, session_id AS sessionId, status FROM memories`)).toEqual([{ text: goal.text, sessionId: null, status: "active" }]);
     expect((await remove(app, session.id)).status).toBe(404);

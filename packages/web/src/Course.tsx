@@ -1,5 +1,5 @@
-import { MAX_DOCUMENT_BYTES, MAX_GOAL_CHARS, type CourseKind, type CourseView, type KnownSource, type MasteryRecord, type PlacementDepth } from "@mivra/protocol";
-import { Check, ChevronDown, CircleAlert, FileText, GraduationCap, Paperclip, X } from "lucide-react";
+import { MAX_DOCUMENT_BYTES, MAX_GOAL_CHARS, type CourseKind, type CourseView, type KnownSource, type MasteryRecord, type PlacementDepth, type SourceView } from "@mivra/protocol";
+import { Check, ChevronDown, CircleAlert, ClipboardPaste, FileText, GraduationCap, Library, Paperclip, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,26 +10,24 @@ import { Spinner } from "@/components/ui/spinner";
 import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { cn } from "@/lib/utils";
-import { getCourseMastery, startCourse, uploadDocument } from "./api.js";
+import { attachLibraryDocument, createSessionTextDocument, getCourseMastery, startCourse, uploadDocument } from "./api.js";
 import { MasteryGroups, hasMastery, recordEvidenceText } from "./Mastery.js";
 import { ModelPicker, useModelPicker } from "./ModelPicker.js";
+import { SourcePickerDialog } from "./SourcesPanel.js";
 import { EYEBROW } from "./paper.js";
 
 export interface StartedCourse {
   session: { id: string; title: string; updatedAt: string; courseId: string | null };
   goal: string;
-  /** Documents uploaded with the course, read before the first message is sent, which they're shown with. */
+  /** Documents uploaded or attached with the course, read before the first message is sent, which they're shown with. */
   documentIds: string[];
 }
 
-/** A file picked on the start form, and how its upload went. */
-interface SourceFile {
-  key: number;
-  file: File;
-  status: "waiting" | "reading" | "ready" | "failed";
-  documentId?: string;
-  error?: string;
-}
+/** A source picked on the start form (uploaded file, library source, or pasted text), and how attaching it went. */
+type SourceItem =
+  | { kind: "file"; key: number; name: string; file: File; status: "waiting" | "reading" | "ready" | "failed"; documentId?: string; error?: string }
+  | { kind: "library"; key: number; name: string; sourceId: string; status: "waiting" | "reading" | "ready" | "failed"; documentId?: string; error?: string }
+  | { kind: "text"; key: number; name: string; title?: string; content: string; textKind: "text" | "markdown"; status: "waiting" | "reading" | "ready" | "failed"; documentId?: string; error?: string };
 
 const depthChoices: { value: PlacementDepth; label: string; description: string }[] = [
   { value: "quick", label: "Quick check", description: "About 3 questions." },
@@ -59,9 +57,10 @@ export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started
   const [goal, setGoal] = useState("");
   const [kind, setKind] = useState<CourseKind>("lessons");
   const [depth, setDepth] = useState<PlacementDepth>("quick");
-  const [files, setFiles] = useState<SourceFile[]>([]);
+  const [files, setFiles] = useState<SourceItem[]>([]);
   const [fileError, setFileError] = useState<string>();
-  // Once made, the course is kept: retrying only uploads the files that failed.
+  const [picker, setPicker] = useState<{ open: boolean; mode: "library" | "paste" }>({ open: false, mode: "library" });
+  // Once made, the course is kept: retrying only attaches the sources that failed.
   const [created, setCreated] = useState<{ session: StartedCourse["session"]; goal: string }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -70,35 +69,57 @@ export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started
   const failed = files.filter((f) => f.status === "failed");
   const locked = busy || created !== undefined;
 
-  const update = (key: number, change: Partial<SourceFile>) => setFiles((prev) => prev.map((f) => (f.key === key ? { ...f, ...change } : f)));
+  const update = (key: number, change: Partial<SourceItem>) => setFiles((prev) => prev.map((f) => (f.key === key ? ({ ...f, ...change } as SourceItem) : f)));
 
   const addFiles = (picked: File[]) => {
     setFileError(undefined);
-    const accepted: SourceFile[] = [];
+    const accepted: SourceItem[] = [];
     for (const file of picked) {
       if (!isSourceFile(file)) setFileError(`${file.name} isn't a PDF or PowerPoint (.pptx) file.`);
       else if (file.size > MAX_DOCUMENT_BYTES) setFileError(`${file.name} is over the ${MAX_DOCUMENT_BYTES / (1024 * 1024)} MB limit.`);
-      else accepted.push({ key: nextKey.current++, file, status: "waiting" });
+      else accepted.push({ kind: "file", key: nextKey.current++, name: file.name, file, status: "waiting" });
     }
     setFiles((prev) => [...prev, ...accepted]);
   };
 
-  const finish = (course: { session: StartedCourse["session"]; goal: string }, uploaded: SourceFile[]) =>
+  const addLibrarySource = async (source: SourceView): Promise<string | undefined> => {
+    setFileError(undefined);
+    setFiles((prev) =>
+      prev.some((f) => f.kind === "library" && f.sourceId === source.id)
+        ? prev
+        : [...prev, { kind: "library", key: nextKey.current++, name: source.filename, sourceId: source.id, status: "waiting" }],
+    );
+    return undefined;
+  };
+
+  const addPastedText = async (input: { title?: string; content: string; kind: "text" | "markdown" }): Promise<string | undefined> => {
+    setFileError(undefined);
+    const name = input.title?.trim() || (input.kind === "markdown" ? "Pasted note.md" : "Pasted text.txt");
+    setFiles((prev) => [...prev, { kind: "text", key: nextKey.current++, name, title: input.title, content: input.content, textKind: input.kind, status: "waiting" }]);
+    return undefined;
+  };
+
+  const finish = (course: { session: StartedCourse["session"]; goal: string }, uploaded: SourceItem[]) =>
     mounted.current &&
     onStarted({ ...course, documentIds: uploaded.flatMap((f) => (f.status === "ready" && f.documentId ? [f.documentId] : [])) });
 
-  /** Uploads each waiting or failed file in turn, waiting for its text to be read; returns the files as they ended. */
-  const uploadAll = async (sessionId: string, list: SourceFile[]) => {
-    const done: SourceFile[] = [];
+  /** Attaches each waiting or failed source in turn, waiting for it to be ready; returns the items as they ended. */
+  const uploadAll = async (sessionId: string, list: SourceItem[]) => {
+    const done: SourceItem[] = [];
     for (const item of list) {
       if (item.status === "ready") {
         done.push(item);
         continue;
       }
       update(item.key, { status: "reading", error: undefined });
-      const result = await uploadDocument(sessionId, item.file);
+      const result =
+        item.kind === "file"
+          ? await uploadDocument(sessionId, item.file)
+          : item.kind === "library"
+            ? await attachLibraryDocument(sessionId, item.sourceId)
+            : await createSessionTextDocument(sessionId, { title: item.title, content: item.content, kind: item.textKind });
       if (!mounted.current) return done;
-      const next: SourceFile = result.ok ? { ...item, status: "ready", documentId: result.value.id, error: undefined } : { ...item, status: "failed", error: result.error };
+      const next: SourceItem = result.ok ? { ...item, status: "ready", documentId: result.value.id, error: undefined } : { ...item, status: "failed", error: result.error };
       update(item.key, next);
       done.push(next);
     }
@@ -233,14 +254,14 @@ export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started
                     ) : (
                       <FileText className="text-muted-foreground size-3.5 shrink-0" aria-hidden />
                     )}
-                    <span className="min-w-0 flex-1 truncate" title={item.file.name}>
-                      {item.file.name}
+                    <span className="min-w-0 flex-1 truncate" title={item.name}>
+                      {item.name}
                     </span>
                     <span className="text-muted-foreground shrink-0 text-xs">
                       {item.status === "reading" ? "Reading…" : item.status === "ready" ? "Ready" : item.status === "failed" ? "Couldn't read" : ""}
                     </span>
                     {item.status !== "ready" && item.status !== "reading" && !busy && (
-                      <Button type="button" variant="ghost" size="icon" className="size-6" aria-label={`Remove ${item.file.name}`} onClick={() => removeFile(item.key)}>
+                      <Button type="button" variant="ghost" size="icon" className="size-6" aria-label={`Remove ${item.name}`} onClick={() => removeFile(item.key)}>
                         <X aria-hidden="true" />
                       </Button>
                     )}
@@ -270,11 +291,29 @@ export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started
               </div>
             </div>
           ) : (
-            <Button type="button" variant="outline" size="sm" className="self-start" disabled={busy} onClick={() => fileInput.current?.click()}>
-              <Paperclip aria-hidden="true" />
-              Attach PDF or PowerPoint
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => fileInput.current?.click()}>
+                <Paperclip aria-hidden="true" />
+                Attach PDF or PowerPoint
+              </Button>
+              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setPicker({ open: true, mode: "library" })}>
+                <Library aria-hidden="true" />
+                From library
+              </Button>
+              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setPicker({ open: true, mode: "paste" })}>
+                <ClipboardPaste aria-hidden="true" />
+                Paste text
+              </Button>
+            </div>
           )}
+          <SourcePickerDialog
+            open={picker.open}
+            onOpenChange={(open) => setPicker((p) => ({ ...p, open }))}
+            initialMode={picker.mode}
+            excludeIds={files.flatMap((f) => (f.kind === "library" ? [f.sourceId] : []))}
+            onPickLibrary={addLibrarySource}
+            onPasteText={addPastedText}
+          />
         </div>
       </Field>
       <div className="flex justify-center">
