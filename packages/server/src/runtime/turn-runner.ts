@@ -30,7 +30,7 @@ import { documentContext, latestLearnerText, withDocumentExcerpts } from "./docu
 import { errorText, publicErrorText } from "./errors.js";
 import { MAX_CONCEPTS, MAX_CONCEPT_EDGES, MAX_COURSES, MAX_EVIDENCE, MAX_IMPORTED_MEMORIES, MAX_MEMORIES, CONCEPT_GRAPH_RULES, conceptGraphContext, deriveConceptState, learnerContext } from "./learner-context.js";
 import { matchConceptKeysInText, noteContext } from "./note-context.js";
-import { budgetTranscript } from "./transcript-budget.js";
+import { budgetTranscript, transcriptChars } from "./transcript-budget.js";
 
 // The UI treats a dollar as ordinary text when it can't be maths ("costs $5 and $10"), so \\$ is only needed for a rare ambiguous case.
 /** How replies and artifact fields render; shared with lesson generation. */
@@ -119,81 +119,159 @@ export type AssembleContext = (
   context: { sessionId: string; lessonId?: string; selection: ModelSelection },
 ) => Promise<{ messages: ModelMessage[]; instructions?: string }>;
 
+/** Where a turn's context is read from: the stores the default context draws on. */
+export interface TurnContextSources {
+  store: SessionStore;
+  registry: CapabilityRegistry;
+  lessons?: LessonStore;
+  notes?: NoteStore;
+  knowledge?: KnowledgeStore;
+}
+
+/**
+ * One turn's context as the default assembler built it, section by section, so the context replay eval
+ * (`src/evals/context-replay.ts`) measures the exact production path rather than a copy of it.
+ */
+export interface AssembledTurnContext {
+  messages: ModelMessage[];
+  /** Mivra's part of the instructions, added after INSTRUCTIONS; see `systemInstructions`. */
+  instructions: string;
+  sections: {
+    /** The learner's record across sessions: evidence, memories, imports, other courses. */
+    learnerContext?: string;
+    courseContext?: string;
+    /** The concept-graph data message beside the latest learner message. */
+    conceptGraph?: string;
+    noteExcerpts?: string;
+    documentExcerpts?: string;
+    /** The note standing in for dropped turns. */
+    transcriptNote?: string;
+    /** The replayed turns, as the model sees them, before any data message is added. */
+    transcript: ModelMessage[];
+  };
+  /**
+   * What the transcript budget (ADR-009) did: turns in the conversation, how many of the oldest it dropped, and the
+   * size of what it kept, measured as the budget measures it.
+   */
+  transcript: { turns: number; droppedTurns: number; keptChars: number };
+  retrieval: { noteIds: string[]; conceptEdges: number };
+}
+
+/** The full instructions a turn sends: the tutor's own, then what Mivra assembled for it. */
+export const systemInstructions = (assembled: string | undefined) => (assembled ? `${INSTRUCTIONS}\n\n${assembled}` : INSTRUCTIONS);
+
 /**
  * The transcript, within a budget (older turns give way to a short note), plus the learner's record across sessions,
  * their imported notes and the session's documents. What changes with the learner's latest message (note and document
  * excerpts, the concept graph near it) goes in data messages just before that message, so the instructions stay the
  * same from turn to turn and the provider can cache them with the transcript.
  */
-const defaultAssembleContext =
-  (store: SessionStore, registry: CapabilityRegistry, lessons?: LessonStore, notes?: NoteStore, knowledge?: KnowledgeStore): AssembleContext =>
-  async (conversation, { sessionId, lessonId, selection }) => {
-    const learnerText = latestLearnerText(conversation.filter(m => m.id !== "mivra-continuation-event"));
-    const documents = documentContext(store, sessionId, learnerText);
-    const imported = notes && noteContext(notes, learnerText, knowledge);
-    const evidence = store.listRecentEvidence(MAX_EVIDENCE);
-    let conceptEdges: ReturnType<KnowledgeStore["conceptNeighborhood"]> = [];
-    if (knowledge) {
-      const course = store.findCourseBySession(sessionId);
-      const courseSeeds: string[] = [];
-      const textsToMatch: string[] = [learnerText];
-      if (course) {
-        courseSeeds.push(course.goal);
-        textsToMatch.push(course.goal);
-        const syllabus = store.latestSyllabus(course.id);
-        const openLesson = lessons && lessonId ? lessons.findLesson(lessonId) : undefined;
-        if (openLesson) {
-          const topic = syllabus?.topics.find((t) => t.id === openLesson.topicId);
-          if (topic) {
-            courseSeeds.push(topic.title, ...topic.concepts);
-            textsToMatch.push(topic.title);
-          } else {
-            courseSeeds.push(openLesson.topicTitle);
-            textsToMatch.push(openLesson.topicTitle);
-          }
-        } else if (syllabus) {
-          for (const topic of syllabus.topics) {
-            courseSeeds.push(topic.title, ...topic.concepts);
-            textsToMatch.push(topic.title);
-          }
+export async function assembleTurnContext(
+  { store, registry, lessons, notes, knowledge }: TurnContextSources,
+  conversation: UIMessage[],
+  { sessionId, lessonId, selection }: { sessionId: string; lessonId?: string; selection: ModelSelection },
+): Promise<AssembledTurnContext> {
+  const learnerText = latestLearnerText(conversation.filter((m) => m.id !== CONTINUATION_EVENT_ID));
+  const documents = documentContext(store, sessionId, learnerText);
+  const imported = notes && noteContext(notes, learnerText, knowledge);
+  const evidence = store.listRecentEvidence(MAX_EVIDENCE);
+  let conceptEdges: ReturnType<KnowledgeStore["conceptNeighborhood"]> = [];
+  if (knowledge) {
+    const course = store.findCourseBySession(sessionId);
+    const courseSeeds: string[] = [];
+    const textsToMatch: string[] = [learnerText];
+    if (course) {
+      courseSeeds.push(course.goal);
+      textsToMatch.push(course.goal);
+      const syllabus = store.latestSyllabus(course.id);
+      const openLesson = lessons && lessonId ? lessons.findLesson(lessonId) : undefined;
+      if (openLesson) {
+        const topic = syllabus?.topics.find((t) => t.id === openLesson.topicId);
+        if (topic) {
+          courseSeeds.push(topic.title, ...topic.concepts);
+          textsToMatch.push(topic.title);
+        } else {
+          courseSeeds.push(openLesson.topicTitle);
+          textsToMatch.push(openLesson.topicTitle);
+        }
+      } else if (syllabus) {
+        for (const topic of syllabus.topics) {
+          courseSeeds.push(topic.title, ...topic.concepts);
+          textsToMatch.push(topic.title);
         }
       }
-      const noteConcepts = imported?.noteIds.length ? knowledge.conceptsForNotes(imported.noteIds).map((c) => c.key) : [];
-      const textConcepts = matchConceptKeysInText(knowledge, ...textsToMatch);
-      const practised = deriveConceptState(evidence).slice(0, MAX_CONCEPTS).map((c) => c.concept);
-      conceptEdges = knowledge.conceptNeighborhood([...noteConcepts, ...textConcepts, ...practised, ...courseSeeds], MAX_CONCEPT_EDGES);
     }
-    const transcript = budgetTranscript(conversation);
-    const replayed = await replayMessages(transcript.kept, selection.model, selection.endpoint);
-    // Each goes just before the learner's latest message: the concept graph, then notes, then the session's documents.
-    return {
-      messages: withDocumentExcerpts(
-        withDocumentExcerpts(
-          withDocumentExcerpts(transcript.note ? [{ role: "user", content: transcript.note }, ...replayed] : replayed, conceptGraphContext(conceptEdges)),
-          imported?.excerpts,
-        ),
-        documents?.excerpts,
+    const noteConcepts = imported?.noteIds.length ? knowledge.conceptsForNotes(imported.noteIds).map((c) => c.key) : [];
+    const textConcepts = matchConceptKeysInText(knowledge, ...textsToMatch);
+    const practised = deriveConceptState(evidence).slice(0, MAX_CONCEPTS).map((c) => c.concept);
+    conceptEdges = knowledge.conceptNeighborhood([...noteConcepts, ...textConcepts, ...practised, ...courseSeeds], MAX_CONCEPT_EDGES);
+  }
+  const transcript = budgetTranscript(conversation);
+  const replayed = await replayMessages(transcript.kept, selection.model, selection.endpoint);
+  const conceptGraph = conceptGraphContext(conceptEdges);
+  const learner = learnerContext(
+    evidence,
+    store.listMemoriesForModel(registry.checkKinds(), MAX_MEMORIES),
+    imported ? notes.listImports() : [],
+    undefined,
+    store.listImportedMemoriesForModel(MAX_IMPORTED_MEMORIES),
+    // This session's own course is in its course context.
+    lessons ? courseSummaries(store, lessons, { limit: MAX_COURSES, exceptSessionId: sessionId }) : [],
+  );
+  const course = courseContext(store, sessionId, lessons ? { lessons, lessonId, registry } : undefined);
+  // Each goes just before the learner's latest message: the concept graph, then notes, then the session's documents.
+  return {
+    messages: withDocumentExcerpts(
+      withDocumentExcerpts(
+        withDocumentExcerpts(transcript.note ? [{ role: "user", content: transcript.note }, ...replayed] : replayed, conceptGraph),
+        imported?.excerpts,
       ),
-      instructions: [
-        learnerContext(
-          evidence,
-          store.listMemoriesForModel(registry.checkKinds(), MAX_MEMORIES),
-          imported ? notes.listImports() : [],
-          undefined,
-          store.listImportedMemoriesForModel(MAX_IMPORTED_MEMORIES),
-          // This session's own course is in its course context.
-          lessons ? courseSummaries(store, lessons, { limit: MAX_COURSES, exceptSessionId: sessionId }) : [],
-        ),
-        courseContext(store, sessionId, lessons ? { lessons, lessonId, registry } : undefined),
-        lessons && rememberNudge(store, lessons, sessionId),
-        imported?.rules,
-        documents?.rules,
-        knowledge ? CONCEPT_GRAPH_RULES : undefined,
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
-    };
+      documents?.excerpts,
+    ),
+    instructions: [
+      learner,
+      course,
+      lessons && rememberNudge(store, lessons, sessionId),
+      imported?.rules,
+      documents?.rules,
+      knowledge ? CONCEPT_GRAPH_RULES : undefined,
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
+    sections: {
+      learnerContext: learner || undefined,
+      courseContext: course || undefined,
+      conceptGraph,
+      noteExcerpts: imported?.excerpts,
+      documentExcerpts: documents?.excerpts,
+      transcriptNote: transcript.note,
+      transcript: replayed,
+    },
+    transcript: { turns: conversation.filter((m, i) => m.role === "user" || i === 0).length, droppedTurns: transcript.dropped ?? 0, keptChars: transcriptChars(transcript.kept) },
+    retrieval: { noteIds: imported?.noteIds ?? [], conceptEdges: conceptEdges.length },
   };
+}
+
+const defaultAssembleContext =
+  (sources: TurnContextSources): AssembleContext =>
+  async (conversation, context) => {
+    const { messages, instructions } = await assembleTurnContext(sources, conversation, context);
+    return { messages, instructions };
+  };
+
+/**
+ * The stored conversation as a turn's model sees it: graded check results filled in, and a model-only session event
+ * between two automatic assistant replies, plus one closing the prompt of a continuation.
+ */
+export function modelConversation(conversation: UIMessage[], { store, registry }: Pick<TurnContextSources, "store" | "registry">, continuation: boolean): UIMessage[] {
+  const gradedConversation = withAttemptResults(conversation, registry, store);
+  // A model-only session event separates automatic assistant turns and closes the prompt.
+  // It is never persisted or presented as a learner bubble. Tool call/result pairs remain intact.
+  const context = gradedConversation.flatMap((m, index) =>
+    m.role === "assistant" && gradedConversation[index - 1]?.role === "assistant" ? [continuationEvent(), m] : [m]);
+  if (continuation) context.push(continuationEvent());
+  return context;
+}
 
 export interface TurnRunnerDeps {
   store: SessionStore;
@@ -282,9 +360,10 @@ export const containStreamErrors: LanguageModelMiddleware = {
   },
 };
 
+const CONTINUATION_EVENT_ID = "mivra-continuation-event";
 const CONTINUATION_EVENT = "Mivra session event (not a learner message): all checks in the preceding reply have been answered. Respond briefly to their graded tool results and continue the lesson, without repeating the card explanation.";
 function continuationEvent(): UIMessage {
-  return { id: "mivra-continuation-event", role: "user", parts: [{ type: "text", text: CONTINUATION_EVENT }] };
+  return { id: CONTINUATION_EVENT_ID, role: "user", parts: [{ type: "text", text: CONTINUATION_EVENT }] };
 }
 
 /**
@@ -292,7 +371,7 @@ function continuationEvent(): UIMessage {
  * stream the model's reply, and record how the run ended. Returns the reply as an AI SDK UI message
  * stream (SSE) response.
  */
-export function createTurnRunner({ store, registry, model, models, lessons, notes, knowledge, usage, assembleContext = defaultAssembleContext(store, registry, lessons, notes, knowledge) }: TurnRunnerDeps) {
+export function createTurnRunner({ store, registry, model, models, lessons, notes, knowledge, usage, assembleContext = defaultAssembleContext({ store, registry, lessons, notes, knowledge }) }: TurnRunnerDeps) {
   type ActiveTurn = {
     controller: AbortController;
     stopId: string;
@@ -423,13 +502,7 @@ export function createTurnRunner({ store, registry, model, models, lessons, note
       try {
         // Plugin code runs here, so any failure must still release the run.
         turnTools = registry.toolsFor({ sessionId, runId, store, lessons, notes, knowledge, lessonId });
-        const gradedConversation = withAttemptResults(conversation, registry, store);
-        // A model-only session event separates automatic assistant turns and closes the prompt.
-        // It is never persisted or presented as a learner bubble. Tool call/result pairs remain intact.
-        const context = gradedConversation.flatMap((m, index) =>
-          m.role === "assistant" && gradedConversation[index - 1]?.role === "assistant" ? [continuationEvent(), m] : [m]);
-        if (continuation) context.push(continuationEvent());
-        assembled = await assembleContext(context, { sessionId, lessonId, selection });
+        assembled = await assembleContext(modelConversation(conversation, { store, registry }, continuation), { sessionId, lessonId, selection });
       } catch (error) {
         if (signal.aborted) return cancelledBeforeStream();
         active.delete(sessionId);
@@ -456,7 +529,7 @@ export function createTurnRunner({ store, registry, model, models, lessons, note
           // Usage sits inside, next to the provider, so it sees errors before they become error parts.
           middleware: [containStreamErrors, ...(usage ? [usage.middleware({ kind: continuation ? "continuation" : "chat", selection, sessionId, runId })] : [])],
         }),
-        instructions: assembled.instructions ? `${INSTRUCTIONS}\n\n${assembled.instructions}` : INSTRUCTIONS,
+        instructions: systemInstructions(assembled.instructions),
         messages: assembled.messages,
         tools: turnTools.tools,
         ...callOptionsFor(selection),

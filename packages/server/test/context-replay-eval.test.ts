@@ -1,0 +1,224 @@
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { UIMessage } from "ai";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { openDb, type Db } from "../src/db/client.js";
+import { notes as notesTable, usageRecords } from "../src/db/schema.js";
+import { formatReport, main, replayDatabaseFile, type ContextReplayReport } from "../src/evals/context-replay.js";
+import { importVault } from "../src/notes/vault-import.js";
+import { MAX_TRANSCRIPT_CHARS, budgetTranscript } from "../src/runtime/transcript-budget.js";
+import { createKnowledgeStore } from "../src/store/knowledge-store.js";
+import { createNoteStore } from "../src/store/note-store.js";
+import { createSessionStore } from "../src/store/session-store.js";
+
+vi.setConfig({ testTimeout: 60_000 });
+
+/** Learner messages that name different concepts, so the per-turn context varies from turn to turn. */
+const TOPICS = [
+  "Can you explain recursion again?",
+  "How does the call stack grow?",
+  "Show me binary search on page 2 of the slides.",
+  "What is memoization for?",
+  "How do trees relate to recursion?",
+  "Let's talk about something else entirely.",
+];
+
+const user = (text: string): UIMessage => ({ id: randomUUID(), role: "user", parts: [{ type: "text", text }] });
+const reply = (text: string): UIMessage => ({ id: randomUUID(), role: "assistant", parts: [{ type: "step-start" }, { type: "text", text, state: "done" }] });
+
+/**
+ * A realistic learner database: an imported vault distilled into a concept graph, memories, a course, a short chat,
+ * and a long session with an attached document whose transcript outgrows the budget.
+ */
+async function seed(db: Db) {
+  const store = createSessionStore(db);
+  const noteStore = createNoteStore(db);
+  const knowledge = createKnowledgeStore(db);
+
+  await importVault(noteStore, {
+    name: "CS notes",
+    files: [
+      { path: "Recursion.md", text: "# Recursion\nRecursion solves a problem by calling itself on a smaller input until a base case. See [[Stack]].\n" },
+      { path: "Stack.md", text: "# Stack\nThe call stack holds a frame for every active call; deep recursion grows it.\n" },
+      { path: "Memoization.md", text: "# Memoization\nMemoization caches results of recursive calls so each subproblem is solved once.\n" },
+    ],
+  }, [], () => ({ status: "idle", pendingNotes: 0, groups: 0, groupsDone: 0, error: null, concepts: 0, memories: 0 }));
+  const rows = db.select().from(notesTable).all();
+  const id = (path: string) => rows.find((r) => r.path === path)!.id;
+  knowledge.saveDistilled(new Map(rows.map((r) => [r.id, r.hash])), {
+    concepts: [
+      { key: "recursion", name: "Recursion", noteIds: [id("Recursion.md")] },
+      { key: "stack", name: "Stack", noteIds: [id("Stack.md")] },
+      { key: "memoization", name: "Memoization", noteIds: [id("Memoization.md")] },
+      { key: "trees", name: "Trees", noteIds: [id("Recursion.md")] },
+    ],
+    edges: [
+      { fromKey: "stack", toKey: "recursion", kind: "prerequisite", noteId: id("Stack.md") },
+      { fromKey: "recursion", toKey: "memoization", kind: "prerequisite", noteId: id("Memoization.md") },
+      { fromKey: "trees", toKey: "recursion", kind: "related", noteId: id("Recursion.md") },
+    ],
+    memories: [],
+  });
+
+  const turn = (sessionId: string, text: string, answer: string, remember?: string) => {
+    const session = store.findSession(sessionId)!;
+    const message = user(text);
+    const runId = store.startRun(session, message, { model: "test:model", effort: null });
+    if (remember) store.saveMemory({ sessionId, runId, kind: "goal", text: remember, concept: null, basis: "chat", attemptId: null, replaces: null });
+    store.finishRun(runId, sessionId, "completed", reply(answer));
+    return runId;
+  };
+
+  const chat = store.createSession("Short chat");
+  const firstRun = turn(chat.id, "I want to pass my algorithms exam in May.", "Great, let's plan for it.", "Wants to pass an algorithms exam in May.");
+  turn(chat.id, "Start with recursion please.", "Recursion is a function calling itself.");
+
+  const { session: courseSession } = store.createCourse("Learn recursion from scratch");
+  turn(courseSession.id, "I know loops already.", "Then recursion will feel familiar.");
+
+  const long = store.createSession("Long session");
+  store.createDocument(
+    { sessionId: long.id, filename: "slides.pdf", kind: "pdf", byteSize: 100, textChars: 200, pageCount: 3, pagesWithText: 3 },
+    [
+      { page: 1, seq: 0, text: "Lecture 4: divide and conquer." },
+      { page: 2, seq: 1, text: "Binary search halves a sorted array each step." },
+      { page: 3, seq: 2, text: "Merge sort splits, sorts and merges." },
+    ],
+    20,
+  );
+  const longRuns: string[] = [];
+  // About 6k characters a turn: 60 turns outgrow the 240k transcript budget well before the end.
+  for (let i = 0; i < 60; i++) longRuns.push(turn(long.id, `${TOPICS[i % TOPICS.length]} (${i})`, `Turn ${i}. ${"Explanation text. ".repeat(330)}`));
+
+  // Provider usage for two runs: 800 of 1,000 input tokens and 900 of 1,000 read from cache.
+  const usageRow = (runId: string, sessionId: string, input: number, cacheRead: number, seq = 0) => ({
+    id: randomUUID(), kind: "chat" as const, status: "completed" as const, sessionId, runId, seq, provider: "test", providerLabel: "Test", model: "test:model",
+    billing: "api" as const, inputTokens: input, inputCacheReadTokens: cacheRead, startedAt: new Date(), endedAt: new Date(),
+  });
+  db.insert(usageRecords).values([usageRow(longRuns[10]!, long.id, 1000, 800), usageRow(longRuns[11]!, long.id, 600, 600), usageRow(longRuns[11]!, long.id, 400, 300, 1)]).run();
+
+  return { store, chat, courseSession, long, firstRun };
+}
+
+const fingerprint = (path: string) => ({ hash: createHash("sha256").update(readFileSync(path)).digest("hex"), mtimeMs: statSync(path).mtimeMs });
+
+describe("context replay eval", () => {
+  let dir: string;
+  let path: string;
+  let db: Db;
+  let fixture: Awaited<ReturnType<typeof seed>>;
+  let report: ContextReplayReport;
+
+  // Seeded and replayed once: every test but the last only reads the report. The last closes the database.
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), "mivra-replay-test-"));
+    path = join(dir, "mivra.db");
+    db = openDb(path);
+    fixture = await seed(db);
+    report = await replayDatabaseFile(path);
+  });
+  afterAll(() => {
+    db.$client.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const session = (id: string) => report.sessions.find((s) => s.sessionId === id)!;
+
+  it("keeps the instructions byte-identical from turn to turn while the per-turn context changes", async () => {
+    const long = session(fixture.long.id);
+    expect(long.turns).toBe(60);
+    expect(long.instructionStability).toEqual({ count: 59, of: 59, rate: 1 });
+    expect(long.turnMetrics.slice(1).every((t) => t.instructionsStable === true)).toBe(true);
+    expect(long.turnMetrics[0]!.instructionsStable).toBeUndefined();
+    // The learner's latest message does move what travels beside it: different notes, graph edges and excerpts.
+    expect(new Set(long.turnMetrics.map((t) => t.chars.noteExcerpts)).size).toBeGreaterThan(1);
+    expect(new Set(long.turnMetrics.map((t) => t.chars.conceptGraph)).size).toBeGreaterThan(1);
+    expect(long.retrieval.notes.count).toBeGreaterThan(0);
+    expect(long.retrieval.notes.count).toBeLessThan(60);
+    expect(long.retrieval.conceptGraph.count).toBeGreaterThan(0);
+    expect(long.retrieval.documents.rate).toBe(1);
+    expect(long.retrieval.avgDocumentExcerpts).toBeGreaterThan(0);
+    expect(long.retrieval.avgConceptEdges).toBeGreaterThan(0);
+    // The learner's record (the saved goal) is in the instructions; the course's own context in its session.
+    expect(long.turnMetrics[0]!.chars.learnerContext).toBeGreaterThan(0);
+    expect(session(fixture.courseSession.id).course).toBe(true);
+    expect(session(fixture.courseSession.id).chars.courseContext).toBeGreaterThan(0);
+    expect(report.aggregate.instructionStability.rate).toBe(1);
+    expect(report.aggregate.instructionStability.of).toBe(59 + 1 + 0);
+  });
+
+  it("reports the transcript budget's dropped turns, and every replay stays within it", async () => {
+    const long = session(fixture.long.id);
+    const budgeted = long.turnMetrics.filter((t) => t.transcript.droppedTurns > 0);
+    expect(budgeted.length).toBeGreaterThan(0);
+    expect(long.turnMetrics[0]!.transcript.droppedTurns).toBe(0);
+    for (const turn of long.turnMetrics) {
+      expect(turn.transcript.keptChars).toBeLessThanOrEqual(MAX_TRANSCRIPT_CHARS);
+      expect(turn.chars.transcriptNote > 0).toBe(turn.transcript.droppedTurns > 0);
+    }
+    // The last turn saw 60 learner messages and 59 replies; the budget, run on its own, drops the same turns.
+    const last = long.turnMetrics.at(-1)!;
+    const history = fixture.store.loadMessages(fixture.long.id, true).slice(0, -1);
+    expect(last.transcript.turns).toBe(60);
+    expect(last.transcript.droppedTurns).toBe(budgetTranscript(history).dropped);
+    expect(long.transcriptBudget).toMatchObject({
+      budgetedTurns: budgeted.length,
+      droppedTurns: budgeted.reduce((n, t) => n + t.transcript.droppedTurns, 0),
+      maxDroppedTurns: Math.max(...budgeted.map((t) => t.transcript.droppedTurns)),
+      budgetChars: MAX_TRANSCRIPT_CHARS,
+    });
+    expect(session(fixture.chat.id).transcriptBudget.budgetedTurns).toBe(0);
+  });
+
+  it("joins provider cache usage from the usage records", async () => {
+    expect(session(fixture.long.id).cache).toEqual({ runs: 2, inputTokens: 2000, cacheReadTokens: 1700, rate: 0.85 });
+    expect(session(fixture.chat.id).cache.rate).toBeNull();
+    expect(report.aggregate.cache.rate).toBe(0.85);
+  });
+
+  it("formats a text table and JSON, and the command reads its arguments", async () => {
+    const text = formatReport(report);
+    expect(text).toContain("3 sessions, 63 turns");
+    expect(text).toMatch(/Long session\s+60\s/);
+    expect(text).toContain("Instruction prefix stable: 100% (60 of 60 consecutive turn pairs)");
+    expect(text).toContain("of which learnerContext");
+    expect(text).toMatch(/Provider cache: 85\.0% of 2,000 input tokens/);
+
+    let out = "";
+    expect(await main([path, "--json", "--session", fixture.long.id], (t) => (out += t))).toBe(0);
+    const parsed = JSON.parse(out) as ContextReplayReport;
+    expect(parsed.sessions.map((s) => s.sessionId)).toEqual([fixture.long.id]);
+    expect(parsed.aggregate.turns).toBe(60);
+
+    out = "";
+    expect(await main(["mivra.db", "--limit", "1"], (t) => (out += t), dir)).toBe(0);
+    expect(out).toContain("1 sessions");
+    expect(await main([], () => {})).toBe(2);
+    expect(await main([path, "--bogus"], () => {})).toBe(2);
+    await expect(main([join(dir, "missing.db")], () => {})).rejects.toThrow(/No database/);
+  });
+
+  it("never changes the database it reads, whether it is in use or closed", async () => {
+    // In use: the fixture's connection is open, so its WAL is beside it.
+    expect(existsSync(`${path}-wal`)).toBe(true);
+    const files = readdirSync(dir).sort();
+    const before = [fingerprint(path), fingerprint(`${path}-wal`)];
+    let replayed = await replayDatabaseFile(path);
+    expect(readdirSync(dir).sort()).toEqual(files);
+    expect([fingerprint(path), fingerprint(`${path}-wal`)]).toEqual(before);
+    expect(replayed.aggregate.turns).toBe(63);
+
+    // Closed: everything is in the main file, and no -wal or -shm may appear beside it.
+    db.$client.close();
+    db = openDb(":memory:");
+    expect(existsSync(`${path}-wal`)).toBe(false);
+    const closed = fingerprint(path);
+    const closedFiles = readdirSync(dir).sort();
+    replayed = await replayDatabaseFile(path);
+    expect(fingerprint(path)).toEqual(closed);
+    expect(readdirSync(dir).sort()).toEqual(closedFiles);
+    expect(replayed).toEqual(report);
+  });
+});
