@@ -25,7 +25,8 @@ const PROJECT_INTERVIEW =
 export function courseContext(
   store: SessionStore,
   sessionId: string,
-  open?: { lessons: LessonStore; lessonId: string; registry: CapabilityRegistry },
+  /** The course's lessons, for each topic's status, and the lesson the learner has open, if any. */
+  open?: { lessons: LessonStore; lessonId?: string; registry: CapabilityRegistry },
 ): string | undefined {
   const course = store.findCourseBySession(sessionId);
   if (!course) return undefined;
@@ -68,9 +69,9 @@ export function courseContext(
     "Change: only when the learner explicitly asks to change the lesson (rewrite, simplify, add, remove or reorder sections) call change_lesson, and only for the open lesson. To add a visual or a check, create it with its tool first, then insert it with insert_artifact. When they ask to change the course plan, call change_syllabus: only future topics can change. Afterwards say briefly what you changed.",
     "A finished lesson can't change. Never edit a lesson or the syllabus unasked.",
   ];
-  const lesson = open && open.lessons.findLesson(open.lessonId);
-  const version = lesson && open.lessons.latestVersion(lesson.id);
-  if (lesson && version) {
+  const lesson = open?.lessonId ? open.lessons.findLesson(open.lessonId) : undefined;
+  const version = lesson && open?.lessons.latestVersion(lesson.id);
+  if (open && lesson && version) {
     const sections = open.lessons.sections(version.sectionIds).map((section) => {
       if (section.kind === "prose") return { sectionId: section.id, title: section.title, kind: "prose", excerpt: (section.markdown ?? "").slice(0, SECTION_EXCERPT_CHARS) };
       // The public view, as the learner sees it: a check's answer key appears only once it is answered.

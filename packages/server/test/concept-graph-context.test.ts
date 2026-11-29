@@ -8,6 +8,7 @@ import { createApp } from "../src/app.js";
 import { openDb, type Db } from "../src/db/client.js";
 import { artifacts, attempts, lessons as lessonsTable, notes as notesTable, runs } from "../src/db/schema.js";
 import { importVault } from "../src/notes/vault-import.js";
+import { CONCEPT_GRAPH_LABEL } from "../src/runtime/learner-context.js";
 import { createKnowledgeStore, type ConceptGraphEdge } from "../src/store/knowledge-store.js";
 import { createLessonStore } from "../src/store/lesson-store.js";
 import { createNoteStore } from "../src/store/note-store.js";
@@ -174,9 +175,16 @@ describe("concept graph in chat turns, placement interviews, and lesson generati
   async function setup() {
     const db = openDb(":memory:");
     const systems: string[] = [];
+    /** Each chat call's concept-graph data message, or "" when it had none. */
+    const graphMessages: string[] = [];
     const model = new MockLanguageModelV4({
       doStream: async (options) => {
         systems.push(options.prompt.filter((m) => m.role === "system").map((m) => m.content).join("\n"));
+        const users = options.prompt.flatMap((m) => (m.role === "user" ? [m.content.map((p) => (p.type === "text" ? p.text : "")).join("")] : []));
+        const graphAt = users.findIndex((text) => text.startsWith(CONCEPT_GRAPH_LABEL));
+        // The graph travels just before the learner's latest message, never after it.
+        if (graphAt >= 0) expect(graphAt).toBeLessThan(users.length - 1);
+        graphMessages.push(graphAt >= 0 ? users[graphAt]! : "");
         const chunks = [
           { type: "text-start" as const, id: "t" },
           { type: "text-delta" as const, id: "t", delta: "ok" },
@@ -225,7 +233,9 @@ describe("concept graph in chat turns, placement interviews, and lesson generati
       expect(res.status).toBe(200);
       await res.text();
       await vi.waitFor(() => expect(db.select().from(runs).where(eq(runs.sessionId, sessionId)).all().every((r) => r.status !== "running")).toBe(true));
-      return systems.at(-1)!;
+      // The graph depends on the turn's message, so it stays out of the instructions to keep them cacheable.
+      expect(systems.at(-1)).not.toContain("<learner_concept_graph>");
+      return graphMessages.at(-1)!;
     };
 
     return { app, db, store, lessons, knowledge, systems, turn };
@@ -246,8 +256,22 @@ describe("concept graph in chat turns, placement interviews, and lesson generati
     ]);
   });
 
-  it("seeds concept edges from recently practised concepts and ranks <learner_concept_graph> below <learner_concepts>", async () => {
-    const { db, store, turn } = await setup();
+  it("keeps the instructions the same across turns whose messages bring different concept graphs", async () => {
+    const { store, systems, turn } = await setup();
+    const session = store.createSession("Free chat");
+    const first = await turn(session.id, "Why does recursion need a base case?");
+    const firstSystem = systems.at(-1)!;
+    const second = await turn(session.id, "And what is a limit?");
+    // The graph changed with the message, but it travels beside it, so the instructions (and the cacheable prefix) didn't.
+    expect(graphRows(first)).toContainEqual({ from: "Stack", to: "Recursion", kind: "prerequisite" });
+    expect(graphRows(second)).toEqual([{ from: "Limits", to: "Derivatives", kind: "prerequisite" }]);
+    expect(systems.at(-1)).toBe(firstSystem);
+    expect(firstSystem).toContain(CONCEPT_GRAPH_LABEL);
+    expect(firstSystem).not.toContain("<learner_concept_graph>");
+  });
+
+  it("seeds concept edges from recently practised concepts, keeping <learner_concepts> in the instructions", async () => {
+    const { db, store, systems, turn } = await setup();
     const session = store.createSession("Practice");
     const msgId = crypto.randomUUID();
     const runId = store.startRun(session, { id: msgId, role: "user", parts: [{ type: "text", text: "hi" }] });
@@ -260,10 +284,10 @@ describe("concept graph in chat turns, placement interviews, and lesson generati
       .values({ id: crypto.randomUUID(), artifactId, sessionId: session.id, answer: {}, grade: {}, correct: false, concept: "Derivatives", judge: "grader", createdAt: new Date() })
       .run();
 
-    const sys = await turn(session.id, "What should I review next?");
-    expect(sys.indexOf("<learner_concepts>")).toBeGreaterThan(-1);
-    expect(sys.indexOf("<learner_concept_graph>")).toBeGreaterThan(sys.indexOf("<learner_concepts>"));
-    expect(graphRows(sys)).toEqual([{ from: "Limits", to: "Derivatives", kind: "prerequisite" }]);
+    const graph = await turn(session.id, "What should I review next?");
+    expect(systems.at(-1)).toContain("<learner_concepts>");
+    expect(graph).toContain("ranked below their record");
+    expect(graphRows(graph)).toEqual([{ from: "Limits", to: "Derivatives", kind: "prerequisite" }]);
   });
 
   it("includes concept edges during a course placement interview and in a course lesson chat", async () => {

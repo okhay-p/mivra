@@ -6,6 +6,7 @@ import { createApp } from "../src/app.js";
 import { openDb, type Db } from "../src/db/client.js";
 import { lessons as lessonsTable, runs } from "../src/db/schema.js";
 import { NOTE_EXCERPTS_LABEL } from "../src/runtime/note-context.js";
+import { createLessonStore } from "../src/store/lesson-store.js";
 import { createSessionStore } from "../src/store/session-store.js";
 import { aliasingComposition } from "@mivra/protocol/test/composition-fixtures";
 import { brokenReferenceExercise, sumExercise } from "@mivra/protocol/test/code-exercise-fixtures";
@@ -216,6 +217,23 @@ describe("lessons", () => {
     expect(list.nextTopicId).toBe(topics[1]!.id);
     expect(list.currentLessonId).toBe(lesson.id);
     expect((await start(app, course.id, topics[1]!.id)).status).toBe(201);
+  });
+
+  it("tells the next lesson when the previous one had no graded checks, rather than that every check was right", async () => {
+    const { app, db, course, topics, prompts } = await setup([...basic]);
+    // Outlines ask for a check, but a lesson can end up without one (the tutor can remove sections), so build it directly.
+    const lessons = createLessonStore(db);
+    const { lesson } = lessons.createLesson({ courseId: course.id, topicId: topics[0]!.id, topicTitle: topics[0]!.title, position: 0 });
+    lessons.writeOutline(lesson.id, { title: "Limits", sections: [{ title: "Intro", kind: "prose", purpose: "p" }] });
+    lessons.appendSection(lesson.id, { kind: "prose", title: "Intro", markdown: "A limit is where f heads.", artifactId: null }, 0);
+    lessons.setStatus(lesson.id, "ready");
+    expect(lessons.finishLesson(lesson.id, [])).toBe(true);
+    const from = prompts.length;
+    const { lesson: next } = (await (await start(app, course.id, topics[1]!.id)).json()) as LessonJson;
+    await until(app, next.id, "ready");
+    const system = prompts.slice(from).find((p) => p.includes("previous_attempts"))!;
+    expect(system).toContain("no graded checks");
+    expect(system).not.toContain("They got every check right");
   });
 
   it("doesn't continue a chat after a lesson check, and hides lesson sessions from the session list", async () => {

@@ -28,8 +28,9 @@ import { MAX_PLACEMENT_QUESTIONS, courseContext, rememberNudge } from "./course-
 import { courseSummaries } from "./course-summaries.js";
 import { documentContext, latestLearnerText, withDocumentExcerpts } from "./document-context.js";
 import { errorText, publicErrorText } from "./errors.js";
-import { MAX_CONCEPTS, MAX_CONCEPT_EDGES, MAX_EVIDENCE, MAX_IMPORTED_MEMORIES, MAX_MEMORIES, deriveConceptState, learnerContext } from "./learner-context.js";
+import { MAX_CONCEPTS, MAX_CONCEPT_EDGES, MAX_COURSES, MAX_EVIDENCE, MAX_IMPORTED_MEMORIES, MAX_MEMORIES, CONCEPT_GRAPH_RULES, conceptGraphContext, deriveConceptState, learnerContext } from "./learner-context.js";
 import { matchConceptKeysInText, noteContext } from "./note-context.js";
+import { budgetTranscript } from "./transcript-budget.js";
 
 // The UI treats a dollar as ordinary text when it can't be maths ("costs $5 and $10"), so \\$ is only needed for a rare ambiguous case.
 /** How replies and artifact fields render; shared with lesson generation. */
@@ -118,7 +119,12 @@ export type AssembleContext = (
   context: { sessionId: string; lessonId?: string; selection: ModelSelection },
 ) => Promise<{ messages: ModelMessage[]; instructions?: string }>;
 
-/** The whole transcript, plus the learner's record across sessions, their imported notes and the session's documents. Summaries will plug in here. */
+/**
+ * The transcript, within a budget (older turns give way to a short note), plus the learner's record across sessions,
+ * their imported notes and the session's documents. What changes with the learner's latest message (note and document
+ * excerpts, the concept graph near it) goes in data messages just before that message, so the instructions stay the
+ * same from turn to turn and the provider can cache them with the transcript.
+ */
 const defaultAssembleContext =
   (store: SessionStore, registry: CapabilityRegistry, lessons?: LessonStore, notes?: NoteStore, knowledge?: KnowledgeStore): AssembleContext =>
   async (conversation, { sessionId, lessonId, selection }) => {
@@ -157,10 +163,15 @@ const defaultAssembleContext =
       const practised = deriveConceptState(evidence).slice(0, MAX_CONCEPTS).map((c) => c.concept);
       conceptEdges = knowledge.conceptNeighborhood([...noteConcepts, ...textConcepts, ...practised, ...courseSeeds], MAX_CONCEPT_EDGES);
     }
-    // Each goes just before the learner's latest message, so notes come first, then the session's documents.
+    const transcript = budgetTranscript(conversation);
+    const replayed = await replayMessages(transcript.kept, selection.model, selection.endpoint);
+    // Each goes just before the learner's latest message: the concept graph, then notes, then the session's documents.
     return {
       messages: withDocumentExcerpts(
-        withDocumentExcerpts(await replayMessages(conversation, selection.model, selection.endpoint), imported?.excerpts),
+        withDocumentExcerpts(
+          withDocumentExcerpts(transcript.note ? [{ role: "user", content: transcript.note }, ...replayed] : replayed, conceptGraphContext(conceptEdges)),
+          imported?.excerpts,
+        ),
         documents?.excerpts,
       ),
       instructions: [
@@ -171,13 +182,13 @@ const defaultAssembleContext =
           undefined,
           store.listImportedMemoriesForModel(MAX_IMPORTED_MEMORIES),
           // This session's own course is in its course context.
-          lessons ? courseSummaries(store, lessons).filter((c) => c.sessionId !== sessionId) : [],
-          conceptEdges,
+          lessons ? courseSummaries(store, lessons, { limit: MAX_COURSES, exceptSessionId: sessionId }) : [],
         ),
-        courseContext(store, sessionId, lessons && lessonId ? { lessons, lessonId, registry } : undefined),
+        courseContext(store, sessionId, lessons ? { lessons, lessonId, registry } : undefined),
         lessons && rememberNudge(store, lessons, sessionId),
         imported?.rules,
         documents?.rules,
+        knowledge ? CONCEPT_GRAPH_RULES : undefined,
       ]
         .filter(Boolean)
         .join("\n\n"),

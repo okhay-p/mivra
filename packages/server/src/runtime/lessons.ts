@@ -21,6 +21,7 @@ import type { UsageTracker } from "../usage/tracker.js";
 import { artifactView } from "./artifacts.js";
 import type { CapabilityRegistry } from "./capabilities.js";
 import { errorText } from "./errors.js";
+import { milestoneCheckPassed, readReview } from "./milestones.js";
 import { withDocumentExcerpts } from "./document-context.js";
 import { MAX_CONCEPTS, MAX_CONCEPT_EDGES, MAX_EVIDENCE, MAX_IMPORTED_MEMORIES, MAX_MEMORIES, dataRows, deriveConceptState, learnerContext } from "./learner-context.js";
 import { lessonNoteContext, matchConceptKeysInText, type NoteContext } from "./note-context.js";
@@ -124,6 +125,33 @@ function revisitLinks(ids: string[], lessons: LessonStore) {
   });
 }
 
+/** Most characters of a failed milestone review's feedback the next lesson sees. */
+const REVIEW_FEEDBACK_CHARS = 600;
+
+const clipText = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+
+/**
+ * A project milestone's result (ADR-016): correct only when `mivra check` would report it passed (its latest check is
+ * current, every case passed and the model's review approved). A failed review carries its feedback, so the next
+ * lesson can revisit it. Passing tests with no review yet, or a check of cases a dispute has since changed, count as
+ * neither right nor missed.
+ */
+function milestoneResult(artifactId: string, store: SessionStore) {
+  const attempt = store.findAttempt(artifactId);
+  if (!attempt) return { result: "not answered" };
+  if (milestoneCheckPassed(artifactId, store)) return { result: "correct" };
+  if (!attempt.correct) return { result: "missed", failed: "tests" };
+  const review = readReview(store.findReview(artifactId));
+  if (!review) return { result: "not reviewed" };
+  if (review.approved) return { result: "not answered", note: "the milestone's cases changed after this check" };
+  const criteria = (["noHardCodedOutputs", "concept", "quality"] as const).filter((name) => !review[name].passed);
+  return {
+    result: "missed",
+    failed: "code review",
+    reviewFeedback: clipText([...criteria.map((name) => `${name}: ${review[name].note}`), review.summary].join(" "), REVIEW_FEEDBACK_CHARS),
+  };
+}
+
 /** How the learner did on a finished lesson's checks, for the next lesson to build on (ADR-011). */
 export function lessonResults(lesson: LessonRow, { store, lessons, registry }: Pick<LessonDeps, "store" | "lessons" | "registry">) {
   const version = lessons.latestVersion(lesson.id);
@@ -132,15 +160,14 @@ export function lessonResults(lesson: LessonRow, { store, lessons, registry }: P
     const artifact = section.artifactId ? store.findArtifact(section.artifactId) : undefined;
     const check = artifact && registry.artifactKind(artifact.kind)?.check;
     if (!artifact || !check) return [];
-    const attempt = store.findAttempt(artifact.id);
     const spec = artifact.spec as { concept?: string; question?: string; title?: string; options?: { text: string }[]; correctOptionIndex?: number };
+    const base = { sectionId: section.id, sectionTitle: section.title, concept: spec.concept, question: spec.question ?? spec.title };
+    if (artifact.kind === "project_milestone") return [{ ...base, ...milestoneResult(artifact.id, store) }];
+    const attempt = store.findAttempt(artifact.id);
     const chosen = (attempt?.answer as { optionIndex?: number } | undefined)?.optionIndex;
     return [
       {
-        sectionId: section.id,
-        sectionTitle: section.title,
-        concept: spec.concept,
-        question: spec.question ?? spec.title,
+        ...base,
         result: attempt ? (attempt.correct ? "correct" : "missed") : "not answered",
         ...(attempt && !attempt.correct && chosen !== undefined ? { learnerChose: spec.options?.[chosen]?.text, correctAnswer: spec.options?.[spec.correctOptionIndex ?? -1]?.text } : {}),
       },
@@ -280,7 +307,11 @@ export function createLessonGenerator({ store, lessons, registry, model, models,
         `<previous_attempts>\n${dataRows(results.checks)}\n</previous_attempts>`,
         results.missed > 0
           ? "Mistakes shape this lesson: open with a short prose section that revisits what they missed, in plain words, and set its revisits to the sectionIds of the sections that taught it, so the page links back. Then teach this topic, building on it."
-          : "They got every check right, so build on that and don't recap it.",
+          : results.checks.length === 0
+            ? "The previous lesson had no graded checks, so there is no result to build on: don't assume they mastered it, and check the ideas this lesson relies on."
+            : results.checks.every((c) => c.result === "correct")
+              ? "They got every check right, so build on that and don't recap it."
+              : "They missed no check, but some weren't answered or reviewed, so don't assume those ideas are secure: build on the rest.",
       );
       if (results.struggled && adaptable(lesson, previous)) {
         parts.push(
