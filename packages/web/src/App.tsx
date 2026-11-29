@@ -6,7 +6,7 @@ import type { ArtifactView, CourseLessonsView, CourseView, LessonView } from "@m
 import { CHATGPT_USAGE_LIMIT_ERROR } from "@mivra/protocol";
 import { BarChart3, Brain, GraduationCap, KeyRound, Library, MessageSquare, MessagesSquare, Plus, Settings, SquarePlus, Waypoints } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
-import { OPEN_SETTINGS, OPEN_USAGE, addToLesson, undoSyllabusChange, api, authHeaders, createSession, errorMessage, type Session, getCourse, getProviderKeys, listCourseLessons, loadMessages, startLesson, token } from "./api.js";
+import { OPEN_SETTINGS, OPEN_USAGE, addToLesson, undoSyllabusChange, api, authHeaders, createSession, errorMessage, type Session, getCourse, getDueReviews, getProviderKeys, listCourseLessons, loadMessages, startLesson, token } from "./api.js";
 import { ArtifactPart } from "./artifacts/ArtifactPart.js";
 import { artifactData, artifactViewsIn, isReplyInProgress, mergeViews } from "./chat-artifacts.js";
 import { CourseBar, StartCourseForm, type StartedCourse } from "./Course.js";
@@ -42,6 +42,7 @@ import {
   SidebarHeader,
   SidebarInset,
   SidebarMenu,
+  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarProvider,
@@ -77,7 +78,17 @@ export function App() {
   const [draftText, setDraftText] = useState("");
   const [draftFocus, setDraftFocus] = useState(0);
 
+  // Concepts due for review, for the count beside Memory. Refreshed with the sessions, after each reply.
+  const [dueCount, setDueCount] = useState(0);
+  const refreshDue = () => {
+    if (!token) return;
+    void getDueReviews().then((result) => {
+      if (result.ok) setDueCount(result.value.total);
+    });
+  };
+
   const refreshSessions = async () => {
+    refreshDue();
     try {
       const res = await api.sessions.$get();
       if (!res.ok) return setError(await errorMessage(res));
@@ -178,13 +189,26 @@ export function App() {
         }}
         onNewCourse={() => showPane({ kind: "start" })}
         onOpenMemory={() => setMemoryOpen(true)}
+        dueCount={dueCount}
         onOpenConceptGraph={() => setGraphScope(ALL_CONCEPTS)}
         onOpenImports={() => setImportsOpen(true)}
         onOpenProviders={() => setProvidersOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenUsage={() => setUsageOpen(true)}
       />
-      <MemoryPanel open={memoryOpen} onOpenChange={setMemoryOpen} onOpenCourse={(id) => showPane({ kind: "session", id })} />
+      <MemoryPanel
+        open={memoryOpen}
+        onOpenChange={(open) => {
+          setMemoryOpen(open);
+          // Answers given meanwhile may have changed what is due.
+          if (!open) refreshDue();
+        }}
+        onOpenCourse={(id) => showPane({ kind: "session", id })}
+        onStartReview={(session, message) => {
+          setGraphScope(undefined);
+          openStarted(session, { message });
+        }}
+      />
       <ImportsPanel open={importsOpen} onOpenChange={setImportsOpen} onOpenGraph={setGraphScope} />
       <ProvidersPanel open={providersOpen} onOpenChange={setProvidersOpen} firstRun={firstRun} />
       <SettingsPanel open={settingsOpen} onOpenChange={setSettingsOpen} />
@@ -241,6 +265,7 @@ function SessionSidebar({
   onNew,
   onNewCourse,
   onOpenMemory,
+  dueCount,
   onOpenConceptGraph,
   onOpenImports,
   onOpenProviders,
@@ -261,6 +286,8 @@ function SessionSidebar({
   onNew: () => void;
   onNewCourse: () => void;
   onOpenMemory: () => void;
+  /** Concepts due for review, shown beside Memory. */
+  dueCount: number;
   onOpenConceptGraph: () => void;
   onOpenImports: () => void;
   onOpenProviders: () => void;
@@ -364,6 +391,12 @@ function SessionSidebar({
               <Brain />
               <span>Memory</span>
             </SidebarMenuButton>
+            {dueCount > 0 && (
+              <SidebarMenuBadge className="text-muted-foreground" data-testid="due-count">
+                {dueCount > 99 ? "99+" : dueCount}
+                <span className="sr-only"> due for review</span>
+              </SidebarMenuBadge>
+            )}
           </SidebarMenuItem>
           <SidebarMenuItem>
             <SidebarMenuButton
