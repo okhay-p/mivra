@@ -306,4 +306,19 @@ describe("resolveCitations", () => {
     // The 30th heading was dropped by the budget, so it must not be citable.
     expect(shown).not.toContain(noteCitationRef(noteId, "Topic 30"));
   });
+
+  it("preserves the surviving section's heading when a bodyless sibling heading precedes it", async () => {
+    const { db, newSession, importVault, turn, resolve } = setup();
+    await importVault([
+      { path: "CS/OutlineSibling.md", text: "# Empty outline heading\n# Invariants\nThe key invariant is preserved.\n" },
+    ]);
+    const noteId = db.select().from(notesTable).all().find((n) => n.path === "CS/OutlineSibling.md")!.id;
+    const { shown } = await turn(await newSession(), "How is the key invariant preserved?");
+    const refInvariants = noteCitationRef(noteId, "Invariants");
+    const refEmpty = noteCitationRef(noteId, "Empty outline heading");
+    expect(shown).toContain(refInvariants);
+    expect(shown).not.toContain(refEmpty);
+    const [resolved] = await resolve([refInvariants]);
+    expect(resolved).toMatchObject({ status: "ok", locator: "Invariants", text: "The key invariant is preserved." });
+  });
 });

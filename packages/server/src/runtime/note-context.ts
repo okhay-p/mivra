@@ -81,7 +81,7 @@ function unpackExcerptSections(store: NoteStore, excerpt: NoteExcerpt): NoteExce
   const note = store.findNote(excerpt.noteId);
   if (!note) return [excerpt];
   const packed = sectionsInChunk(note.body, excerpt.seq);
-  if (packed.length <= 1) return [excerpt];
+  if (packed.length === 0) return [excerpt];
   return packed.map((s) => ({ ...excerpt, heading: s.heading, text: s.text }));
 }
 
