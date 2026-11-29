@@ -277,4 +277,21 @@ describe("resolveCitations", () => {
     expect(resolved).toMatchObject({ status: "ok", kind: "doc", locator: "Page 1" });
     expect(resolved!.text).toContain("The crucial theorem appears in chunk three.");
   });
+
+  it("aligns citation markers to each packed sibling and unheaded section boundary", async () => {
+    const { db, newSession, importVault, turn, resolve } = setup();
+    await importVault([
+      { path: "CS/Siblings.md", text: "Unheaded preamble about graphs.\n# Section A\nShort introduction.\n# Section B\nThe key invariant is preserved.\n" },
+    ]);
+    const noteId = db.select().from(notesTable).all().find((n) => n.path === "CS/Siblings.md")!.id;
+    const { shown } = await turn(await newSession(), "How is the key invariant preserved?");
+    const refPreamble = noteCitationRef(noteId, null);
+    const refA = noteCitationRef(noteId, "Section A");
+    const refB = noteCitationRef(noteId, "Section B");
+    expect(shown).toEqual(expect.arrayContaining([refPreamble, refA, refB]));
+    const resolved = await resolve([refPreamble, refA, refB]);
+    expect(resolved[0]).toMatchObject({ status: "ok", text: "Unheaded preamble about graphs." });
+    expect(resolved[1]).toMatchObject({ status: "ok", locator: "Section A", text: "Short introduction." });
+    expect(resolved[2]).toMatchObject({ status: "ok", locator: "Section B", text: "The key invariant is preserved." });
+  });
 });

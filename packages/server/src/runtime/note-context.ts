@@ -1,4 +1,4 @@
-import { noteKey } from "../notes/parse.js";
+import { noteKey, sectionsInChunk } from "../notes/parse.js";
 import { resolveGraph } from "../notes/resolve.js";
 import type { KnowledgeStore } from "../store/knowledge-store.js";
 import type { NoteExcerpt, NoteStore } from "../store/note-store.js";
@@ -72,6 +72,18 @@ const clip = (text: string, max: number) => (text.length <= max ? text : `${text
 
 /** A heading path as the learner would read it: `Recursion › Base case`. */
 const headingPath = (heading: string | null) => (heading ? heading.split(" > ").join(" › ") : undefined);
+
+/**
+ * Expands a retrieved chunk into its constituent heading sections so every citation marker matches the exact section
+ * `resolveCitations` resolves it to, even when `packChunks` merged sibling or unheaded sections into one chunk.
+ */
+function unpackExcerptSections(store: NoteStore, excerpt: NoteExcerpt): NoteExcerpt[] {
+  const note = store.findNote(excerpt.noteId);
+  if (!note) return [excerpt];
+  const packed = sectionsInChunk(note.body, excerpt.seq);
+  if (packed.length <= 1) return [excerpt];
+  return packed.map((s) => ({ ...excerpt, heading: s.heading, text: s.text }));
+}
 
 const excerptRow = (excerpt: NoteExcerpt) => {
   const heading = headingPath(excerpt.heading);
@@ -222,12 +234,15 @@ function linkedContext(store: NoteStore, notes: { noteId: string; importId: stri
     if (neighborRows.length >= MAX_NEIGHBOR_EXCERPTS) break;
     const entry = neighbors.get(lead.noteId);
     if (!entry) continue;
-    const row = neighborExcerptRow(lead, [...entry.via.values()]);
-    const size = dataRows([row]).length + 1;
-    if (usedNeighbors + size > MAX_NEIGHBOR_CHARS) continue;
-    usedNeighbors += size;
-    neighborRows.push(row);
-    neighborRefs.push(noteCitationRef(lead.noteId, lead.heading));
+    const via = [...entry.via.values()];
+    for (const part of unpackExcerptSections(store, lead)) {
+      const row = neighborExcerptRow(part, via);
+      const size = dataRows([row]).length + 1;
+      if (usedNeighbors + size > MAX_NEIGHBOR_CHARS) break;
+      usedNeighbors += size;
+      neighborRows.push(row);
+      neighborRefs.push(noteCitationRef(part.noteId, part.heading));
+    }
   }
 
   return { links: keptLinks, neighborRows, neighborRefs };
@@ -431,15 +446,16 @@ function notesFor(store: NoteStore, text: string, use: NoteUse, knowledge?: Know
   if (excerpts.length === 0) return { rules, noteIds: [], citable: [] };
 
   const notes = [...new Map(excerpts.map((e) => [e.noteId, { noteId: e.noteId, importId: e.importId, path: e.path, title: e.title }])).values()];
+  const aligned = excerpts.flatMap((e) => unpackExcerptSections(store, e));
   const { links, neighborRows, neighborRefs } = linkedContext(store, notes);
   return {
     rules,
     noteIds: notes.map((n) => n.noteId),
-    citable: [...new Set([...excerpts.map((e) => noteCitationRef(e.noteId, e.heading)), ...neighborRefs])],
+    citable: [...new Set([...aligned.map((e) => noteCitationRef(e.noteId, e.heading)), ...neighborRefs])],
     excerpts: [
       NOTE_EXCERPTS_LABEL,
       `Below are excerpts of the learner's own notes that match ${use.matching}, at most ${MAX_EXCERPTS_PER_NOTE} per note. Each gives the note's title and the heading it sits under.`,
-      `<note_excerpts>\n${dataRows(excerpts.map(excerptRow))}\n</note_excerpts>`,
+      `<note_excerpts>\n${dataRows(aligned.map(excerptRow))}\n</note_excerpts>`,
       ...(neighborRows.length > 0
         ? [
             "Lead excerpts from closely linked neighbor notes (linked context, not direct matches).",
