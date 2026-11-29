@@ -65,3 +65,10 @@ export async function confirm(question: string, input: NodeJS.ReadStream = proce
   if (!input.isTTY) output.write("\n");
   return /^(y|yes)$/i.test(answer.trim());
 }
+
+/**
+ * Whether a question can be asked and seen: input from a terminal, and both outputs to it, since questions (and what
+ * they're about) go to stderr. With either output redirected, a prompt would wait unseen, so callers refuse instead.
+ */
+export const canAsk = (streams: { stdin: { isTTY?: boolean }; stdout: { isTTY?: boolean }; stderr: { isTTY?: boolean } } = process) =>
+  Boolean(streams.stdin.isTTY && streams.stdout.isTTY && streams.stderr.isTTY);

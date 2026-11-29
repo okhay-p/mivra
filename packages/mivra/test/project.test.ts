@@ -75,6 +75,10 @@ async function fakeMivra(milestone: unknown) {
     if (req.url === "/api/health") return send(res, 200, { ok: true });
     if (req.headers.authorization !== "Bearer fake-token") return send(res, 401, { error: "Unauthorized" });
     if (req.method === "GET" && req.url === "/api/courses/course-1/milestone") return send(res, 200, milestone);
+    if (req.method === "GET" && req.url === "/api/courses/course-1") {
+      const course = { id: "course-1", sessionId: "session-1", goal: "A tiny compiler", kind: "project", status: "active", syllabus: null, interviewMessageId: null, createdAt: new Date(0).toISOString() };
+      return send(res, 200, course);
+    }
     if (req.method === "POST" && req.url === "/api/artifacts/artifact-1/checks") {
       const body = JSON.parse(await read(req)) as (typeof checks)[number];
       checks.push(body);
@@ -126,7 +130,7 @@ describe.concurrent("mivra check", () => {
        });`,
     );
     linkFile(repo, { course: "course-1", run: `"${node}" record.mjs {input} "literal {not a placeholder}"` });
-    const checked = await run(fake.dataDir, repo, ["check"]);
+    const checked = await run(fake.dataDir, repo, ["check", "--approve"]);
     expect(checked.code, checked.stderr).toBe(0);
     const calls = readFileSync(join(repo, "calls.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { argv: string[]; stdin: string; file: string });
     expect(calls).toHaveLength(hostile.length);
@@ -161,7 +165,7 @@ describe.concurrent("mivra check", () => {
     const repo = tempDir("mivra-repo-");
     writeFileSync(join(repo, "record.mjs"), `import { writeFileSync } from "node:fs"; writeFileSync("ran", "");`);
     linkFile(repo, { course: "course-1", run: `"${node}" record.mjs` });
-    const checked = await run(fake.dataDir, repo, ["check"]);
+    const checked = await run(fake.dataDir, repo, ["check", "--approve"]);
     expect(checked.code).toBe(1);
     expect(checked.stderr).toContain("doesn't understand");
     expect(readdirSync(repo).sort()).toEqual([".mivra.json", "record.mjs"]);
@@ -196,7 +200,7 @@ describe.concurrent("mivra check", () => {
     );
     linkFile(repo, { course: "course-1", run: `"${node}" prog.mjs {input}` });
     const started = Date.now();
-    const checked = await run(fake.dataDir, repo, ["check", "--timeout", "2"]);
+    const checked = await run(fake.dataDir, repo, ["check", "--approve", "--timeout", "2"]);
     expect(Date.now() - started).toBeLessThan(30_000);
     expect(checked.code).toBe(1);
     expect(checked.stdout).toContain("took longer than the time limit");
@@ -263,7 +267,7 @@ describe.concurrent("mivra check", () => {
     expect(dry.stdout).toMatch(/notes\.txt {2}\(looks like it holds a secret/);
     expect(dry.stdout).not.toContain("build/out.txt");
 
-    const checked = await run(fake.dataDir, repo, ["check"]);
+    const checked = await run(fake.dataDir, repo, ["check", "--approve"]);
     expect(checked.code, checked.stderr).toBe(0);
     expect(fake.checks).toHaveLength(1);
     const sent = fake.checks[0]!;
@@ -290,6 +294,93 @@ describe.concurrent("mivra check", () => {
     expect(JSON.stringify(second)).not.toContain(secret);
   });
 
+  it("runs only commands approved for this checkout: a cloned or changed .mivra.json runs nothing until approved", async ({ expect, onTestFinished }) => {
+    const fake = await fakeMivra({
+      courseId: "course-1",
+      lessonId: "lesson-1",
+      artifactId: "artifact-1",
+      position: 1,
+      title: "Approve first",
+      checkType: "tests",
+      revision: "0123456789abcdef",
+      since: null,
+      cases: [{ name: "one", input: "x", compare: "stdout" }],
+    });
+    onTestFinished(fake.close);
+    // Each command leaves a mark of which command ran, so a refusal can be shown to run nothing.
+    const program = `import { appendFileSync } from "node:fs"; appendFileSync(process.argv[2], "ran\\n"); console.log("ok");`;
+    const setUp = (repo: string) => writeFileSync(join(repo, "prog.mjs"), program);
+    const marks = (repo: string, name: string) => (existsSync(join(repo, name)) ? readFileSync(join(repo, name), "utf8").split("\n").filter(Boolean).length : 0);
+    const refused = (result: { code: number | null; stderr: string }) => {
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("haven't approved");
+      expect(result.stderr).toContain("mivra check --approve");
+      expect(result.stderr).toContain("Nothing was run.");
+    };
+
+    // Linked here: approved, so check runs without asking, every time.
+    const repo = tempDir("mivra-repo-");
+    setUp(repo);
+    const linked = await run(fake.dataDir, repo, ["link", "course-1", "--run", `"${node}" prog.mjs a.mark`]);
+    expect(linked.code, linked.stderr).toBe(0);
+    for (const _ of [1, 2]) {
+      const checked = await run(fake.dataDir, repo, ["check"]);
+      expect(checked.code, checked.stderr).toBe(0);
+      expect(checked.stderr).not.toContain("approve");
+    }
+    expect(marks(repo, "a.mark")).toBe(2);
+
+    // A pull changes "run": refused, and shown, without running either command.
+    linkFile(repo, { course: "course-1", run: `"${node}" prog.mjs b.mark` });
+    const changedRun = await run(fake.dataDir, repo, ["check"]);
+    refused(changedRun);
+    expect(changedRun.stderr).toContain(`run:         "${node}" prog.mjs b.mark`);
+    expect(marks(repo, "a.mark")).toBe(2);
+    expect(marks(repo, "b.mark")).toBe(0);
+
+    // Adds "runOutput", or changes "course": refused too.
+    linkFile(repo, { course: "course-1", run: `"${node}" prog.mjs a.mark`, runOutput: `"${node}" prog.mjs c.mark {output}` });
+    const addedRunOutput = await run(fake.dataDir, repo, ["check"]);
+    refused(addedRunOutput);
+    expect(addedRunOutput.stderr).toContain("run-output:");
+    linkFile(repo, { course: "course-2", run: `"${node}" prog.mjs a.mark` });
+    refused(await run(fake.dataDir, repo, ["check"]));
+    // Even with stdin piped (no terminal to ask at), an answer can't approve it.
+    refused(await run(fake.dataDir, repo, ["check"], "y\n"));
+    expect(marks(repo, "a.mark")).toBe(2);
+    expect(marks(repo, "c.mark")).toBe(0);
+    // A dry run runs nothing, so it needs no approval.
+    linkFile(repo, { course: "course-1", run: `"${node}" prog.mjs b.mark` });
+    expect((await run(fake.dataDir, repo, ["check", "--dry-run"])).code).toBe(0);
+    expect(marks(repo, "b.mark")).toBe(0);
+    expect(fake.checks).toHaveLength(2);
+
+    // Back to exactly what was approved: runs again.
+    linkFile(repo, { course: "course-1", run: `"${node}" prog.mjs a.mark` });
+    expect((await run(fake.dataDir, repo, ["check"])).code).toBe(0);
+    expect(marks(repo, "a.mark")).toBe(3);
+
+    // The same .mivra.json copied into another folder (a fresh clone, say) isn't approved there.
+    const clone = tempDir("mivra-clone-");
+    setUp(clone);
+    writeFileSync(join(clone, ".mivra.json"), readFileSync(join(repo, ".mivra.json")));
+    refused(await run(fake.dataDir, clone, ["check"]));
+    expect(marks(clone, "a.mark")).toBe(0);
+
+    // Approved explicitly, it runs, and later checks don't ask again; the first folder's approval still stands.
+    const approved = await run(fake.dataDir, clone, ["check", "--approve"]);
+    expect(approved.code, approved.stderr).toBe(0);
+    expect(approved.stderr).toContain("Approved these commands");
+    const later = await run(fake.dataDir, clone, ["check"]);
+    expect(later.code, later.stderr).toBe(0);
+    expect(later.stderr).not.toContain("approve");
+    expect(marks(clone, "a.mark")).toBe(2);
+    expect((await run(fake.dataDir, repo, ["check"])).code).toBe(0);
+    // The approvals live in the data dir, never in the repository.
+    expect(readdirSync(repo).sort()).toEqual([".mivra.json", "a.mark", "prog.mjs"]);
+    expect(statSync(join(fake.dataDir, "approved-commands.json")).mode & 0o777).toBe(0o600);
+  });
+
   it("explains what's missing before it runs anything", async ({ expect }) => {
     const repo = tempDir("mivra-repo-");
     const dataDir = tempDir("mivra-data-");
@@ -297,7 +388,7 @@ describe.concurrent("mivra check", () => {
     linkFile(repo, { course: "c", run: "make && ./mycc {input}" });
     expect((await run(dataDir, repo, ["check"])).stderr).toContain("without a shell");
     linkFile(repo, { course: "c", run: `"${node}" -e 1` });
-    expect((await run(dataDir, repo, ["check"])).stderr).toContain("Mivra isn't running");
+    expect((await run(dataDir, repo, ["check", "--approve"])).stderr).toContain("Mivra isn't running");
     const link = await run(dataDir, repo, ["link", "c"]);
     expect(link.code).toBe(2);
     expect(link.stderr).toContain("--run");

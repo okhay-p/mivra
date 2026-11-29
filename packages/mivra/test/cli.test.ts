@@ -86,7 +86,7 @@ describe.concurrent("mivra", () => {
     const dir = dataDir();
     const seed = () => {
       mkdirSync(join(dir, "backups"), { recursive: true });
-      for (const name of ["mivra.db", "mivra.db-wal", "auth-token", "credentials.json", "mivra.log", "backups/mivra-2026-11-01T10-00-00-000Z.db"]) writeFileSync(join(dir, name), "x");
+      for (const name of ["mivra.db", "mivra.db-wal", "auth-token", "credentials.json", "mivra.log", "approved-commands.json", "backups/mivra-2026-11-01T10-00-00-000Z.db"]) writeFileSync(join(dir, name), "x");
     };
     seed();
     writeFileSync(join(dir, "thesis.md"), "mine");

@@ -13,6 +13,7 @@ import {
 import { z } from "zod";
 import { CREDENTIALS_FILE, ServerToken, readRemoteServer, removeRemoteServer, saveRemoteServer } from "../../server/src/credentials.js";
 import { TOKEN_FILE } from "../../server/src/security.js";
+import { approve, isApproved, shown } from "./approval.js";
 import { changesToSend, collectChanges, type Changes } from "./repo-files.js";
 import { CommandError, fillPlaceholders, runProgram, splitCommand, stopCurrent, type ProgramRun, type RunLimits } from "./run-command.js";
 import { running } from "./state.js";
@@ -176,7 +177,9 @@ export async function link(
     const path = join(cwd, LINK_FILE);
     const file: LinkFile = { course: found.id, run, ...(runOutput ? { runOutput } : {}) };
     writeFileSync(path, `${JSON.stringify(file, null, 2)}\n`);
-    io.out(`Linked this folder to "${found.goal}"${remote ? ` on Mivra at ${at}` : ""} in ${path}. It holds no secrets, so you can commit it.`);
+    // The learner typed these commands, so this checkout may run them; a different .mivra.json here asks again.
+    approve(dataDir, cwd, file);
+    io.out(`Linked this folder to "${found.goal}"${remote ? ` on Mivra at ${at}` : ""} in ${path}. It holds no secrets, so you can commit it: a checkout it's cloned into asks before \`mivra check\` runs its commands.`);
     io.out(`Mivra will run: ${run}${run.includes("{input}") ? "" : "  (each case's input comes on stdin; add {input} to get it as a file path too)"}`);
     io.out("Run `mivra check` here to check the current milestone.");
     return 0;
@@ -210,6 +213,31 @@ function findLink(cwd: string): { path: string; file: LinkFile } {
     if (parent === dir) throw new ProjectError(`No ${LINK_FILE} here or above. Link this folder to a project course first: \`mivra link <course> --run "<command>"\`.`);
     dir = parent;
   }
+}
+
+/**
+ * Runs nothing until the learner has approved this `.mivra.json`'s course and commands for this checkout. The file is
+ * meant to be committed, so one from a clone or a pull may hold commands the learner never wrote: those are shown and
+ * need a yes at the terminal, or `--approve`. Without a terminal to ask at, it refuses and says how to approve.
+ */
+async function ensureApproved(
+  { path, file }: { path: string; file: LinkFile },
+  { dataDir, approveNow, ask }: { dataDir: string; approveNow: boolean; ask?: (question: string) => Promise<boolean> },
+  io: Io,
+) {
+  const root = dirname(path);
+  if (isApproved(dataDir, root, file)) return;
+  if (!approveNow) {
+    io.err(`${path} asks to run commands you haven't approved for this folder (it's new here, or its course or commands changed since you last approved them):`);
+    io.err(`  course:      ${shown(file.course)}`);
+    io.err(`  run:         ${shown(file.run)}`);
+    if (file.runOutput !== undefined) io.err(`  run-output:  ${shown(file.runOutput)}`);
+    io.err(`They'd run from ${root} with your permissions. Only approve them if you trust them.`);
+    if (!ask) throw new ProjectError("Nothing was run. To approve these commands for this folder, run `mivra check --approve`, or rewrite them with `mivra link`.");
+    if (!(await ask("Run them now, and approve them for this folder? [y/N] "))) throw new ProjectError("Nothing was run.");
+  }
+  approve(dataDir, root, file);
+  io.err(`Approved these commands for ${root}. Mivra asks again if .mivra.json changes them.`);
 }
 
 /** One case's result as it's sent: normalised, cut to what can be compared, with only the end of stderr. */
@@ -326,7 +354,11 @@ function showReview(review: MilestoneCheckResult["review"], io: Io) {
 }
 
 /** `mivra check`: runs the learner's command on the current milestone's cases and records the result in Mivra. */
-export async function check({ timeoutS, dryRun = false }: { timeoutS: number; dryRun?: boolean }, { dataDir, cwd }: { dataDir: string; cwd: string }, io: Io): Promise<number> {
+export async function check(
+  { timeoutS, dryRun = false, approve: approveNow = false }: { timeoutS: number; dryRun?: boolean; approve?: boolean },
+  { dataDir, cwd, ask }: { dataDir: string; cwd: string; ask?: (question: string) => Promise<boolean> },
+  io: Io,
+): Promise<number> {
   // The program runs in its own process group, so Ctrl+C reaches only Mivra: stop the program with it.
   const onInterrupt = () => {
     stopCurrent();
@@ -338,6 +370,8 @@ export async function check({ timeoutS, dryRun = false }: { timeoutS: number; dr
     const root = dirname(found.path);
     checkCommand(found.file.run, `"run" in ${found.path}`);
     if (found.file.runOutput) checkCommand(found.file.runOutput, `"runOutput" in ${found.path}`);
+    // A dry run runs nothing, so it needs no approval.
+    if (!dryRun) await ensureApproved(found, { dataDir, approveNow, ask }, io);
     const { call, url, remote } = await connect(dataDir);
     if (remote) io.out(`Checking against Mivra at ${url}; your program runs here.`);
     const milestone = MilestoneCases.parse(await call(`/courses/${encodeURIComponent(found.file.course)}/milestone`));
