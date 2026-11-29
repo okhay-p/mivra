@@ -191,6 +191,31 @@ describe("CourseBar", () => {
     await waitFor(() => expect(onUndo).toHaveBeenCalled());
   });
 
+  it("shows the learner's progress on the course's concepts when the syllabus opens", async () => {
+    const base = { attempts: 0, correct: 0, incorrect: 0, unsure: 0, modelJudged: 0, modelApproved: 0, lastResult: null, lastSeen: null };
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      json({
+        scope: "course",
+        courseId: "c1",
+        evidence: { attempts: 3, graded: 3, modelJudged: 0, unsure: 0, recent: 3, recentDays: 14 },
+        truncated: false,
+        strengths: [{ ...base, concept: "limit", status: "strength", attempts: 2, correct: 2, lastResult: "correct", lastSeen: "2026-11-28", topics: ["Limits"] }],
+        focus: [{ ...base, concept: "derivative", status: "focus", attempts: 1, incorrect: 1, lastResult: "incorrect", lastSeen: "2026-11-29" }],
+        practicing: [],
+        unsure: [],
+        notStarted: [{ ...base, concept: "chain rule", status: "not_started", topics: ["Chain rule"] }],
+      }),
+    );
+    render(<CourseBar course={course} />);
+    expect(fetch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Syllabus · 2 topics/ }));
+    const progress = await screen.findByTestId("course-mastery");
+    expect(String(fetch.mock.calls[0]![0])).toContain("/api/courses/c1/mastery");
+    expect([...progress.querySelectorAll("h3")].map((h) => h.textContent)).toEqual(["Focus areas (1)", "Strengths (1)", "Not started (1)"]);
+    expect(screen.getByTestId("mastery-notStarted").textContent).toContain("In Chain rule");
+    expect(screen.getByTestId("mastery-strengths").querySelector("[data-mastery]")?.className).toContain("text-success");
+  });
+
   it("shows the syllabus with reasons and labelled knowledge", () => {
     render(<CourseBar course={course} />);
     fireEvent.click(screen.getByRole("button", { name: /Syllabus · 2 topics/ }));

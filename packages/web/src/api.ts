@@ -1,4 +1,4 @@
-import { ArtifactView, ConceptSummary, CourseLessonsView, CourseSummaryView, CourseView, DistillationView, DocumentView, LessonView, MAX_VAULT_BYTES, MemoryView, NoteGraphView, NoteSummary, NoteView, VaultImportResult, VaultImportView, type CodeExerciseAnswer, type CourseKind, type InterviewContextAnswer, type MilestoneDisputeRequest, type PlacementAnswer, type VaultFile } from "@mivra/protocol";
+import { ArtifactView, ConceptSummary, CourseLessonsView, CourseSummaryView, CourseView, DistillationView, DocumentView, LessonView, MasteryRecord, MAX_VAULT_BYTES, MemoryView, NoteGraphView, NoteSummary, NoteView, VaultImportResult, VaultImportView, type CodeExerciseAnswer, type CourseKind, type InterviewContextAnswer, type MilestoneDisputeRequest, type PlacementAnswer, type VaultFile } from "@mivra/protocol";
 import type { AppType } from "@mivra/server";
 import type { UIMessage } from "ai";
 import { hc, type InferResponseType } from "hono/client";
@@ -102,6 +102,20 @@ export const listMemories = () =>
   request(
     () => api.memories.$get(),
     async (res) => MemoryView.array().parse(await res.json()),
+  );
+
+/** The learner's mastery record across everything they've answered, for the memory panel. */
+export const getMastery = () =>
+  request(
+    () => api.mastery.$get(),
+    async (res) => MasteryRecord.parse(await res.json()),
+  );
+
+/** One course's mastery record: its placement and lessons' evidence, and the syllabus concepts not started yet. */
+export const getCourseMastery = (courseId: string) =>
+  request(
+    () => api.courses[":id"].mastery.$get({ param: { id: courseId } }),
+    async (res) => MasteryRecord.parse(await res.json()),
   );
 
 /** Every course, for the memory panel (issue #135). */

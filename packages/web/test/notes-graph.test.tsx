@@ -399,6 +399,35 @@ describe("notes graph scope and selection", () => {
     expect(within(inspector).queryByRole("button")).toBeNull();
     expect(inspector.textContent).toContain("from 1 note");
   });
+
+  it("marks concepts with where they stand in the learner's record, in the drawing, the inspector and the names", async () => {
+    const mastery = { attempts: 3, correct: 2, incorrect: 1, unsure: 0, modelJudged: 1, modelApproved: 0 };
+    serveBoth(() =>
+      conceptView({
+        nodes: [
+          { id: "concept:c1", kind: "concept", label: "Functions", notes: 0, mastery: { status: "focus", ...mastery } },
+          { id: "concept:c2", kind: "concept", label: "Closures", notes: 1 },
+        ],
+        edges: [],
+      }),
+    );
+    const { container } = render(<NotesGraph importId={ALL_CONCEPTS} />);
+    const functions = await screen.findByRole("button", { name: /^Functions, concept, .*focus area in your record$/ });
+    expect(screen.getByRole("button", { name: /^Closures, concept from 1 note$/ })).toBeTruthy();
+    // One mark on the drawing, for the one concept with a record.
+    expect(container.querySelectorAll("svg g [data-mastery]")).toHaveLength(1);
+    expect(container.querySelector("svg g [data-mastery]")?.getAttribute("data-mastery")).toBe("focus");
+
+    fireEvent.click(functions);
+    const inspector = await screen.findByRole("region", { name: "Concept Functions" });
+    const badge = within(inspector).getByTestId("concept-mastery");
+    expect(badge.textContent).toContain("Focus area");
+    expect(badge.textContent).toContain("2 of 3 answers right · 0 of 1 code review approved");
+    expect(badge.querySelector("[data-mastery]")?.className).toContain("text-destructive");
+
+    fireEvent.click(screen.getByRole("button", { name: /^Closures, concept/ }));
+    expect(within(await screen.findByRole("region", { name: "Concept Closures" })).getByTestId("concept-mastery").textContent).toBe("Not answered on yet");
+  });
 });
 
 describe("notes graph layout", () => {

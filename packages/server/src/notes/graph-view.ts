@@ -9,7 +9,17 @@ import {
   type NoteGraph,
   type NoteGraphView,
   type NoteGraphViewQuery,
+  type MasterySummary,
 } from "@mivra/protocol";
+import { conceptKey } from "../runtime/learner-context.js";
+
+/** Where each concept stands in the learner's record, by conceptKey (runtime/mastery.ts), to mark concept nodes. */
+export type ConceptMasteryIndex = ReadonlyMap<string, MasterySummary>;
+
+const masteryOf = (mastery: ConceptMasteryIndex | undefined, name: string) => {
+  const found = mastery?.get(conceptKey(name));
+  return found ? { mastery: found } : {};
+};
 
 type ViewNode = NoteGraphView["nodes"][number];
 type ViewEdge = NoteGraphView["edges"][number];
@@ -36,7 +46,7 @@ const ghostKey = (target: string) => target.trim().toLowerCase();
  *
  * `concepts` may hold concepts from other imports; only their sources among this import's notes count.
  */
-export function noteGraphView(graph: NoteGraph, concepts: ConceptGraph, query: NoteGraphViewQuery): NoteGraphView {
+export function noteGraphView(graph: NoteGraph, concepts: ConceptGraph, query: NoteGraphViewQuery, mastery?: ConceptMasteryIndex): NoteGraphView {
   const notes = [...graph.notes].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const indexOf = new Map(notes.map((note, i) => [note.id, i]));
 
@@ -169,7 +179,7 @@ export function noteGraphView(graph: NoteGraph, concepts: ConceptGraph, query: N
     .map((hub) => ({ hub, drawnCount: drawnNotes(hub).length }))
     .filter(({ hub, drawnCount }) => drawnCount > 0 && (whole || drawnCount > 1 || (focus !== undefined && hub.notes.includes(focus))))
     .sort((a, b) => b.drawnCount - a.drawnCount || (a.hub.kind === b.hub.kind ? 0 : a.hub.kind === "concept" ? -1 : 1));
-  for (const { hub } of hubCandidates) add({ id: hub.id, kind: hub.kind, label: hub.label, notes: hub.notes.length });
+  for (const { hub } of hubCandidates) add({ id: hub.id, kind: hub.kind, label: hub.label, notes: hub.notes.length, ...(hub.kind === "concept" ? masteryOf(mastery, hub.label) : {}) });
   for (const [key, ghost] of ghosts) {
     if ([...ghost.from].some((i) => drawn.has(notes[i]!.id))) add({ id: `ghost:${key}`, kind: "ghost", label: ghost.label });
   }
@@ -210,8 +220,9 @@ export function noteGraphView(graph: NoteGraph, concepts: ConceptGraph, query: N
  * Global concept graph view across imported notes and live tutoring sessions (ADR-014, issue #140).
  * Under WHOLE_GRAPH_NOTES concepts the whole graph is drawn; above that, or in local mode, the neighbourhood
  * around a focus concept is drawn breadth-first within `depth` hops. Bounded by the MAX_GRAPH_VIEW_* limits.
+ * With `mastery`, each concept node the learner has answered on carries where it stands in their record.
  */
-export function conceptGraphView(concepts: ConceptGraph, query: ConceptGraphViewQuery): NoteGraphView {
+export function conceptGraphView(concepts: ConceptGraph, query: ConceptGraphViewQuery, mastery?: ConceptMasteryIndex): NoteGraphView {
   const list = [...concepts.concepts].sort((a, b) => compare(a.name, b.name) || compare(a.id, b.id));
   const indexOf = new Map(list.map((c, i) => [c.id, i]));
 
@@ -281,7 +292,7 @@ export function conceptGraphView(concepts: ConceptGraph, query: ConceptGraphView
   for (const i of shown) {
     const c = list[i]!;
     const id = `concept:${c.id}`;
-    nodes.push({ id, kind: "concept", label: c.name, notes: c.notes.length, ...(whole ? {} : { hops: hops.get(i)! }), ...(c.fromSessions ? { fromSessions: true } : {}) });
+    nodes.push({ id, kind: "concept", label: c.name, notes: c.notes.length, ...(whole ? {} : { hops: hops.get(i)! }), ...(c.fromSessions ? { fromSessions: true } : {}), ...masteryOf(mastery, c.name) });
     drawn.add(id);
   }
 

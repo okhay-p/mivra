@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DistillationView } from "./knowledge.js";
+import { DistillationView, MasterySummary } from "./knowledge.js";
 
 /**
  * Importing a learner's Obsidian vault (ADR-014). A vault is hostile input (ADR-010), so every size is capped.
@@ -169,6 +169,8 @@ export const NoteGraphView = z
           hops: z.number().int().optional(),
           /** On the global concept graph: a tutoring session recorded this concept, so the learner can delete it. */
           fromSessions: z.boolean().optional(),
+          /** On a concept node: where the concept stands in the learner's graded record; absent if never answered on. */
+          mastery: MasterySummary.optional(),
         })
         .strict(),
     ),

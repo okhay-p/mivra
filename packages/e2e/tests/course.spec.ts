@@ -214,7 +214,7 @@ test("a long expanded syllabus is its own scrolling panel, apart from the chat (
     const [p, b] = [await box(panel), await box(below)];
     expect(p.y + p.height).toBeLessThanOrEqual(b.y + 1);
     expect(await panel.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
-    for (const last of [panel.getByRole("listitem").filter({ hasText: "Long topic 9" }), panel.getByText("known concept 3")]) {
+    for (const last of [panel.getByRole("list", { name: "Syllabus topics" }).getByRole("listitem").filter({ hasText: "Long topic 9" }), panel.getByText("known concept 3")]) {
       await last.scrollIntoViewIfNeeded();
       const l = await box(last);
       const p2 = await box(panel);
