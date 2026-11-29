@@ -1,4 +1,4 @@
-import { ArtifactView, ConceptSummary, FlashcardDeckSchedule, FlashcardSchedule, type FlashcardRating, CourseLessonsView, CourseSummaryView, CourseView, DistillationView, DocumentView, LessonView, DueReviewItem, DueReviewQueue, MasteryRecord, MAX_VAULT_BYTES, MemoryView, NoteGraphView, NoteSummary, NoteView, SourceView, VaultImportResult, VaultImportView, type CodeExerciseAnswer, type CourseKind, type InterviewContextAnswer, type MilestoneDisputeRequest, type PlacementAnswer, type PlacementDepth, type VaultFile } from "@mivra/protocol";
+import { ArtifactView, CitationResolveResponse, ConceptSummary, FlashcardDeckSchedule, FlashcardSchedule, type FlashcardRating, CourseLessonsView, CourseSummaryView, CourseView, DistillationView, DocumentView, LessonView, DueReviewItem, DueReviewQueue, MasteryRecord, MAX_VAULT_BYTES, MemoryView, NoteGraphView, NoteSummary, NoteView, SourceView, VaultImportResult, VaultImportView, type CodeExerciseAnswer, type CourseKind, type InterviewContextAnswer, type MilestoneDisputeRequest, type PlacementAnswer, type PlacementDepth, type VaultFile } from "@mivra/protocol";
 import type { AppType } from "@mivra/server";
 import type { UIMessage } from "ai";
 import { hc, type InferResponseType } from "hono/client";
@@ -200,6 +200,13 @@ export const uploadDocument = (sessionId: string, file: File) => {
     async (res) => DocumentView.parse(await res.json()),
   );
 };
+
+/** Reads cited passages back as they are now, for the excerpt drawer. */
+export const resolveCitations = (refs: string[]) =>
+  request(
+    () => api.citations.resolve.$post({ json: { refs } }),
+    async (res) => CitationResolveResponse.parse(await res.json()).citations,
+  );
 
 export const deleteDocument = (id: string) =>
   request(

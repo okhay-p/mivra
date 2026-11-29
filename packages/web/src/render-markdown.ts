@@ -3,7 +3,8 @@
  * typeset. It touches no DOM, so it runs in the render worker as well as on the main thread, and what it returns
  * survives `postMessage`.
  */
-import type { Element, ElementContent, Nodes, Root } from "hast";
+import { CITATION_MARKER } from "@mivra/protocol";
+import type { Element, ElementContent, Nodes, Root, Text } from "hast";
 import { urlAttributes } from "html-url-attributes";
 import katex from "katex";
 import remarkGfm from "remark-gfm";
@@ -122,6 +123,26 @@ function highlightFence(code: Element) {
   ]);
 }
 
+/**
+ * A text node with its citation markers (`[cite:<ref>]`, see `@mivra/protocol`) as empty `span`s carrying the ref in
+ * `data-citation`, and the spaces before each dropped so the receipt sits against the word it follows. No URL is made:
+ * the page decides what a ref shows, and links still go only through safeUrl. Undefined if it has no marker.
+ */
+function citationNodes(node: Text): ElementContent[] | undefined {
+  const matches = [...node.value.matchAll(CITATION_MARKER)];
+  if (matches.length === 0) return undefined;
+  const nodes: ElementContent[] = [];
+  let from = 0;
+  for (const match of matches) {
+    const before = node.value.slice(from, match.index).replace(/[ \t]+$/, "");
+    if (before) nodes.push({ type: "text", value: before });
+    nodes.push({ type: "element", tagName: "span", properties: { dataCitation: match[1]! }, children: [] });
+    from = match.index + match[0].length;
+  }
+  if (from < node.value.length) nodes.push({ type: "text", value: node.value.slice(from) });
+  return nodes;
+}
+
 /** Parses and typesets one block. Throws if the parser does. */
 export function renderMarkdown(text: string): RenderedBlock {
   const tree = processor.runSync(processor.parse(text), text) as Root;
@@ -142,6 +163,12 @@ export function renderMarkdown(text: string): RenderedBlock {
       parent.children[index] = { type: "text", value: node.value };
       return;
     }
+    if (node.type === "text") {
+      const nodes = citationNodes(node);
+      if (!nodes) return;
+      parent.children.splice(index, 1, ...nodes);
+      return index + nodes.length;
+    }
     if (node.type !== "element") return;
     // `$$` blocks and ```math fences arrive as a <pre> around the inline maths' <code>.
     if (node.tagName === "pre" && node.children.length === 1 && isMathCode(node.children[0])) {
@@ -156,6 +183,8 @@ export function renderMarkdown(text: string): RenderedBlock {
       parent.children[index] = formula(textOf(node), classes(node).includes("math-display"));
       return "skip";
     }
+    // Code is shown as written, markers included.
+    if (node.tagName === "code") return "skip";
     for (const [key, tags] of Object.entries(urlAttributes)) {
       if (Object.hasOwn(node.properties, key) && (tags === null || tags.includes(node.tagName))) {
         node.properties[key] = safeUrl(String(node.properties[key] ?? ""));

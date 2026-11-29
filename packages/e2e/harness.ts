@@ -905,6 +905,13 @@ function nextStep(prompt: PromptMessage[], effort?: string): Step {
   // Reports whether the instructions mention a memory.
   const known = /known (\w+)/.exec(text)?.[1];
   if (known) return { text: JSON.stringify(prompt[0]?.content).includes(known) ? "Yes, I know that." : "No, I don't know that." };
+  // Cites the document excerpt holding that word by its cite marker, and a made-up passage Mivra must strip.
+  const cite = /\bcite (\w+)/.exec(text)?.[1];
+  if (cite) {
+    const block = /<document_excerpts>[\s\S]*<\/document_excerpts>/.exec(JSON.stringify(prompt.slice(1)))?.[0] ?? "";
+    const marker = block.split("\\n").find((row) => row.includes(cite))?.match(/\[cite:[^\]]+\]/)?.[0] ?? "";
+    return { text: `The passage says ${cite} ${marker}. Made up [cite:doc:00000000-0000-0000-0000-000000000000:p9].` };
+  }
   // Reports whether a document excerpt holding that word reached the model.
   const excerpt = /excerpt (\w+)/.exec(text)?.[1];
   if (excerpt) {

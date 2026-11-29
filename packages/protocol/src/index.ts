@@ -23,6 +23,7 @@ import { WorkedStepsSpec } from "./worked-steps.js";
 
 export * from "./artifact-math-input.js";
 export * from "./math-text.js";
+export * from "./citation.js";
 export * from "./algorithm-trace.js";
 export * from "./code-exercise.js";
 export * from "./code-exercise-runner.js";

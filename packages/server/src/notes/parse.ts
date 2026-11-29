@@ -176,10 +176,17 @@ function splitLong(text: string, max: number): string[] {
   return pieces;
 }
 
-/** Packs consecutive sections into chunks of about MAX_CHUNK_CHARS, so a note of many tiny headings stays a few chunks. */
-function packChunks(sections: { heading: string | null; lines: string[] }[]) {
-  const chunks: { seq: number; heading: string | null; text: string }[] = [];
-  let pending: { heading: string | null; text: string } | undefined;
+interface PackedChunk {
+  seq: number;
+  heading: string | null;
+  text: string;
+  sections: { heading: string | null; text: string; hasBody: boolean }[];
+}
+
+/** Packs consecutive sections into chunks of about MAX_CHUNK_CHARS, keeping track of each packed section boundary. */
+function packChunkEntries(sections: { heading: string | null; lines: string[] }[]): PackedChunk[] {
+  const chunks: PackedChunk[] = [];
+  let pending: { heading: string | null; text: string; sections: { heading: string | null; text: string; hasBody: boolean }[] } | undefined;
   const flush = () => {
     if (pending?.text) chunks.push({ seq: chunks.length, ...pending });
     pending = undefined;
@@ -189,22 +196,46 @@ function packChunks(sections: { heading: string | null; lines: string[] }[]) {
     const body = section.lines.join("\n").trim();
     const text = body || (section.heading?.split(" > ").at(-1) ?? "");
     if (!text) continue;
+    const hasBody = body.length > 0;
     if (text.length > MAX_CHUNK_CHARS) {
       flush();
-      for (const piece of splitLong(text, MAX_CHUNK_CHARS)) chunks.push({ seq: chunks.length, heading: section.heading, text: piece });
+      for (const piece of splitLong(text, MAX_CHUNK_CHARS)) {
+        chunks.push({ seq: chunks.length, heading: section.heading, text: piece, sections: [{ heading: section.heading, text: piece, hasBody }] });
+      }
       continue;
     }
     if (pending && pending.text.length + text.length + 2 <= MAX_CHUNK_CHARS) {
       // The heading of a section merged into an earlier one stays in the text, so search still finds it.
       // A heading with no text of its own is written once, as its whole path.
       pending.text += `\n\n${!body ? section.heading : `${section.heading && section.heading !== pending.heading ? `${section.heading}\n` : ""}${text}`}`;
+      pending.sections.push({ heading: section.heading, text, hasBody });
     } else {
       flush();
-      pending = { heading: section.heading, text };
+      pending = { heading: section.heading, text, sections: [{ heading: section.heading, text, hasBody }] };
     }
   }
   flush();
   return chunks;
+}
+
+/** Packs consecutive sections into chunks of about MAX_CHUNK_CHARS, so a note of many tiny headings stays a few chunks. */
+function packChunks(sections: { heading: string | null; lines: string[] }[]) {
+  return packChunkEntries(sections).map(({ seq, heading, text }) => ({ seq, heading, text }));
+}
+
+/**
+ * The heading-labelled sections packed into chunk `seq` of a note's raw markdown, so citation markers align with
+ * stable section boundaries rather than a packed chunk's first heading. Bodyless parent headings (such as `# Title`
+ * right above `## Subsection`) are omitted when the chunk has sections with actual body text.
+ */
+export function sectionsInChunk(raw: string, seq: number): { heading: string | null; text: string }[] {
+  const clean = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const { body } = splitFrontmatter(clean);
+  const { sections } = splitSections(body);
+  const packed = packChunkEntries(sections)[seq]?.sections ?? [];
+  const withBody = packed.filter((s) => s.hasBody);
+  const chosen = withBody.length > 0 ? withBody : packed;
+  return chosen.map(({ heading, text }) => ({ heading, text }));
 }
 
 /** Splits a frontmatter-free body into heading-labelled sections and non-fenced prose lines. */

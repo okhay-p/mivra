@@ -249,7 +249,7 @@ export function LessonPage({
                   ))}
                 </ul>
               )}
-              <MathText text={section.markdown} />
+              <MathText text={section.markdown} citations />
             </>
           ) : (
             <ArtifactPart

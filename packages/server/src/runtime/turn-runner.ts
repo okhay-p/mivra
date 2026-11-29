@@ -26,6 +26,7 @@ import type { CapabilityRegistry } from "./capabilities.js";
 import { createContinuationStream } from "./continuation-stream.js";
 import { MAX_PLACEMENT_QUESTIONS, courseContext, rememberNudge } from "./course-context.js";
 import { courseSummaries } from "./course-summaries.js";
+import { citationStreamFilter, verifyReplyCitations } from "../citations/citations.js";
 import { documentContext, latestLearnerText, withDocumentExcerpts } from "./document-context.js";
 import { errorText, publicErrorText } from "./errors.js";
 import { MAX_CONCEPTS, MAX_CONCEPT_EDGES, MAX_COURSES, MAX_EVIDENCE, MAX_IMPORTED_MEMORIES, MAX_MEMORIES, CONCEPT_GRAPH_RULES, conceptGraphContext, deriveConceptState, learnerContext } from "./learner-context.js";
@@ -118,7 +119,12 @@ export async function replayMessages(conversation: UIMessage[], model?: string, 
 export type AssembleContext = (
   conversation: UIMessage[],
   context: { sessionId: string; lessonId?: string; selection: ModelSelection },
-) => Promise<{ messages: ModelMessage[]; instructions?: string }>;
+) => Promise<{
+  messages: ModelMessage[];
+  instructions?: string;
+  /** Refs of the passages `messages` shows the model (see citations.ts). The reply may cite only these; without it, none. */
+  citable?: string[];
+}>;
 
 /** Where a turn's context is read from: the stores the default context draws on. */
 export interface TurnContextSources {
@@ -156,6 +162,8 @@ export interface AssembledTurnContext {
    */
   transcript: { turns: number; droppedTurns: number; keptChars: number };
   retrieval: { noteIds: string[]; conceptEdges: number };
+  /** Refs of the passages the excerpts show the model: the only ones the reply may cite (citations.ts). */
+  citable: string[];
 }
 
 /** The full instructions a turn sends: the tutor's own, then what Mivra assembled for it. */
@@ -222,6 +230,7 @@ export async function assembleTurnContext(
   const course = courseContext(store, sessionId, lessons ? { lessons, lessonId, registry } : undefined);
   // Each goes just before the learner's latest message: the concept graph, then notes, then the session's documents.
   return {
+    citable: [...(imported?.citable ?? []), ...(documents?.citable ?? [])],
     messages: withDocumentExcerpts(
       withDocumentExcerpts(
         withDocumentExcerpts(transcript.note ? [{ role: "user", content: transcript.note }, ...replayed] : replayed, conceptGraph),
@@ -257,8 +266,8 @@ export async function assembleTurnContext(
 const defaultAssembleContext =
   (sources: TurnContextSources): AssembleContext =>
   async (conversation, context) => {
-    const { messages, instructions } = await assembleTurnContext(sources, conversation, context);
-    return { messages, instructions };
+    const { messages, instructions, citable } = await assembleTurnContext(sources, conversation, context);
+    return { messages, instructions, citable };
   };
 
 /**
@@ -528,6 +537,8 @@ export function createTurnRunner({ store, registry, model, models, lessons, note
       let hasReplyText = false;
       const emptyReplyError = new Error("The model ended the turn without reply text or an artifact.");
       const hasOutput = () => hasReplyText || turnTools.viewsByToolCall.size > 0;
+      // Passage receipts: a reply may cite only what this turn's context showed the model.
+      const citable = new Set(assembled.citable ?? []);
       // If the client disconnects or stops, abort the model call; the run is recorded as cancelled.
       const result = streamText({
         model: typeof languageModel === "string" ? languageModel : wrapLanguageModel({
@@ -569,7 +580,8 @@ export function createTurnRunner({ store, registry, model, models, lessons, note
           const status = runStatusFor(outcome);
           const error = outcome.status === "failed" ? errorText(outcome.error ?? streamError) : undefined;
           let step = 0;
-          const reply = { ...responseMessage, parts: responseMessage.parts
+          const verified = verifyReplyCitations(responseMessage, citable);
+          const reply = { ...verified, parts: verified.parts
             .map((part) => part.type === "step-start" ? { ...part, providerMetadata: stepMetadata[step++] } : part)
             .filter((part) => registry.keepsInTranscript(part.type)) };
           store.finishRun(runId, sessionId, status, reply, error);
@@ -578,7 +590,7 @@ export function createTurnRunner({ store, registry, model, models, lessons, note
         onError: publicErrorText,
       });
       let finishChunk: UIMessageChunk | undefined;
-      const clientStream = redactForClient(stream, turnTools.viewsByToolCall).pipeThrough(
+      const clientStream = redactForClient(stream, turnTools.viewsByToolCall).pipeThrough(citationStreamFilter(citable)).pipeThrough(
         new TransformStream<UIMessageChunk, UIMessageChunk>({
           transform(chunk, controller) {
             if (chunk.type === "finish") finishChunk = chunk;

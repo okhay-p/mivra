@@ -200,6 +200,11 @@ export function createNoteStore(db: Db, clock: () => Date = () => new Date()) {
       return { ...row, tags };
     },
 
+    /** A note's chunks in reading order, each with the heading path it sits under. */
+    noteChunks(noteId: string): { seq: number; heading: string | null; text: string }[] {
+      return db.select({ seq: noteChunks.seq, heading: noteChunks.heading, text: noteChunks.text }).from(noteChunks).where(eq(noteChunks.noteId, noteId)).orderBy(asc(noteChunks.seq)).all();
+    },
+
     /** Every note's title and path, without its text, for linking to notes from an export. */
     noteIndex(): { id: string; title: string; titleKey: string; path: string }[] {
       return db.select({ id: notes.id, title: notes.title, titleKey: notes.titleKey, path: notes.path }).from(notes).orderBy(asc(notes.path)).all();

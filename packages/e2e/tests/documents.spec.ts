@@ -20,6 +20,51 @@ const chips = (page: Page) => page.getByRole("list", { name: "Attached documents
 test.describe("uploaded documents", () => {
   test.setTimeout(150_000);
 
+  test("a reply's citation opens the passage it was shown, drops a made-up one, and says when the file is gone", async ({ page }) => {
+    const word = `omega${Date.now().toString(36).replace(/\d/g, "q")}`;
+    await startSession(page);
+    await attach(page, "Graphs.pdf", makePdf([["Opening page with nothing special on it at all."], [`Shortest paths use ${word} on the second page.`]]));
+    await expect(chips(page).getByText("Graphs.pdf")).toBeVisible(READ);
+
+    await send(page, `cite ${word}`);
+    await expect(page.getByText(`The passage says ${word}`)).toBeVisible();
+    const reply = page.locator(".math-text").filter({ hasText: `The passage says ${word}` });
+    // Only the passage Mivra showed becomes a receipt; the invented one is stripped.
+    await expect(reply.getByRole("button", { name: /Show source/ })).toHaveCount(1);
+    await expect(reply).not.toContainText("[cite:");
+    await expect(reply).toContainText("Made up.");
+
+    await reply.getByRole("button", { name: "Show source 1" }).click();
+    const drawer = page.getByRole("dialog");
+    await expect(drawer.getByText("Graphs.pdf")).toBeVisible();
+    await expect(drawer.getByText("Page 2")).toBeVisible();
+    await expect(drawer.getByTestId("citation-passage")).toContainText(word);
+    await page.keyboard.press("Escape");
+
+    // Detaching from the chat keeps the file in the Source Library, so the receipt still opens until it is deleted from Sources.
+    await chips(page).getByRole("button", { name: "Remove Graphs.pdf" }).click();
+    await expect(chips(page)).toHaveCount(0);
+    await reply.getByRole("button", { name: "Show source 1" }).click();
+    await expect(page.getByRole("dialog").getByTestId("citation-passage")).toContainText(word);
+    await page.keyboard.press("Escape");
+
+    // Permanently deleting the file from Sources makes the receipt say it was deleted, both now and after reload.
+    await page.getByRole("button", { name: "Source library" }).click();
+    const sourceRow = page.getByRole("list", { name: "Source library" }).getByRole("listitem").filter({ hasText: "Graphs.pdf" });
+    await sourceRow.getByRole("button", { name: "Delete Graphs.pdf from library" }).click();
+    await sourceRow.getByRole("button", { name: "Delete permanently" }).click();
+    await expect(sourceRow).toHaveCount(0);
+    await page.keyboard.press("Escape");
+
+    await reply.getByRole("button", { name: "Show source 1" }).click();
+    await expect(page.getByRole("dialog").getByTestId("citation-unavailable")).toContainText("deleted");
+    await page.keyboard.press("Escape");
+    await page.reload();
+    await page.getByRole("button", { name: `cite ${word}` }).click();
+    await page.getByRole("button", { name: "Show source 1" }).click();
+    await expect(page.getByRole("dialog").getByTestId("citation-unavailable")).toContainText("deleted");
+  });
+
   test("an attached PDF reaches the model, and stops when removed", async ({ page }) => {
     // Letters only, since the harness and search both read it as one word.
     const word = `zeta${Date.now().toString(36).replace(/\d/g, "q")}`;

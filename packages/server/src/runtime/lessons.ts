@@ -27,12 +27,13 @@ import { milestoneCheckPassed, readReview } from "./milestones.js";
 import { documentContext, withDocumentExcerpts, type DocumentContext } from "./document-context.js";
 import { courseSummaries } from "./course-summaries.js";
 import { MAX_CONCEPTS, MAX_CONCEPT_EDGES, MAX_COURSES, MAX_EVIDENCE, MAX_IMPORTED_MEMORIES, MAX_MEMORIES, dataRows, deriveConceptState, learnerContext } from "./learner-context.js";
+import { verifyCitations } from "../citations/citations.js";
 import { lessonNoteContext, matchConceptKeysInText, type NoteContext } from "./note-context.js";
 import { RENDERING_RULES, containStreamErrors } from "./turn-runner.js";
 
 /** How a lesson uses the course's documents, after documentContext's own rules for their excerpts. */
 const LESSON_DOCUMENT_RULES =
-  "In a lesson, the document excerpts message sits just before Mivra's lesson request and holds the parts of the learner's course documents that match this lesson's topic. Ground the lesson in them where they cover the topic: follow their terms and notation, and cite the document and page or slide in prose sections. Where they don't cover something, teach it anyway without inventing what the documents say.";
+  "In a lesson, the document excerpts message sits just before Mivra's lesson request and holds the parts of the learner's course documents that match this lesson's topic. Ground the lesson in them where they cover the topic: follow their terms and notation, and cite the document and page or slide in prose sections, with the excerpt's cite marker. Where they don't cover something, teach it anyway without inventing what the documents say.";
 
 /**
  * Model steps for one lesson's generation, separate from a chat turn's cap (ADR-011): the outline, one
@@ -372,7 +373,8 @@ export function createLessonGenerator({ store, lessons, registry, model, models,
     return toolForKind[slot.kind] === toolName ? undefined : `Wrong tool for the next section. ${whatNext(lessonId)}`;
   };
 
-  function toolsFor(lesson: LessonRow, runId: string): Record<string, Tool> {
+  /** `citable`: the refs of the passages this generation was shown, the only ones its prose may cite. */
+  function toolsFor(lesson: LessonRow, runId: string, citable: ReadonlySet<string> = new Set()): Record<string, Tool> {
     // A model can call several tools in one step, and the SDK runs them at once. Each section fills the
     // next outline slot, so section writes take turns: otherwise two calls could claim the same slot.
     let queue: Promise<unknown> = Promise.resolve();
@@ -407,7 +409,9 @@ export function createLessonGenerator({ store, lessons, registry, model, models,
           const unknown = revisits.filter((id) => !allowed.has(id));
           if (unknown.length > 0) return { status: "rejected", reason: `revisits must be sectionIds from <previous_lesson>; unknown: ${unknown.join(", ")}` };
           const slot = nextSlot(lesson.id)!;
-          if (!lessons.appendSection(lesson.id, { kind: "prose", title: slot.title, markdown, artifactId: null, revisits }, slot.index)) {
+          // A citation marker survives only if it names a passage this generation was shown.
+          const cited = verifyCitations(markdown, citable);
+          if (!lessons.appendSection(lesson.id, { kind: "prose", title: slot.title, markdown: cited, artifactId: null, revisits }, slot.index)) {
             return { status: "rejected", reason: "This lesson isn't being written any more." };
           }
           changed(lesson.id);
@@ -488,7 +492,7 @@ export function createLessonGenerator({ store, lessons, registry, model, models,
         // The notes and the course's documents go just before the lesson request, as a turn's go just before
         // the learner's message: untrusted data in messages of their own, never in the instructions (ADR-010).
         messages: withDocumentExcerpts(withDocumentExcerpts(await convertToModelMessages([message]), imported?.excerpts), documents?.excerpts),
-        tools: toolsFor(lesson, runId),
+        tools: toolsFor(lesson, runId, new Set([...(imported?.citable ?? []), ...(documents?.citable ?? [])])),
         ...callOptionsFor(selection),
         stopWhen: stepCountIs(LESSON_MAX_STEPS),
         abortSignal,

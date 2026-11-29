@@ -919,6 +919,10 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
         .run();
     },
 
+    findDocument(id: string): DocumentRow | undefined {
+      return db.select().from(documents).where(eq(documents.id, id)).get();
+    },
+
     /** A session's attached documents in attachment order. */
     listDocuments(sessionId: string): SessionDocumentRow[] {
       const rows = db
