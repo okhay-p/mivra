@@ -138,12 +138,12 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
     },
 
     /** Starts a course in a new session of its own, titled after the goal. */
-    createCourse(goal: string, kind: CourseRow["kind"] = "lessons"): { course: CourseRow; session: SessionRow } {
+    createCourse(goal: string, kind: CourseRow["kind"] = "lessons", placementDepth: CourseRow["placementDepth"] = "quick"): { course: CourseRow; session: SessionRow } {
       return db.transaction((tx) => {
         const now = clock();
         const session = { id: randomUUID(), title: goal.trim().slice(0, 60), titleSetByLearner: false, createdAt: now, updatedAt: now };
         tx.insert(sessions).values(session).run();
-        const course = { id: randomUUID(), sessionId: session.id, goal: goal.trim(), kind, status: "interviewing" as const, icon: null, createdAt: now, updatedAt: now };
+        const course = { id: randomUUID(), sessionId: session.id, goal: goal.trim(), kind, placementDepth, status: "interviewing" as const, icon: null, createdAt: now, updatedAt: now };
         tx.insert(courses).values(course).run();
         return { course, session };
       });

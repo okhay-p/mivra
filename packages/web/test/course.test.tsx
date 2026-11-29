@@ -124,9 +124,9 @@ describe("StartCourseForm", () => {
     expect(await screen.findByRole("button", { name: "Model: GPT-6.1-Sol (ChatGPT). Change model" })).toBeTruthy();
     fireEvent.change(screen.getByRole("textbox", { name: "Learning goal" }), { target: { value: "  Calculus " } });
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
-    await waitFor(() => expect(onStarted).toHaveBeenCalledWith({ session, goal: "Calculus" }));
+    await waitFor(() => expect(onStarted).toHaveBeenCalledWith({ session, goal: "Calculus", documentIds: [] }));
     const start = fetch.mock.calls.find(([url]) => /\/api\/courses$/.test(String(url)))!;
-    expect(JSON.parse(String(start[1]?.body))).toEqual({ goal: "Calculus", kind: "lessons" });
+    expect(JSON.parse(String(start[1]?.body))).toEqual({ goal: "Calculus", kind: "lessons", placementDepth: "quick" });
   });
 
   it("starts a project course when asked to", async () => {
@@ -141,7 +141,133 @@ describe("StartCourseForm", () => {
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
     await waitFor(() => expect(onStarted).toHaveBeenCalled());
     const start = fetch.mock.calls.find(([url]) => /\/api\/courses$/.test(String(url)))!;
-    expect(JSON.parse(String(start[1]?.body))).toEqual({ goal: "A C compiler", kind: "project" });
+    expect(JSON.parse(String(start[1]?.body))).toEqual({ goal: "A C compiler", kind: "project", placementDepth: "quick" });
+  });
+
+  const courseResponse = () =>
+    json(
+      {
+        course: { id: "c1", sessionId: "s1", goal: "Calculus", kind: "lessons", status: "interviewing", syllabus: null, interviewMessageId: null, createdAt: placement.createdAt },
+        session: { id: "s1", title: "Calculus", updatedAt: placement.createdAt, courseId: "c1" },
+      },
+      201,
+    );
+  const documentView = (id: string, filename: string) => ({ id, sessionId: "s1", filename, kind: "pdf", byteSize: 1, pageCount: 3, pagesWithText: 3, messageId: null, status: "ready", createdAt: placement.createdAt });
+  const pdf = (name: string) => new File(["%PDF-1.4"], name, { type: "application/pdf" });
+  const attach = (...files: File[]) => fireEvent.change(screen.getByTestId("course-document-input"), { target: { files } });
+  /** Serves the model picker and the course; each upload is answered by `uploads`, in order. */
+  const serveUploads = (uploads: (() => Promise<Response>)[]) => {
+    let next = 0;
+    return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/api/models")) return json(pickerView);
+      if (url.endsWith("/documents")) return uploads[next++]!();
+      return courseResponse();
+    });
+  };
+  const uploadCalls = (fetch: ReturnType<typeof serveUploads>) =>
+    fetch.mock.calls.filter(([url]) => String(url).endsWith("/documents")).map(([, init]) => ((init?.body as FormData).get("file") as File).name);
+
+  it("sends the chosen placement depth", async () => {
+    const fetch = serve(courseResponse());
+    const onStarted = vi.fn();
+    render(<StartCourseForm onStarted={onStarted} onFreeChat={() => {}} />);
+    expect((screen.getByRole("radio", { name: "Quick check" }) as HTMLButtonElement).getAttribute("aria-checked")).toBe("true");
+    fireEvent.change(screen.getByRole("textbox", { name: "Learning goal" }), { target: { value: "Calculus" } });
+    fireEvent.click(screen.getByRole("radio", { name: "I'm new, skip placement" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(onStarted).toHaveBeenCalled());
+    const start = fetch.mock.calls.find(([url]) => /\/api\/courses$/.test(String(url)))!;
+    expect(JSON.parse(String(start[1]?.body))).toEqual({ goal: "Calculus", kind: "lessons", placementDepth: "skip" });
+  });
+
+  it("offers a thorough placement", async () => {
+    const fetch = serve(courseResponse());
+    render(<StartCourseForm onStarted={() => {}} onFreeChat={() => {}} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Learning goal" }), { target: { value: "Calculus" } });
+    fireEvent.click(screen.getByRole("radio", { name: "Thorough" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(fetch.mock.calls.some(([url]) => /\/api\/courses$/.test(String(url)))).toBe(true));
+    const start = fetch.mock.calls.find(([url]) => /\/api\/courses$/.test(String(url)))!;
+    expect(JSON.parse(String(start[1]?.body))).toMatchObject({ placementDepth: "thorough" });
+  });
+
+  it("uploads attached files and waits until they're read before starting the interview", async () => {
+    let finishReading!: (r: Response) => void;
+    const fetch = serveUploads([
+      () => new Promise<Response>((resolve) => (finishReading = resolve)),
+      async () => json(documentView("d2", "slides.pdf"), 201),
+    ]);
+    const onStarted = vi.fn();
+    render(<StartCourseForm onStarted={onStarted} onFreeChat={() => {}} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Learning goal" }), { target: { value: "Calculus" } });
+    attach(pdf("textbook.pdf"), pdf("slides.pdf"));
+    expect(screen.getByRole("list", { name: "Course sources" }).textContent).toContain("textbook.pdf");
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await screen.findByText("Reading…");
+    expect(screen.getByRole("button", { name: "Reading files…" })).toBeTruthy();
+    // The interview's first turn waits for the text to be read.
+    expect(onStarted).not.toHaveBeenCalled();
+    finishReading(json(documentView("d1", "textbook.pdf"), 201));
+    await waitFor(() => expect(onStarted).toHaveBeenCalledWith(expect.objectContaining({ goal: "Calculus", documentIds: ["d1", "d2"] })));
+    expect(uploadCalls(fetch)).toEqual(["textbook.pdf", "slides.pdf"]);
+    expect(String(fetch.mock.calls.find(([url]) => String(url).endsWith("/documents"))![0])).toBe("/api/sessions/s1/documents");
+  });
+
+  it("doesn't open the course if the learner leaves while its files are read", async () => {
+    let finishReading!: (r: Response) => void;
+    const fetch = serveUploads([() => new Promise<Response>((resolve) => (finishReading = resolve)), async () => json(documentView("d2", "slides.pdf"), 201)]);
+    const onStarted = vi.fn();
+    const { unmount } = render(<StartCourseForm onStarted={onStarted} onFreeChat={() => {}} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Learning goal" }), { target: { value: "Calculus" } });
+    attach(pdf("textbook.pdf"), pdf("slides.pdf"));
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await screen.findByText("Reading…");
+    unmount();
+    finishReading(json(documentView("d1", "textbook.pdf"), 201));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(onStarted).not.toHaveBeenCalled();
+    // Nothing more is uploaded once the learner has left.
+    expect(uploadCalls(fetch)).toEqual(["textbook.pdf"]);
+  });
+
+  it("refuses files that aren't PDF or PowerPoint", () => {
+    serve(courseResponse());
+    render(<StartCourseForm onStarted={() => {}} onFreeChat={() => {}} />);
+    attach(new File(["x"], "notes.docx"));
+    expect(screen.getByRole("alert").textContent).toBe("notes.docx isn't a PDF or PowerPoint (.pptx) file.");
+    expect(screen.queryByRole("list", { name: "Course sources" })).toBeNull();
+  });
+
+  it("lets the learner retry a file that couldn't be read, uploading only that one, into the same course", async () => {
+    const fetch = serveUploads([
+      async () => json(documentView("d1", "textbook.pdf"), 201),
+      async () => json({ error: "This PDF has no text." }, 422),
+      async () => json(documentView("d2", "slides.pdf"), 201),
+    ]);
+    const onStarted = vi.fn();
+    render(<StartCourseForm onStarted={onStarted} onFreeChat={() => {}} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Learning goal" }), { target: { value: "Calculus" } });
+    attach(pdf("textbook.pdf"), pdf("slides.pdf"));
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await screen.findByText("This PDF has no text.");
+    expect(onStarted).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toContain("A file couldn't be read.");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(onStarted).toHaveBeenCalledWith(expect.objectContaining({ documentIds: ["d1", "d2"] })));
+    expect(uploadCalls(fetch)).toEqual(["textbook.pdf", "slides.pdf", "slides.pdf"]);
+    expect(fetch.mock.calls.filter(([url]) => /\/api\/courses$/.test(String(url)))).toHaveLength(1);
+  });
+
+  it("lets the learner start without a file that couldn't be read", async () => {
+    serveUploads([async () => json(documentView("d1", "textbook.pdf"), 201), async () => json({ error: "Couldn't read this file." }, 422)]);
+    const onStarted = vi.fn();
+    render(<StartCourseForm onStarted={onStarted} onFreeChat={() => {}} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Learning goal" }), { target: { value: "Calculus" } });
+    attach(pdf("textbook.pdf"), pdf("broken.pdf"));
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Start without it" }));
+    expect(onStarted).toHaveBeenCalledWith(expect.objectContaining({ goal: "Calculus", documentIds: ["d1"] }));
   });
 
   it("shows the server's error", async () => {

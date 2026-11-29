@@ -20,6 +20,11 @@ import { dataRows } from "../runtime/learner-context.js";
 import { reconcileCompletion } from "../runtime/lessons.js";
 
 const interviewing = ({ sessionId, store }: TurnContext) => store.findCourseBySession(sessionId)?.status === "interviewing";
+/** Placement questions are offered only while interviewing, and never to a learner who chose to skip placement. */
+const placing = ({ sessionId, store }: TurnContext) => {
+  const course = store.findCourseBySession(sessionId);
+  return course?.status === "interviewing" && course.placementDepth !== "skip";
+};
 const courseActive = ({ sessionId, store }: TurnContext) => store.findCourseBySession(sessionId)?.status === "active";
 /** The open lesson can change only while it is written and not finished. */
 const openLessonChangeable = (ctx: TurnContext) =>
@@ -41,7 +46,7 @@ export const coreCourse: Plugin = {
       toolName: placement.toolName,
       description: placement.description,
       spec: placement.input,
-      availableIn: interviewing,
+      availableIn: placing,
       toView: ({ id, createdAt, spec, attempt }) => ({
         id,
         createdAt: createdAt.toISOString(),

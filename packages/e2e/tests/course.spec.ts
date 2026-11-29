@@ -1,4 +1,5 @@
 import { expect, test } from "../fixtures.js";
+import { makePdf } from "../../server/test/support/files.js";
 
 test("a course starts from the first screen, runs the placement interview and writes the syllabus", async ({ page }) => {
   await page.goto("/");
@@ -256,4 +257,24 @@ test("a long expanded syllabus is its own scrolling panel, apart from the chat (
     if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
     await separate(page.getByTestId("lesson-scroll"));
   }
+});
+
+test("a course started with a PDF reads it before the placement interview's first turn", async ({ page }) => {
+  test.setTimeout(150_000);
+  await page.goto("/");
+  const goal = `Calculus from my textbook placementcourse ${Date.now()}`;
+  await page.getByRole("textbox", { name: "Learning goal" }).fill(goal);
+  await page.getByRole("radio", { name: "Thorough" }).click();
+  await page.getByTestId("course-document-input").setInputFiles({ name: "Textbook.pdf", mimeType: "application/pdf", buffer: makePdf([["Chapter 1. Limits and continuity."]]) });
+  await expect(page.getByRole("list", { name: "Course sources" })).toContainText("Textbook.pdf");
+  await page.getByRole("button", { name: "Start" }).click();
+
+  // The goal is sent only once the file is read, and shows with it.
+  const first = page.locator('[data-message-role="user"]').first();
+  // The harness starts each extraction's worker through tsx, which takes seconds on a busy machine.
+  await expect(first).toContainText(goal, { timeout: 45_000 });
+  const message = page.getByTestId("transcript").locator("[data-message-id]").filter({ has: page.getByText(goal, { exact: true }) });
+  await expect(message.getByText("Textbook.pdf")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Course" }).getByText("Placement interview")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Placement question: derivative" })).toBeVisible();
 });

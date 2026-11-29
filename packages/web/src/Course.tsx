@@ -1,6 +1,6 @@
-import { MAX_GOAL_CHARS, type CourseKind, type CourseView, type KnownSource, type MasteryRecord } from "@mivra/protocol";
-import { ChevronDown, GraduationCap } from "lucide-react";
-import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
+import { MAX_DOCUMENT_BYTES, MAX_GOAL_CHARS, type CourseKind, type CourseView, type KnownSource, type MasteryRecord, type PlacementDepth } from "@mivra/protocol";
+import { Check, ChevronDown, CircleAlert, FileText, GraduationCap, Paperclip, X } from "lucide-react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -8,8 +8,9 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
 import { Input } from "@/components/ui/input";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { cn } from "@/lib/utils";
-import { getCourseMastery, startCourse } from "./api.js";
+import { getCourseMastery, startCourse, uploadDocument } from "./api.js";
 import { MasteryGroups, hasMastery, recordEvidenceText } from "./Mastery.js";
 import { ModelPicker, useModelPicker } from "./ModelPicker.js";
 import { EYEBROW } from "./paper.js";
@@ -17,17 +18,92 @@ import { EYEBROW } from "./paper.js";
 export interface StartedCourse {
   session: { id: string; title: string; updatedAt: string; courseId: string | null };
   goal: string;
+  /** Documents uploaded with the course, read before the first message is sent, which they're shown with. */
+  documentIds: string[];
 }
 
-/** The first screen: one question, which starts a course (ADR-011). */
+/** A file picked on the start form, and how its upload went. */
+interface SourceFile {
+  key: number;
+  file: File;
+  status: "waiting" | "reading" | "ready" | "failed";
+  documentId?: string;
+  error?: string;
+}
+
+const depthChoices: { value: PlacementDepth; label: string; description: string }[] = [
+  { value: "quick", label: "Quick check", description: "About 3 questions." },
+  { value: "thorough", label: "Thorough", description: "Up to 8 questions, for a closer fit." },
+  { value: "skip", label: "I'm new, skip placement", description: "No questions: start from the basics." },
+];
+
+const isSourceFile = (file: File) => /\.(pdf|pptx)$/i.test(file.name);
+
+/**
+ * The first screen: one question, which starts a course (ADR-011). Files attached here are uploaded and read before
+ * the placement interview's first turn, so the tutor plans around them; if one can't be read, the learner retries
+ * it or starts without it.
+ */
 export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started: StartedCourse) => void; onFreeChat: () => void }) {
   const goalId = useId();
+  const fileInput = useRef<HTMLInputElement>(null);
+  const nextKey = useRef(0);
+  // A learner who leaves while files are read has moved on: their course mustn't open, nor its first turn start.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [goal, setGoal] = useState("");
   const [kind, setKind] = useState<CourseKind>("lessons");
+  const [depth, setDepth] = useState<PlacementDepth>("quick");
+  const [files, setFiles] = useState<SourceFile[]>([]);
+  const [fileError, setFileError] = useState<string>();
+  // Once made, the course is kept: retrying only uploads the files that failed.
+  const [created, setCreated] = useState<{ session: StartedCourse["session"]; goal: string }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   // The selection is app-wide (ADR-012): the one chosen here writes the syllabus and teaches the course.
   const modelPicker = useModelPicker();
+  const failed = files.filter((f) => f.status === "failed");
+  const locked = busy || created !== undefined;
+
+  const update = (key: number, change: Partial<SourceFile>) => setFiles((prev) => prev.map((f) => (f.key === key ? { ...f, ...change } : f)));
+
+  const addFiles = (picked: File[]) => {
+    setFileError(undefined);
+    const accepted: SourceFile[] = [];
+    for (const file of picked) {
+      if (!isSourceFile(file)) setFileError(`${file.name} isn't a PDF or PowerPoint (.pptx) file.`);
+      else if (file.size > MAX_DOCUMENT_BYTES) setFileError(`${file.name} is over the ${MAX_DOCUMENT_BYTES / (1024 * 1024)} MB limit.`);
+      else accepted.push({ key: nextKey.current++, file, status: "waiting" });
+    }
+    setFiles((prev) => [...prev, ...accepted]);
+  };
+
+  const finish = (course: { session: StartedCourse["session"]; goal: string }, uploaded: SourceFile[]) =>
+    mounted.current &&
+    onStarted({ ...course, documentIds: uploaded.flatMap((f) => (f.status === "ready" && f.documentId ? [f.documentId] : [])) });
+
+  /** Uploads each waiting or failed file in turn, waiting for its text to be read; returns the files as they ended. */
+  const uploadAll = async (sessionId: string, list: SourceFile[]) => {
+    const done: SourceFile[] = [];
+    for (const item of list) {
+      if (item.status === "ready") {
+        done.push(item);
+        continue;
+      }
+      update(item.key, { status: "reading", error: undefined });
+      const result = await uploadDocument(sessionId, item.file);
+      if (!mounted.current) return done;
+      const next: SourceFile = result.ok ? { ...item, status: "ready", documentId: result.value.id, error: undefined } : { ...item, status: "failed", error: result.error };
+      update(item.key, next);
+      done.push(next);
+    }
+    return done;
+  };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -35,11 +111,29 @@ export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started
     if (!text || busy) return;
     setBusy(true);
     setError(undefined);
-    const result = await startCourse(text, kind);
+    let course = created;
+    if (!course) {
+      const result = await startCourse(text, kind, depth);
+      if (!mounted.current) return;
+      if (!result.ok) {
+        setBusy(false);
+        return setError(result.error);
+      }
+      course = { session: result.value.session, goal: text };
+      setCreated(course);
+    }
+    const uploaded = await uploadAll(course.session.id, files);
+    if (!mounted.current) return;
     setBusy(false);
-    if (!result.ok) return setError(result.error);
-    onStarted({ session: result.value.session, goal: text });
+    // A file that couldn't be read waits for the learner: retry it, or start without it.
+    if (uploaded.every((f) => f.status === "ready")) finish(course, uploaded);
   };
+
+  const startWithout = () => {
+    if (created) finish(created, files);
+  };
+
+  const removeFile = (key: number) => setFiles((prev) => prev.filter((f) => f.key !== key));
 
   return (
     <form onSubmit={submit} className="m-auto flex w-full max-w-xl flex-col gap-5 p-4 sm:p-6">
@@ -63,11 +157,12 @@ export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started
             maxLength={MAX_GOAL_CHARS}
             placeholder="e.g. Calculus for machine learning"
             className="bg-card dark:bg-card h-10 text-base md:text-base"
+            disabled={created !== undefined}
             autoFocus
           />
-          <Button type="submit" className="h-10 px-5" disabled={!goal.trim() || busy}>
+          <Button type="submit" className="h-10 px-5" disabled={!goal.trim() || busy || failed.length > 0}>
             {busy && <Spinner aria-hidden="true" />}
-            {busy ? "Starting…" : "Start"}
+            {busy ? (created ? "Reading files…" : "Starting…") : "Start"}
           </Button>
         </div>
         {error && <FieldError id={`${goalId}-error`} role="alert">{error}</FieldError>}
@@ -77,7 +172,7 @@ export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started
             aria-describedby={`${goalId}-project-description`}
             checked={kind === "project"}
             onCheckedChange={(checked) => setKind(checked === true ? "project" : "lessons")}
-            disabled={busy}
+            disabled={locked}
             className="mt-0.5"
           />
           <div className="flex flex-col gap-0.5">
@@ -88,6 +183,98 @@ export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started
               Milestones instead of lessons, in any language you have installed, each checked with <code className="font-mono text-xs">mivra check</code>.
             </FieldDescription>
           </div>
+        </div>
+        <fieldset className="flex flex-col gap-2 pt-2" disabled={locked}>
+          <legend className={cn(EYEBROW, "mb-2")}>Placement</legend>
+          <RadioGroup value={depth} onValueChange={(value) => setDepth(value as PlacementDepth)} disabled={locked} aria-label="Placement" className="gap-2">
+            {depthChoices.map((choice) => (
+              <div key={choice.value} className="flex items-start gap-2.5">
+                <RadioGroupItem value={choice.value} id={`${goalId}-depth-${choice.value}`} aria-describedby={`${goalId}-depth-${choice.value}-description`} className="mt-0.5" />
+                <div className="flex flex-col gap-0.5">
+                  <FieldLabel htmlFor={`${goalId}-depth-${choice.value}`} className="font-normal">
+                    {choice.label}
+                  </FieldLabel>
+                  <FieldDescription id={`${goalId}-depth-${choice.value}-description`} className="text-[0.8125rem]">
+                    {choice.value === "skip" && kind === "project" ? "No quiz: Mivra only asks which language you'll use." : choice.description}
+                  </FieldDescription>
+                </div>
+              </div>
+            ))}
+          </RadioGroup>
+        </fieldset>
+        <div className="flex flex-col gap-2 pt-2">
+          <span className={EYEBROW}>Sources</span>
+          <FieldDescription className="text-[0.8125rem]">Optional: a textbook or slides to build the course around. Read before the first question.</FieldDescription>
+          <input
+            ref={fileInput}
+            type="file"
+            accept=".pdf,.pptx"
+            multiple
+            className="hidden"
+            data-testid="course-document-input"
+            onChange={(e) => {
+              const picked = [...(e.target.files ?? [])];
+              // Cleared so choosing the same file again still fires a change.
+              e.target.value = "";
+              addFiles(picked);
+            }}
+          />
+          {files.length > 0 && (
+            <ul aria-label="Course sources" aria-live="polite" className="flex flex-col gap-1.5 text-sm">
+              {files.map((item) => (
+                <li key={item.key} className="bg-muted flex min-w-0 flex-col gap-0.5 rounded-md border py-1 pr-1 pl-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    {item.status === "reading" ? (
+                      <Spinner className="size-3.5 shrink-0" aria-hidden="true" />
+                    ) : item.status === "ready" ? (
+                      <Check className="text-success size-3.5 shrink-0" aria-hidden />
+                    ) : item.status === "failed" ? (
+                      <CircleAlert className="text-destructive size-3.5 shrink-0" aria-hidden />
+                    ) : (
+                      <FileText className="text-muted-foreground size-3.5 shrink-0" aria-hidden />
+                    )}
+                    <span className="min-w-0 flex-1 truncate" title={item.file.name}>
+                      {item.file.name}
+                    </span>
+                    <span className="text-muted-foreground shrink-0 text-xs">
+                      {item.status === "reading" ? "Reading…" : item.status === "ready" ? "Ready" : item.status === "failed" ? "Couldn't read" : ""}
+                    </span>
+                    {item.status !== "ready" && item.status !== "reading" && !busy && (
+                      <Button type="button" variant="ghost" size="icon" className="size-6" aria-label={`Remove ${item.file.name}`} onClick={() => removeFile(item.key)}>
+                        <X aria-hidden="true" />
+                      </Button>
+                    )}
+                  </div>
+                  {item.error && <span className="text-destructive text-xs">{item.error}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+          {fileError && (
+            <p role="alert" className="text-destructive text-sm">
+              {fileError}
+            </p>
+          )}
+          {created && failed.length > 0 && !busy ? (
+            <div role="alert" className="flex flex-col gap-2">
+              <p className="text-sm">
+                {failed.length === 1 ? "A file couldn't be read." : `${failed.length} files couldn't be read.`} Try again, remove it, or start without it.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button type="submit" size="sm">
+                  Try again
+                </Button>
+                <Button type="button" size="sm" variant="outline" onClick={startWithout}>
+                  Start without {failed.length === 1 ? "it" : "them"}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <Button type="button" variant="outline" size="sm" className="self-start" disabled={busy} onClick={() => fileInput.current?.click()}>
+              <Paperclip aria-hidden="true" />
+              Attach PDF or PowerPoint
+            </Button>
+          )}
         </div>
       </Field>
       <div className="flex justify-center">
