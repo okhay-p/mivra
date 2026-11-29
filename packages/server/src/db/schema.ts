@@ -618,3 +618,16 @@ export const memorySources = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.memoryId, t.noteId] }), index("memory_sources_note_idx").on(t.noteId)],
 );
+
+/**
+ * A spaced-review session (Phase 2A): an ordinary chat session the learner started from their "Due for review" list,
+ * with the concepts it was seeded with. `concepts` is the JSON list of due items as they stood when it started, so the
+ * tutor's instructions stay the same for the whole session. Which concepts are due is never stored (ADR-009).
+ */
+export const reviewSessions = sqliteTable("review_sessions", {
+  sessionId: text("session_id")
+    .primaryKey()
+    .references(() => sessions.id, { onDelete: "cascade" }),
+  concepts: text("concepts", { mode: "json" }).notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+});

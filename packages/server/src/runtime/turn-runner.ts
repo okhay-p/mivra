@@ -30,6 +30,7 @@ import { documentContext, latestLearnerText, withDocumentExcerpts } from "./docu
 import { errorText, publicErrorText } from "./errors.js";
 import { MAX_CONCEPTS, MAX_CONCEPT_EDGES, MAX_COURSES, MAX_EVIDENCE, MAX_IMPORTED_MEMORIES, MAX_MEMORIES, CONCEPT_GRAPH_RULES, conceptGraphContext, deriveConceptState, learnerContext } from "./learner-context.js";
 import { matchConceptKeysInText, noteContext } from "./note-context.js";
+import { reviewContext } from "./review-queue.js";
 import { budgetTranscript } from "./transcript-budget.js";
 
 // The UI treats a dollar as ordinary text when it can't be maths ("costs $5 and $10"), so \\$ is only needed for a rare ambiguous case.
@@ -185,6 +186,7 @@ const defaultAssembleContext =
           lessons ? courseSummaries(store, lessons, { limit: MAX_COURSES, exceptSessionId: sessionId }) : [],
         ),
         courseContext(store, sessionId, lessons ? { lessons, lessonId, registry } : undefined),
+        reviewContext(store, sessionId),
         lessons && rememberNudge(store, lessons, sessionId),
         imported?.rules,
         documents?.rules,

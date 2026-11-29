@@ -30,6 +30,7 @@ export * from "./code-walkthrough.js";
 export * from "./composition.js";
 export * from "./course.js";
 export * from "./lesson.js";
+export * from "./review.js";
 export * from "./graph.js";
 export * from "./multiple-choice.js";
 export * from "./project-milestone.js";
