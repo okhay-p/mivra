@@ -232,12 +232,15 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
     },
 
     /** Every course with its session's title, most recently created first. */
-    listCourses(): (CourseRow & { title: string })[] {
-      return db
+    /** Courses, most recently started first; at most `limit` of them, apart from the one `exceptSessionId` teaches. */
+    listCourses(options: { limit?: number; exceptSessionId?: string } = {}): (CourseRow & { title: string })[] {
+      const query = db
         .select({ course: courses, title: sessions.title })
         .from(courses)
         .innerJoin(sessions, eq(sessions.id, courses.sessionId))
-        .orderBy(desc(courses.createdAt), desc(sql`${courses}.rowid`))
+        .where(options.exceptSessionId === undefined ? undefined : ne(courses.sessionId, options.exceptSessionId))
+        .orderBy(desc(courses.createdAt), desc(sql`${courses}.rowid`));
+      return (options.limit === undefined ? query : query.limit(options.limit))
         .all()
         .map((row) => ({ ...row.course, title: row.title }));
     },

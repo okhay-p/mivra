@@ -19,9 +19,12 @@ export interface CourseSummary {
   completedAt?: Date;
 }
 
-/** The learner's courses, most recently started first. */
-export function courseSummaries(store: SessionStore, lessons: LessonStore): CourseSummary[] {
-  return store.listCourses().map((course) => {
+/**
+ * The learner's courses, most recently started first. `limit` and `exceptSessionId` narrow the courses before any
+ * syllabus or lessons are loaded, so a turn reads only the courses it shows.
+ */
+export function courseSummaries(store: SessionStore, lessons: LessonStore, options: { limit?: number; exceptSessionId?: string } = {}): CourseSummary[] {
+  return store.listCourses(options).map((course) => {
     const courseLessons = lessons.listLessons(course.id);
     const finished = new Set(courseLessons.filter((l) => l.status === "finished").map((l) => l.topicId));
     const topics = (store.latestSyllabus(course.id)?.topics ?? []).map((t) => ({ title: t.title, finished: finished.has(t.id) }));

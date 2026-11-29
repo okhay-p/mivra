@@ -286,6 +286,96 @@ describe("reviewing a milestone's code", () => {
     return { ...ctx, steps, lesson, cases };
   }
 
+  /** The system prompt of each model call. */
+  const systemOf = (prompt: string) => (JSON.parse(prompt) as { role: string; content: unknown }[]).find((m) => m.role === "system")?.content as string | undefined;
+  const rowsIn = (text: string, name: string) =>
+    (new RegExp(`<${name}>\\n([\\s\\S]*?)\\n</${name}>`).exec(text)?.[1] ?? "").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
+
+  /** Finishes the first milestone's lesson, writes the next, and returns the instructions it was written with. */
+  async function nextLessonInstructions({ app, course, topics, steps, lesson, prompts }: Awaited<ReturnType<typeof started>>) {
+    expect((await app.request(`/api/lessons/${lesson.id}/finish`, { method: "POST", headers: auth })).status).toBe(200);
+    const from = prompts.length;
+    steps.push(
+      outline([{ title: "Grammars", kind: "prose" }, { title: "Parse it", kind: "project_milestone" }]),
+      { toolCall: { name: "write_lesson_text", input: { markdown: "A grammar says what's valid." } } },
+      { toolCall: { name: "set_project_milestone", input: { ...milestone, concept: "parsing", title: "Parse" } } },
+      { text: "" },
+    );
+    const second = await startLesson(app, course.id, topics[1]!.id);
+    await ready(app, second.id);
+    const system = prompts.slice(from).map(systemOf).find((text) => text?.includes("<previous_attempts>"));
+    expect(system).toBeDefined();
+    return { system: system!, attempts: rowsIn(system!, "previous_attempts") };
+  }
+
+  it("tells the next lesson a milestone whose tests passed but whose review failed was missed, with the review's feedback", async () => {
+    const ctx = await started();
+    ctx.steps.push({ toolCall: { name: "record_review", input: review({ noHardCodedOutputs: { passed: false, note: "main.py prints canned answers for the two test inputs." }, summary: "Compute the count." }) } });
+    const result = (await (await checkWith(ctx.app, ctx.cases.artifactId, ["tokens: 1", "tokens: 3"], { revision: ctx.cases.revision, files: [tokenizer] })).json()) as MilestoneCheckResult;
+    expect(result).toMatchObject({ grade: { correct: true }, passed: false });
+    const { system, attempts } = await nextLessonInstructions(ctx);
+    expect(attempts).toEqual([
+      expect.objectContaining({
+        concept: "tokenizing",
+        result: "missed",
+        failed: "code review",
+        reviewFeedback: "noHardCodedOutputs: main.py prints canned answers for the two test inputs. Compute the count.",
+      }),
+    ]);
+    expect(system).toContain("Mistakes shape this lesson");
+    expect(system).not.toContain("They got every check right");
+  });
+
+  it("tells the next lesson a review milestone the review failed was missed, though it had no tests", async () => {
+    const reviewMilestone = { concept: "error handling", title: "Report errors", spec: "Report bad input clearly.", outputFormat: "Anything.", checkType: "review", reviewFocus: "Errors are values." };
+    const ctx = await started([
+      outline([{ title: "Errors", kind: "prose" }, { title: "Build it", kind: "project_milestone" }]),
+      { toolCall: { name: "write_lesson_text", input: { markdown: "Errors are values." } } },
+      { toolCall: { name: "set_project_milestone", input: reviewMilestone } },
+      { text: "" },
+    ]);
+    ctx.steps.push({ toolCall: { name: "record_review", input: review({ concept: { passed: false, note: "main.rs still calls unwrap() on input." } }) } });
+    const result = (await (await checkWith(ctx.app, ctx.cases.artifactId, [], { revision: ctx.cases.revision, files: [{ path: "main.rs", content: "fn main() { x.unwrap(); }" }] })).json()) as MilestoneCheckResult;
+    // No cases, so the tests alone say "correct": only the review decides.
+    expect(result).toMatchObject({ grade: { correct: true, total: 0 }, passed: false });
+    const { system, attempts } = await nextLessonInstructions(ctx);
+    expect(attempts).toEqual([expect.objectContaining({ concept: "error handling", result: "missed", failed: "code review", reviewFeedback: expect.stringContaining("main.rs still calls unwrap()") })]);
+    expect(system).toContain("Mistakes shape this lesson");
+  });
+
+  it("doesn't tell the next lesson about a failure a dispute has since invalidated", async () => {
+    const ctx = await started();
+    // Fails a case, has it withdrawn on dispute, and finishes without checking again.
+    await checkWith(ctx.app, ctx.cases.artifactId, ["tokens: 1", "tokens: 2"], { revision: ctx.cases.revision });
+    ctx.steps.push({ toolCall: { name: "resolve_case_dispute", input: { outcome: "withdraw", explanation: "Fair: the spec doesn't say." } } });
+    expect((await dispute(ctx.app, ctx.cases.artifactId, { target: "case", caseIndex: 1, reason: "The spec doesn't say operators are tokens." })).status).toBe(201);
+    const { system, attempts } = await nextLessonInstructions(ctx);
+    expect(attempts).toEqual([expect.objectContaining({ concept: "tokenizing", result: "not answered", note: expect.stringContaining("cases changed") })]);
+    expect(system).not.toContain("Mistakes shape this lesson");
+  });
+
+  it("doesn't tell the next lesson about a rejected review of a check a dispute has since invalidated", async () => {
+    const ctx = await started();
+    ctx.steps.push({ toolCall: { name: "record_review", input: review({ quality: { passed: false, note: "Copy-pasted blocks." } }) } });
+    await checkWith(ctx.app, ctx.cases.artifactId, ["tokens: 1", "tokens: 3"], { revision: ctx.cases.revision, files: [tokenizer] });
+    ctx.steps.push({ toolCall: { name: "resolve_case_dispute", input: { outcome: "withdraw", explanation: "Fair." } } });
+    expect((await dispute(ctx.app, ctx.cases.artifactId, { target: "case", caseIndex: 1, reason: "Operators aren't tokens." })).status).toBe(201);
+    const { attempts } = await nextLessonInstructions(ctx);
+    expect(attempts).toEqual([expect.objectContaining({ result: "not answered" })]);
+    expect(attempts[0]).not.toHaveProperty("reviewFeedback");
+  });
+
+  it("tells the next lesson a milestone that passed its tests and its review was right", async () => {
+    const ctx = await started();
+    ctx.steps.push({ toolCall: { name: "record_review", input: review() } });
+    const result = (await (await checkWith(ctx.app, ctx.cases.artifactId, ["tokens: 1", "tokens: 3"], { revision: ctx.cases.revision, files: [tokenizer] })).json()) as MilestoneCheckResult;
+    expect(result.passed).toBe(true);
+    const { system, attempts } = await nextLessonInstructions(ctx);
+    expect(attempts).toEqual([expect.objectContaining({ concept: "tokenizing", result: "correct" })]);
+    expect(attempts[0]).not.toHaveProperty("reviewFeedback");
+    expect(system).toContain("They got every check right");
+  });
+
   it("passes a hard-coded solution's tests but not its review, which is kept apart as model-judged evidence", async () => {
     const { app, store, steps, lesson, cases, prompts, tools } = await started();
     const hardCoded = {
