@@ -79,7 +79,12 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     case "token":
       return printToken(config.dataDir);
     case "check":
-      return check(command, { dataDir: config.dataDir, cwd: process.cwd() }, { out, err });
+      return check(
+        command,
+        // Asks only at a terminal; piped or in a script, unapproved commands are refused instead.
+        { dataDir: config.dataDir, cwd: process.cwd(), ...(process.stdin.isTTY && process.stdout.isTTY ? { ask: (question: string) => confirm(question) } : {}) },
+        { out, err },
+      );
     case "uninstall":
       return uninstall({ dataDir: config.dataDir, deleteData: command.deleteData, stop: () => stop(config.dataDir), confirm, out, err });
   }
