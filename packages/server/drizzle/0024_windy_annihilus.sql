@@ -1,0 +1,1 @@
+ALTER TABLE `courses` ADD `placement_depth` text DEFAULT 'quick' NOT NULL;

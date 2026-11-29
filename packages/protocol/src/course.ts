@@ -16,8 +16,16 @@ export const COURSE_KINDS = ["lessons", "project"] as const;
 export const CourseKind = z.enum(COURSE_KINDS);
 export type CourseKind = z.infer<typeof CourseKind>;
 
+/**
+ * How much the placement interview asks before the syllabus: `quick` (about 3 questions, the default), `thorough`
+ * (up to 8), or `skip` (none: a beginner syllabus straight away; a project course still asks about its language).
+ */
+export const PLACEMENT_DEPTHS = ["quick", "thorough", "skip"] as const;
+export const PlacementDepth = z.enum(PLACEMENT_DEPTHS);
+export type PlacementDepth = z.infer<typeof PlacementDepth>;
+
 /** Body of POST /courses. */
-export const StartCourse = z.object({ goal: CourseGoal, kind: CourseKind.optional() }).strict();
+export const StartCourse = z.object({ goal: CourseGoal, kind: CourseKind.optional(), placementDepth: PlacementDepth.optional() }).strict();
 export type StartCourse = z.infer<typeof StartCourse>;
 
 const ConceptName = z.string().trim().min(1).max(80);

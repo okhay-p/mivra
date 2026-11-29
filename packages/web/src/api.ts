@@ -1,4 +1,4 @@
-import { ArtifactView, ConceptSummary, CourseLessonsView, CourseSummaryView, CourseView, DistillationView, DocumentView, LessonView, MAX_VAULT_BYTES, MemoryView, NoteGraphView, NoteSummary, NoteView, VaultImportResult, VaultImportView, type CodeExerciseAnswer, type CourseKind, type InterviewContextAnswer, type MilestoneDisputeRequest, type PlacementAnswer, type VaultFile } from "@mivra/protocol";
+import { ArtifactView, ConceptSummary, CourseLessonsView, CourseSummaryView, CourseView, DistillationView, DocumentView, LessonView, MAX_VAULT_BYTES, MemoryView, NoteGraphView, NoteSummary, NoteView, VaultImportResult, VaultImportView, type CodeExerciseAnswer, type CourseKind, type InterviewContextAnswer, type MilestoneDisputeRequest, type PlacementAnswer, type PlacementDepth, type VaultFile } from "@mivra/protocol";
 import type { AppType } from "@mivra/server";
 import type { UIMessage } from "ai";
 import { hc, type InferResponseType } from "hono/client";
@@ -277,9 +277,9 @@ export const importVaultZip = (target: ImportTarget, file: File) => {
 };
 
 /** Starts a course for a goal; the server creates its session too. */
-export const startCourse = (goal: string, kind: CourseKind = "lessons") =>
+export const startCourse = (goal: string, kind: CourseKind = "lessons", placementDepth: PlacementDepth = "quick") =>
   request(
-    () => api.courses.$post({ json: { goal, kind } }),
+    () => api.courses.$post({ json: { goal, kind, placementDepth } }),
     async (res) => {
       const body = (await res.json()) as { course: unknown; session: { id: string; title: string; updatedAt: string; courseId: string | null } };
       return { course: CourseView.parse(body.course), session: body.session };

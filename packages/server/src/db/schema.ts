@@ -195,6 +195,7 @@ export const documentChunks = sqliteTable(
 );
 
 export const courseStatuses = ["interviewing", "active", "complete"] as const;
+export const placementDepths = ["quick", "thorough", "skip"] as const;
 /** A course of lessons, or a project course whose topics are milestones checked in the learner's repository (ADR-016). */
 export const courseKinds = ["lessons", "project"] as const;
 
@@ -211,6 +212,8 @@ export const courses = sqliteTable(
       .references(() => sessions.id, { onDelete: "cascade" }),
     goal: text("goal").notNull(),
     kind: text("kind", { enum: courseKinds }).notNull().default("lessons"),
+    /** How much the placement interview asks (protocol's PlacementDepth); courses from before it are `quick`. */
+    placementDepth: text("placement_depth", { enum: placementDepths }).notNull().default("quick"),
     status: text("status", { enum: courseStatuses }).notNull(),
     /** The subject icon's Lucide name, from protocol's `courseIcons`, chosen by the tutor with the first syllabus; null until then. */
     icon: text("icon"),
