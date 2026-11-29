@@ -174,8 +174,8 @@ describe("KnowledgeStore.saveSessionEdge & provenance", () => {
     expect(noteStore.deleteImport(importId)).toBe(true);
     const afterVaultDelete = knowledge.conceptGraph();
     expect(afterVaultDelete.concepts).toEqual([
-      { id: expect.any(String), name: "Call stack", notes: [] },
-      { id: expect.any(String), name: "Recursion", notes: [] },
+      { id: expect.any(String), name: "Call stack", notes: [], fromSessions: true },
+      { id: expect.any(String), name: "Recursion", notes: [], fromSessions: true },
     ]);
     expect(afterVaultDelete.edges).toHaveLength(1);
 

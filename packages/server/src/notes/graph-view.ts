@@ -216,19 +216,24 @@ export function conceptGraphView(concepts: ConceptGraph, query: ConceptGraphView
   const indexOf = new Map(list.map((c, i) => [c.id, i]));
 
   const adjacent = list.map(() => new Set<number>());
-  const rawEdges: { from: number; to: number; kind: "prerequisite" | "related" }[] = [];
-  const seenEdges = new Set<string>();
+  const rawEdges: { from: number; to: number; kind: "prerequisite" | "related"; fromSessions: boolean }[] = [];
+  const seenEdges = new Map<string, (typeof rawEdges)[number]>();
   for (const e of concepts.edges) {
     let from = indexOf.get(e.from);
     let to = indexOf.get(e.to);
     if (from === undefined || to === undefined || from === to) continue;
     if (e.kind === "related" && from > to) [from, to] = [to, from];
     const key = `${from}|${to}|${e.kind}`;
-    if (seenEdges.has(key)) continue;
-    seenEdges.add(key);
+    const seen = seenEdges.get(key);
+    if (seen) {
+      seen.fromSessions ||= Boolean(e.fromSessions);
+      continue;
+    }
+    const edge = { from, to, kind: e.kind, fromSessions: Boolean(e.fromSessions) };
+    seenEdges.set(key, edge);
     adjacent[from]!.add(to);
     adjacent[to]!.add(from);
-    rawEdges.push({ from, to, kind: e.kind });
+    rawEdges.push(edge);
   }
   rawEdges.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "prerequisite" ? -1 : 1) || a.from - b.from || a.to - b.to);
 
@@ -276,7 +281,7 @@ export function conceptGraphView(concepts: ConceptGraph, query: ConceptGraphView
   for (const i of shown) {
     const c = list[i]!;
     const id = `concept:${c.id}`;
-    nodes.push({ id, kind: "concept", label: c.name, notes: c.notes.length, ...(whole ? {} : { hops: hops.get(i)! }) });
+    nodes.push({ id, kind: "concept", label: c.name, notes: c.notes.length, ...(whole ? {} : { hops: hops.get(i)! }), ...(c.fromSessions ? { fromSessions: true } : {}) });
     drawn.add(id);
   }
 
@@ -289,7 +294,7 @@ export function conceptGraphView(concepts: ConceptGraph, query: ConceptGraphView
       truncated = true;
       break;
     }
-    edges.push({ from, to, kind: e.kind });
+    edges.push({ from, to, kind: e.kind, ...(e.fromSessions ? { fromSessions: true } : {}) });
   }
 
   return {

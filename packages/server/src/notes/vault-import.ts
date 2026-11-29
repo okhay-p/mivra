@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { DistillationView, SkipReason, VaultFile, VaultImportResult } from "@mivra/protocol";
-import { DuplicateImportName, type NoteStore, type PreparedNote, type VaultImportRow } from "../store/note-store.js";
+import { DuplicateImportName, StaleSnapshot, type NoteStore, type PreparedNote, type VaultImportRow } from "../store/note-store.js";
 import { isMivraGenerated, noteKey, parseNote } from "./parse.js";
 import { resolveGraph } from "./resolve.js";
 import { cleanVaultPath, type SkippedFile } from "./vault-path.js";
@@ -20,7 +20,7 @@ const MAX_SKIPPED_LISTED = 20;
 
 export type ImportOutcome =
   | { ok: true; result: VaultImportResult }
-  | { ok: false; kind: "duplicate_name" | "not_found"; message: string };
+  | { ok: false; kind: "duplicate_name" | "not_found" | "conflict"; message: string };
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -100,8 +100,33 @@ async function prepare(files: VaultFile[], previous: Map<string, string>) {
 }
 
 /**
+ * Re-imports of one import, in the order they arrived, per store. Preparing yields to the event loop, so without this
+ * two re-imports of the same vault could each compare against the notes as they were before the other, and the slower
+ * would write a snapshot matching neither upload (keeping notes the other removed, or removing notes it added).
+ */
+const reimports = new WeakMap<NoteStore, Map<string, Promise<unknown>>>();
+
+function serialized<T>(store: NoteStore, importId: string, task: () => Promise<T>): Promise<T> {
+  let queues = reimports.get(store);
+  if (!queues) reimports.set(store, (queues = new Map()));
+  const before = queues.get(importId) ?? Promise.resolve();
+  const run = before.then(task, task);
+  const settled = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  queues.set(importId, settled);
+  void settled.then(() => {
+    if (queues.get(importId) === settled) queues.delete(importId);
+  });
+  return run;
+}
+
+/**
  * Starts a new import from a vault's files, or replaces an existing import's notes with them when `importId` is given.
  * `alreadySkipped` lists files a caller left out before this, such as a zip's attachments, to report with the rest.
+ * Re-imports of one import run one at a time, and each stores its snapshot only if the import's notes are still those
+ * it compared against, so overlapping uploads always leave exactly one of them.
  */
 export async function importVault(
   store: NoteStore,
@@ -109,11 +134,27 @@ export async function importVault(
   alreadySkipped: SkippedFile[] = [],
   after: AfterImport,
 ): Promise<ImportOutcome> {
+  if ("importId" in input) return serialized(store, input.importId, () => importOnce(store, input, alreadySkipped, after));
+  return importOnce(store, input, alreadySkipped, after);
+}
+
+async function importOnce(
+  store: NoteStore,
+  input: { name: string; files: VaultFile[] } | { importId: string; files: VaultFile[] },
+  alreadySkipped: SkippedFile[],
+  after: AfterImport,
+): Promise<ImportOutcome> {
   const previous = "importId" in input ? store.noteHashes(input.importId) : new Map<string, string>();
   const { snapshot, skipped, truncated } = await prepare(input.files, previous);
   let stored;
   if ("importId" in input) {
-    stored = store.replaceSnapshot(input.importId, snapshot);
+    try {
+      stored = store.replaceSnapshot(input.importId, { ...snapshot, basis: previous });
+    } catch (error) {
+      // Only something outside importVault could change the notes meanwhile; refuse rather than mix two snapshots.
+      if (error instanceof StaleSnapshot) return { ok: false, kind: "conflict", message: "The import changed while it was being read. Try again." };
+      throw error;
+    }
     if (!stored) return { ok: false, kind: "not_found", message: "Import not found" };
   } else {
     try {

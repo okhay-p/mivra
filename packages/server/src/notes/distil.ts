@@ -102,14 +102,24 @@ export function groupNotes(pending: PendingNote[], links: { from: string; to: st
   return split;
 }
 
-/** Words of a name or text, ignoring case, accents' forms, `#`, hyphens, underscores, slashes and punctuation. */
+/**
+ * A word, and the `+` or `#` that ends it when nothing follows them: those name different things (C, C++, C#, F#), so
+ * they stay part of the word. A `#` before a word (a tag) or inside one (`a+b`) is punctuation.
+ */
+const LOOSE_WORD = /[\p{L}\p{N}]+(?:[+#]+(?![\p{L}\p{N}]))?/gu;
+
+/** Words of a name or text, ignoring case, accents' forms, a tag's `#`, hyphens, underscores, slashes and punctuation. */
 export function looseWords(text: string): string[] {
-  return text
-    .normalize("NFKC")
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean);
+  return text.normalize("NFKC").toLowerCase().match(LOOSE_WORD) ?? [];
 }
+
+/**
+ * Prefixes that turn a word into its opposite or undo it. A word and the same word with one of these in front
+ * (synchronous and asynchronous, serialization and deserialization) are never one word misspelt.
+ */
+const NEGATING_PREFIXES = ["anti", "non", "dis", "de", "un", "in", "im", "an", "a"];
+
+const negates = (long: string, short: string) => NEGATING_PREFIXES.some((prefix) => long.length === short.length + prefix.length && long.startsWith(prefix) && long.endsWith(short));
 
 /** Edit distance with transpositions, giving up once it passes `max`. */
 function distance(a: string, b: string, max: number): number {
@@ -160,9 +170,22 @@ const forms = (word: string) => {
   return word.length > 4 && word.endsWith("es") ? [word, word.slice(0, -1), word.slice(0, -2)] : [word, word.slice(0, -1)];
 };
 
-/** Whether two words are one spelt slightly differently: a plural, or a typo or two in a longer word. */
+/**
+ * Whether two words are one spelt slightly differently: a plural, or a typo or two in a longer word. A typo never
+ * changes a word's first letter or its `+`/`#` ending, and a negating prefix is never a typo, so opposites
+ * (encryption and decryption, cyclic and acyclic) and languages (C++ and C#) stay apart.
+ */
 export function closeWord(a: string, b: string): boolean {
   if (a === b) return true;
+  const symbolsA = /[+#]*$/.exec(a)![0];
+  const symbolsB = /[+#]*$/.exec(b)![0];
+  if (symbolsA !== symbolsB) return false;
+  if (symbolsA) {
+    a = a.slice(0, -symbolsA.length);
+    b = b.slice(0, -symbolsB.length);
+  }
+  if (a[0] !== b[0]) return false;
+  if (a.length > b.length ? negates(a, b) : negates(b, a)) return false;
   // Neither a plural ending (at most two letters) nor two typos can bridge a bigger difference in length.
   if (Math.abs(a.length - b.length) > 2) return false;
   const other = forms(b);

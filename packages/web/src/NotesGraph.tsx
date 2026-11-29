@@ -1,6 +1,17 @@
 import { WHOLE_GRAPH_NOTES, type ConceptSummary, type NoteGraphView, type NoteSummary, type NoteView, type VaultImportView } from "@mivra/protocol";
-import { Maximize, Minus, Plus, Search } from "lucide-react";
+import { Maximize, Minus, Plus, Search, Trash2, X } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
@@ -9,12 +20,23 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-import { findConcepts, findNotes, getConceptGraphView, getGraphView, getNote, listImports, type GraphViewFilters } from "./api.js";
+import {
+  deleteSessionConcept,
+  deleteSessionEdge,
+  findConcepts,
+  findNotes,
+  getConceptGraphView,
+  getGraphView,
+  getNote,
+  listImports,
+  type GraphViewFilters,
+} from "./api.js";
 import { layoutNotesGraph, type NotesGraphLayout } from "./notes-graph-layout.js";
 
 type GraphNode = NoteGraphView["nodes"][number];
 
 const ALL = "__all";
+const DEFAULT_FILTERS: GraphViewFilters = { mode: "auto", depth: 2 };
 /** Sentinel scope for the global concept graph across notes and live tutoring sessions (issue #140). */
 export const ALL_CONCEPTS = "__concepts";
 const ZOOM_STEP = 1.25;
@@ -103,18 +125,32 @@ export function useNotesGraphLayout(view: NoteGraphView | undefined) {
 
 /**
  * The knowledge graph: either the global concept graph across imported notes and tutoring sessions (issue #140),
- * or one imported vault's notes, tags and concepts (ADR-014 step 4). Read-only: a note opens to be read.
+ * or one imported vault's notes, tags and concepts (ADR-014 step 4). Notes are read-only: a note opens to be read.
+ * What tutoring sessions recorded in the concept graph can be deleted (ADR-009).
  */
 export function NotesGraph({ importId: initialImport = ALL_CONCEPTS, onScopeChange }: { importId?: string; onScopeChange?: (scope: string) => void }) {
   const [importId, setImportId] = useState(initialImport);
-  useEffect(() => setImportId(initialImport), [initialImport]);
+  const [filters, setFilters] = useState<GraphViewFilters>(DEFAULT_FILTERS);
+  const [selected, setSelected] = useState<string>();
+  // A scope opened from outside (the sidebar) starts afresh: one import's tag, folder or focus means nothing in another.
+  // Adjusted while rendering, not in an effect, so the old filters are never fetched for the new scope.
+  const [shownScope, setShownScope] = useState(initialImport);
+  if (initialImport !== shownScope) {
+    setShownScope(initialImport);
+    if (initialImport !== importId) {
+      setImportId(initialImport);
+      setFilters(DEFAULT_FILTERS);
+      setSelected(undefined);
+    }
+  }
   const [imports, setImports] = useState<VaultImportView[]>([]);
   useEffect(() => {
     void listImports().then((result) => result.ok && setImports(result.value));
   }, []);
 
   const isGlobal = importId === ALL_CONCEPTS;
-  const [filters, setFilters] = useState<GraphViewFilters>({ mode: "auto", depth: 2 });
+  // Bumped after a delete, to draw the graph again without it.
+  const [revision, setRevision] = useState(0);
   const [state, setState] = useState<{ view?: NoteGraphView; error?: string; loading: boolean }>({ loading: true });
   useEffect(() => {
     let stale = false;
@@ -129,11 +165,10 @@ export function NotesGraph({ importId: initialImport = ALL_CONCEPTS, onScopeChan
     return () => {
       stale = true;
     };
-  }, [importId, isGlobal, filters]);
+  }, [importId, isGlobal, filters, revision]);
   const view = state.view;
   const laidOut = useNotesGraphLayout(view);
 
-  const [selected, setSelected] = useState<string>();
   const [reading, setReading] = useState<string>();
   // A new view keeps the selection only if it still draws it; otherwise its focus is selected.
   useEffect(() => {
@@ -144,7 +179,7 @@ export function NotesGraph({ importId: initialImport = ALL_CONCEPTS, onScopeChan
   const changeImport = (id: string) => {
     setImportId(id);
     onScopeChange?.(id);
-    setFilters({ mode: "auto", depth: 2 });
+    setFilters(DEFAULT_FILTERS);
     setSelected(undefined);
   };
   const centreOn = (noteId: string) => {
@@ -205,7 +240,8 @@ export function NotesGraph({ importId: initialImport = ALL_CONCEPTS, onScopeChan
             setFilters((f) => ({
               ...f,
               mode: mode as GraphViewFilters["mode"],
-              ...(mode === "local" && isGlobal && selected ? { focus: selected } : {}),
+              // Around the node selected now, not the one the view was last centred on. An import's graph centres on notes.
+              ...(mode === "local" && selected && (isGlobal || selectedNode?.kind === "note") ? { focus: selected } : {}),
             }))
           }
           options={[
@@ -244,6 +280,17 @@ export function NotesGraph({ importId: initialImport = ALL_CONCEPTS, onScopeChan
         )}
       </div>
       <GraphStatus view={view} loading={state.loading || laidOut.pending} error={state.error} importName={importName} isGlobal={isGlobal} />
+      {isGlobal && view && selectedNode?.kind === "concept" && (
+        <ConceptInspector
+          key={selectedNode.id}
+          view={view}
+          concept={selectedNode}
+          onChanged={(conceptGone) => {
+            if (conceptGone) setSelected(undefined);
+            setRevision((r) => r + 1);
+          }}
+        />
+      )}
       {!laidOut.drawn && !state.error && (state.loading || laidOut.pending) && (
         // A large vault takes a few seconds to lay out, so the empty canvas says so (the status line announces it).
         <div aria-hidden className="text-muted-foreground flex flex-1 items-center justify-center gap-2 text-sm">
@@ -264,6 +311,129 @@ export function NotesGraph({ importId: initialImport = ALL_CONCEPTS, onScopeChan
         }}
       />
     </div>
+  );
+}
+
+/**
+ * The selected concept in the global graph, with what tutoring sessions recorded about it, which the learner can
+ * delete (ADR-009). What came from imported notes changes only with the vault, so it has no delete here.
+ */
+function ConceptInspector({ view, concept, onChanged }: { view: NoteGraphView; concept: GraphNode; onChanged: (conceptGone: boolean) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const [confirming, setConfirming] = useState(false);
+  const labels = useMemo(() => new Map(view.nodes.map((n) => [n.id, n.label])), [view]);
+  const sessionEdges = view.edges.filter((e) => e.fromSessions && (e.from === concept.id || e.to === concept.id));
+  const notes = concept.notes ?? 0;
+
+  const removeConcept = async () => {
+    setBusy(true);
+    setError(undefined);
+    const result = await deleteSessionConcept(concept.id);
+    setBusy(false);
+    if (!result.ok) return setError(result.error);
+    setConfirming(false);
+    onChanged(result.value.deleted);
+  };
+  const removeEdge = async (edge: NoteGraphView["edges"][number]) => {
+    if (edge.kind !== "prerequisite" && edge.kind !== "related") return;
+    setBusy(true);
+    setError(undefined);
+    const result = await deleteSessionEdge({ from: edge.from, to: edge.to, kind: edge.kind });
+    setBusy(false);
+    if (!result.ok) return setError(result.error);
+    onChanged(false);
+  };
+  const edgeText = (edge: NoteGraphView["edges"][number]) => {
+    const from = labels.get(edge.from) ?? "?";
+    const to = labels.get(edge.to) ?? "?";
+    return edge.kind === "prerequisite" ? `${from} comes before ${to}` : `${from} relates to ${to}`;
+  };
+
+  return (
+    <section aria-label={`Concept ${concept.label}`} className="flex flex-col gap-2 border-b px-3 py-2 text-sm" data-testid="concept-inspector">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-medium wrap-anywhere">{concept.label}</span>
+        <span className="text-muted-foreground">
+          {[notes > 0 ? `from ${plural(notes, "note")}` : undefined, concept.fromSessions ? "recorded in tutoring sessions" : undefined].filter(Boolean).join(" · ") ||
+            "linked by your notes"}
+        </span>
+        {concept.fromSessions && (
+          <AlertDialog
+            open={confirming}
+            onOpenChange={(open) => {
+              if (busy) return;
+              setError(undefined);
+              setConfirming(open);
+            }}
+          >
+            <AlertDialogTrigger asChild>
+              <Button type="button" variant="outline" size="sm" className="text-destructive ml-auto" disabled={busy}>
+                <Trash2 />
+                Remove from sessions
+              </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle className="font-heading wrap-anywhere">Remove “{concept.label}” from your sessions?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  {notes > 0
+                    ? "This deletes every link tutoring sessions recorded for this concept. The concept stays, because your imported notes cover it."
+                    : "This deletes the concept and every link tutoring sessions recorded for it. It can't be undone."}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              {error && (
+                <p className="text-destructive text-sm" role="alert">
+                  {error}
+                </p>
+              )}
+              <AlertDialogFooter>
+                <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+                <AlertDialogAction
+                  variant="destructive"
+                  disabled={busy}
+                  onClick={(event) => {
+                    // Stay open until the server answers, so a failure can be shown here.
+                    event.preventDefault();
+                    void removeConcept();
+                  }}
+                >
+                  {busy && <Spinner />}
+                  Remove
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        )}
+      </div>
+      {sessionEdges.length > 0 && (
+        <ul className="flex flex-wrap gap-1.5" aria-label="Links recorded in tutoring sessions">
+          {sessionEdges.map((edge) => (
+            <li key={`${edge.from}|${edge.to}|${edge.kind}`}>
+              <Badge variant="secondary" className="gap-1 pr-0.5">
+                <span className="wrap-anywhere">{edgeText(edge)}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="hover:text-destructive size-5"
+                  aria-label={`Delete link: ${edgeText(edge)}`}
+                  disabled={busy}
+                  onClick={() => void removeEdge(edge)}
+                >
+                  <X />
+                </Button>
+              </Badge>
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && !confirming && (
+        <p className="text-destructive" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
   );
 }
 

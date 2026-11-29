@@ -265,7 +265,7 @@ describe("distilling an import", () => {
     const graph = await t.graph();
     const ids = new Map(graph.concepts.map((c) => [c.name, c.id]));
     expect([...ids.keys()]).toEqual(["Limits", "Recursion", "Stack"]);
-    expect(graph.edges).toEqual([{ from: ids.get("Stack"), to: ids.get("Recursion"), kind: "prerequisite", notes: [expect.any(String)] }]);
+    expect(graph.edges).toEqual([{ from: ids.get("Stack"), to: ids.get("Recursion"), kind: "prerequisite", fromSessions: false, notes: [expect.any(String)] }]);
     for (const concept of graph.concepts) expect(concept.notes).toHaveLength(1);
 
     const list = await t.memoryList();

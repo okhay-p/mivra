@@ -98,11 +98,14 @@ export const DistillationView = z
   .strict();
 export type DistillationView = z.infer<typeof DistillationView>;
 
-/** Every concept drawn from notes and the edges between them, each with the notes it came from. */
+/**
+ * Every concept drawn from notes and tutoring sessions and the edges between them, each with the notes it came from.
+ * `fromSessions` says a tutoring session recorded it, so the learner can delete what the sessions said.
+ */
 export const ConceptGraph = z
   .object({
-    concepts: z.array(z.object({ id: z.string(), name: z.string(), notes: z.array(z.string()) }).strict()),
-    edges: z.array(z.object({ from: z.string(), to: z.string(), kind: ConceptEdgeKind, notes: z.array(z.string()) }).strict()),
+    concepts: z.array(z.object({ id: z.string(), name: z.string(), notes: z.array(z.string()), fromSessions: z.boolean().optional() }).strict()),
+    edges: z.array(z.object({ from: z.string(), to: z.string(), kind: ConceptEdgeKind, notes: z.array(z.string()), fromSessions: z.boolean().optional() }).strict()),
   })
   .strict();
 export type ConceptGraph = z.infer<typeof ConceptGraph>;

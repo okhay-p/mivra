@@ -7,6 +7,7 @@ import {
   ArtifactView,
   ConceptGraph,
   ConceptGraphViewQuery,
+  ConceptEdgeKind,
   ConceptSummary,
   CourseLessonsView,
   CourseIcon,
@@ -1004,6 +1005,7 @@ const replaceImportFiles = createRoute({
     200: { description: "What the re-import changed", content: { "application/json": { schema: VaultImportResult } } },
     400: errorResponse("Invalid files"),
     404: errorResponse("Unknown import"),
+    409: errorResponse("The import changed while the files were read"),
     413: errorResponse("Request too large"),
   },
 });
@@ -1154,6 +1156,35 @@ const searchConceptsRoute = createRoute({
   },
 });
 
+/** A concept's id as the graph view names it (`concept:<id>`) or bare. */
+const ConceptId = z.string().trim().min(1).max(80).transform((id) => id.replace(/^concept:/, ""));
+
+const deleteConceptEdge = createRoute({
+  method: "delete",
+  path: "/concepts/edges",
+  description:
+    "Deletes the edge tutoring sessions recorded between two concepts (a `related` edge in either direction), and any concept left with no support (ADR-009: the learner can delete what Mivra keeps). An edge imported notes also give stays, drawn from them.",
+  request: { query: z.object({ from: ConceptId, to: ConceptId, kind: ConceptEdgeKind }) },
+  responses: {
+    200: { description: "Deleted", content: { "application/json": { schema: z.object({ fromNotes: z.boolean() }) } } },
+    404: errorResponse("No such edge"),
+    409: errorResponse("The edge comes only from imported notes"),
+  },
+});
+
+const deleteSessionConcept = createRoute({
+  method: "delete",
+  path: "/concepts/{id}",
+  description:
+    "Deletes what tutoring sessions recorded about a concept: its session sources and every session edge touching it. The concept itself goes unless imported notes still support it; `deleted` says which.",
+  request: { params: z.object({ id: ConceptId }) },
+  responses: {
+    200: { description: "Deleted", content: { "application/json": { schema: z.object({ deleted: z.boolean() }) } } },
+    404: errorResponse("Unknown concept"),
+    409: errorResponse("The concept comes only from imported notes"),
+  },
+});
+
 /** Documented only: the handler streams the zip. */
 const exportObsidian = createRoute({
   method: "get",
@@ -1177,7 +1208,7 @@ const getNote = createRoute({
   },
 });
 
-const zipImportErrorStatus = { not_found: 404, duplicate_name: 409, bad_request: 400, too_large: 413, wrong_type: 415, unreadable: 422, busy: 429 } as const satisfies Record<
+const zipImportErrorStatus = { not_found: 404, duplicate_name: 409, conflict: 409, bad_request: 400, too_large: 413, wrong_type: 415, unreadable: 422, busy: 429 } as const satisfies Record<
   ZipImportError["kind"],
   number
 >;
@@ -1859,7 +1890,7 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
     })
     .openapi(replaceImportFiles, async (c) => {
       const outcome = await importVault(noteStore, { importId: c.req.valid("param").id, files: c.req.valid("json").files }, [], afterImport);
-      if (!outcome.ok) return c.json({ error: outcome.message }, 404);
+      if (!outcome.ok) return c.json({ error: outcome.message }, outcome.kind === "not_found" ? 404 : 409);
       return c.json(outcome.result, 200);
     })
     .openapi(deleteImport, (c) => {
@@ -1888,6 +1919,17 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
     .openapi(getConceptGraph, (c) => c.json(knowledge.conceptGraph(), 200))
     .openapi(getConceptGraphView, (c) => c.json(conceptGraphView(knowledge.conceptGraph(), c.req.valid("query")), 200))
     .openapi(searchConceptsRoute, (c) => c.json(knowledge.findConcepts(c.req.valid("query").q, 20), 200))
+    // Before /concepts/{id}, which would otherwise take "edges" as an id.
+    .openapi(deleteConceptEdge, (c) => {
+      const result = knowledge.deleteSessionEdge(c.req.valid("query"));
+      if (!result.ok) return c.json({ error: result.error.message }, result.error.kind === "not_found" ? 404 : 409);
+      return c.json({ fromNotes: result.fromNotes }, 200);
+    })
+    .openapi(deleteSessionConcept, (c) => {
+      const result = knowledge.deleteSessionConcept(c.req.valid("param").id);
+      if (!result.ok) return c.json({ error: result.error.message }, result.error.kind === "not_found" ? 404 : 409);
+      return c.json({ deleted: result.deleted }, 200);
+    })
     .openapi(getImportGraph, (c) => {
       const { id } = c.req.valid("param");
       if (!noteStore.findImport(id)) return c.json({ error: "Import not found" }, 404);

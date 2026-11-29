@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { noteChunks, noteLinks, noteTags, notes, vaultImports } from "../db/schema.js";
+import { noteAliases, noteChunks, noteLinks, noteTags, notes, vaultImports } from "../db/schema.js";
 import { noteKey, type ParsedNote } from "../notes/parse.js";
 import { pathSuffixKeys, resolveGraph } from "../notes/resolve.js";
 import { clearDistilled, detachMemories, dropUnsupportedConcepts } from "./knowledge-store.js";
@@ -23,13 +23,20 @@ export interface PreparedNote {
   parsed: ParsedNote;
 }
 
-/** An import's whole new state: notes to write, and the paths of notes kept as they are. Every other note goes. */
+/**
+ * An import's whole new state: notes to write, and the paths of notes kept as they are. Every other note goes.
+ * `basis` is each note's hash by path as the snapshot was prepared against (see `noteHashes`); storing it fails with
+ * StaleSnapshot if the import has changed since, so a slower import can't undo a newer one.
+ */
 export interface VaultSnapshot {
   write: PreparedNote[];
   keep: string[];
+  basis?: Map<string, string>;
 }
 
 export class DuplicateImportName extends Error {}
+/** The import's notes changed between preparing a snapshot and storing it. */
+export class StaleSnapshot extends Error {}
 
 /** SQLite's limit on bound parameters is far above this; it keeps each statement a sensible size. */
 const BATCH = 500;
@@ -48,6 +55,7 @@ export function createNoteStore(db: Db, clock: () => Date = () => new Date()) {
   const insertChunk = db.$client.prepare("insert into note_chunks (note_id, seq, heading, text) values (@noteId, @seq, @heading, @text)");
   const insertLink = db.$client.prepare("insert into note_links (note_id, target, target_key, kind) values (@noteId, @target, @targetKey, @kind)");
   const insertTag = db.$client.prepare("insert into note_tags (note_id, tag) values (@noteId, @tag)");
+  const insertAlias = db.$client.prepare("insert or ignore into note_aliases (note_id, alias_key) values (@noteId, @aliasKey)");
 
   // Backfill target_key for links written before the target_key column existed. Uses note_links_target_key_idx.
   const missingTargetKeys = db.all<{ noteId: string; target: string; kind: string }>(
@@ -96,12 +104,14 @@ export function createNoteStore(db: Db, clock: () => Date = () => new Date()) {
       tx.delete(noteChunks).where(inArray(noteChunks.noteId, batch)).run();
       tx.delete(noteLinks).where(inArray(noteLinks.noteId, batch)).run();
       tx.delete(noteTags).where(inArray(noteTags.noteId, batch)).run();
+      tx.delete(noteAliases).where(inArray(noteAliases.noteId, batch)).run();
     }
     for (const { note, id, isNew } of written) {
       if (isNew) insertNote.run({ id, importId, path: note.path, title: note.parsed.title, titleKey: note.titleKey, aliases: JSON.stringify(note.aliasKeys), body: note.body, hash: note.hash, now: now.getTime() });
       for (const chunk of note.parsed.chunks) insertChunk.run({ noteId: id, seq: chunk.seq, heading: chunk.heading, text: chunk.text });
       for (const link of note.parsed.links) insertLink.run({ noteId: id, target: link.target, targetKey: noteKey(link.target), kind: link.kind });
       for (const tag of note.parsed.tags) insertTag.run({ noteId: id, tag });
+      for (const aliasKey of note.aliasKeys) if (aliasKey) insertAlias.run({ noteId: id, aliasKey });
     }
 
     tx.update(vaultImports).set({ updatedAt: now }).where(eq(vaultImports.id, importId)).run();
@@ -111,10 +121,14 @@ export function createNoteStore(db: Db, clock: () => Date = () => new Date()) {
   const linkCandidates = (importId: string, nameKeys: string[]) => {
     if (nameKeys.length === 0) return [];
     const keys = sql.join(nameKeys.map((key) => sql`${key}`), sql`, `);
+    // Both halves are index lookups (notes_import_title_idx, note_aliases_alias_idx), never a scan of every note.
     return db.all<{ id: string; path: string; title: string; titleKey: string; aliases: string }>(sql`
       select id, path, title, title_key as titleKey, aliases from notes
-      where import_id = ${importId}
-        and (title_key in (${keys}) or (aliases != '[]' and exists (select 1 from json_each(aliases) where value in (${keys}))))`)
+      where import_id = ${importId} and title_key in (${keys})
+      union
+      select n.id, n.path, n.title, n.title_key as titleKey, n.aliases from note_aliases a
+      join notes n on n.id = a.note_id
+      where a.alias_key in (${keys}) and n.import_id = ${importId}`)
       .map((n) => ({ ...n, aliases: JSON.parse(n.aliases) as string[], tags: [] as string[] }));
   };
 
@@ -147,12 +161,21 @@ export function createNoteStore(db: Db, clock: () => Date = () => new Date()) {
       });
     },
 
-    /** Replaces an import's notes with a new snapshot, all or nothing. Undefined if the import is unknown. */
+    /**
+     * Replaces an import's notes with a new snapshot, all or nothing. Undefined if the import is unknown. Throws
+     * StaleSnapshot if the snapshot has a `basis` and the import's notes no longer match it.
+     */
     replaceSnapshot(importId: string, snapshot: VaultSnapshot) {
       const now = clock();
       return db.transaction((tx) => {
         const row = tx.select().from(vaultImports).where(eq(vaultImports.id, importId)).get();
         if (!row) return undefined;
+        if (snapshot.basis) {
+          const current = tx.select({ path: notes.path, hash: notes.hash }).from(notes).where(eq(notes.importId, importId)).all();
+          if (current.length !== snapshot.basis.size || current.some((n) => snapshot.basis!.get(n.path) !== n.hash)) {
+            throw new StaleSnapshot("The import changed while these files were being read");
+          }
+        }
         const counts = applySnapshot(tx, importId, snapshot, now);
         return { row: withCount(tx, { ...row, updatedAt: now }), ...counts };
       });

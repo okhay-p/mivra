@@ -300,6 +300,107 @@ describe("notes graph", () => {
   });
 });
 
+describe("notes graph scope and selection", () => {
+  const conceptView = (over: Partial<NoteGraphView> = {}): NoteGraphView => ({
+    mode: "whole",
+    focus: null,
+    depth: 2,
+    totalNotes: 0,
+    matchingNotes: 0,
+    totalConcepts: 2,
+    truncated: false,
+    nodes: [
+      { id: "concept:c1", kind: "concept", label: "Functions", notes: 0, fromSessions: true },
+      { id: "concept:c2", kind: "concept", label: "Closures", notes: 1, fromSessions: true },
+    ],
+    edges: [{ from: "concept:c1", to: "concept:c2", kind: "prerequisite", fromSessions: true }],
+    tags: [],
+    folders: [],
+    ...over,
+  });
+
+  /** Serves both graphs, recording every request as `METHOD path?query`. */
+  function serveBoth(concepts: () => NoteGraphView = () => conceptView()) {
+    const requests: string[] = [];
+    const queries: URLSearchParams[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(String(input), "http://localhost");
+      const path = decodeURIComponent(url.pathname);
+      requests.push(`${init?.method ?? "GET"} ${path}${url.search}`);
+      if (path === "/api/imports") return json([importView]);
+      if (path === "/api/imports/i1/graph/view" || path === "/api/concepts/graph/view") {
+        queries.push(url.searchParams);
+        return json(path.startsWith("/api/concepts") ? concepts() : graphView());
+      }
+      if (path === "/api/notes/b") return json({ ...note, id: "b", title: "Stack", path: "CS/Stack.md" });
+      if (init?.method === "DELETE" && path === "/api/concepts/edges") return json({ fromNotes: false });
+      if (init?.method === "DELETE" && path.startsWith("/api/concepts/")) return json({ deleted: true });
+      return json({ error: "nope" }, 404);
+    });
+    return { requests, queries };
+  }
+
+  it("starts afresh when the sidebar opens another graph, without fetching the old filters there", async () => {
+    const { queries } = serveBoth();
+    const { rerender } = render(<NotesGraph importId="i1" />);
+    await waitFor(() => expect(status().textContent).toMatch(/^Whole graph/));
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Tag" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("option", { name: "#cs (2)" }));
+    await waitFor(() => expect(queries.at(-1)?.get("tag")).toBe("cs"));
+
+    rerender(<NotesGraph importId={ALL_CONCEPTS} />);
+    await waitFor(() => expect(status().textContent).toContain("Whole concept graph"));
+    rerender(<NotesGraph importId="i1" />);
+    await waitFor(() => expect(status().textContent).toMatch(/^Whole graph/));
+    // The import's graph came back without the tag it had before, and no request carried it to the concept graph.
+    expect(queries.at(-1)?.has("tag")).toBe(false);
+    expect(queries.filter((q) => q.has("tag"))).toHaveLength(1);
+    expect(queries.every((q) => !q.has("focus"))).toBe(true);
+  });
+
+  it("centres an import's local graph on the note selected now", async () => {
+    const { queries } = serveBoth();
+    render(<NotesGraph importId="i1" />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Stack, note/ }));
+    const reader = await screen.findByRole("dialog", { name: "Stack" });
+    fireEvent.keyDown(reader, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Stack" })).toBeNull());
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Show" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("option", { name: "Around the selected note" }));
+    await waitFor(() => expect(queries.at(-1)?.get("mode")).toBe("local"));
+    expect(queries.at(-1)?.get("focus")).toBe("b");
+  });
+
+  it("deletes a link and a concept that tutoring sessions recorded, then draws the graph again", async () => {
+    const { requests } = serveBoth();
+    render(<NotesGraph importId={ALL_CONCEPTS} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Functions, concept/ }));
+    const inspector = await screen.findByRole("region", { name: "Concept Functions" });
+    const views = () => requests.filter((r) => r.startsWith("GET /api/concepts/graph/view")).length;
+    const before = views();
+
+    fireEvent.click(within(inspector).getByRole("button", { name: "Delete link: Functions comes before Closures" }));
+    await waitFor(() => expect(requests).toContain("DELETE /api/concepts/edges?from=concept%3Ac1&to=concept%3Ac2&kind=prerequisite"));
+    await waitFor(() => expect(views()).toBe(before + 1));
+
+    fireEvent.click(within(await screen.findByRole("region", { name: "Concept Functions" })).getByRole("button", { name: "Remove from sessions" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Remove “Functions” from your sessions?" });
+    expect(dialog.textContent).toContain("deletes the concept");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(requests).toContain("DELETE /api/concepts/concept:c1"));
+    await waitFor(() => expect(views()).toBe(before + 2));
+  });
+
+  it("offers no delete for a concept only notes give", async () => {
+    serveBoth(() => conceptView({ nodes: [{ id: "concept:c2", kind: "concept", label: "Closures", notes: 1 }], edges: [], totalConcepts: 1 }));
+    render(<NotesGraph importId={ALL_CONCEPTS} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Closures, concept/ }));
+    const inspector = await screen.findByRole("region", { name: "Concept Closures" });
+    expect(within(inspector).queryByRole("button")).toBeNull();
+    expect(inspector.textContent).toContain("from 1 note");
+  });
+});
+
 describe("notes graph layout", () => {
   it("is the same every time, keeps every node inside its box, and keeps nodes apart", () => {
     const view = graphView();
