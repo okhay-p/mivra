@@ -662,8 +662,13 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
       });
     },
 
-    /** The learner's most recent graded attempts across all sessions, newest first. Rowid breaks timestamp ties. */
-    listRecentEvidence(limit: number): EvidenceRow[] {
+    /**
+     * The learner's most recent graded attempts across all sessions, newest first. Rowid breaks timestamp ties.
+     * `sessionIds` keeps only those sessions' attempts (an empty list keeps none); `withConcept` only attempts that
+     * still name a concept, so attempts that aren't evidence don't use up the limit.
+     */
+    listRecentEvidence(limit: number, options: { sessionIds?: string[]; withConcept?: boolean } = {}): EvidenceRow[] {
+      if (options.sessionIds?.length === 0) return [];
       return db
         .select({
           id: attempts.id,
@@ -675,6 +680,7 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
           unsure: sql<number>`coalesce(json_extract(${attempts.grade}, '$.result') = 'unsure', 0)`.mapWith(Boolean),
         })
         .from(attempts)
+        .where(and(options.sessionIds ? inArray(attempts.sessionId, options.sessionIds) : undefined, options.withConcept ? isNotNull(attempts.concept) : undefined))
         .orderBy(desc(attempts.createdAt), desc(sql`rowid`))
         .limit(limit)
         .all();
