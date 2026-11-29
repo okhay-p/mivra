@@ -1,0 +1,59 @@
+import { expect, test, type Page } from "../fixtures.js";
+
+async function startSession(page: Page) {
+  await page.goto("/");
+  await page.getByRole("button", { name: "New session" }).first().click();
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+}
+
+async function send(page: Page, text: string) {
+  await page.getByRole("textbox", { name: "Message" }).fill(text);
+  await page.getByRole("button", { name: "Send" }).click();
+}
+
+const check = (page: Page) => page.getByRole("region", { name: /^Check/ });
+const option = (page: Page, name: RegExp) => check(page).getByRole("button", { name });
+
+test("a missed check comes due, and Start review opens a session of fresh checks", async ({ page }) => {
+  test.setTimeout(60_000);
+  const concept = `review${Date.now()}`;
+  await startSession(page);
+  await send(page, `practise ${concept}`);
+  await option(page, /^None/).click();
+  await expect(check(page).getByText("Not quite.")).toBeVisible();
+
+  // Tests share a database, so other concepts may be due too: the count beside Memory is at least one.
+  await page.goto("/");
+  await expect(page.getByTestId("due-count")).toBeVisible();
+  await page.getByRole("button", { name: "Memory", exact: true }).click();
+  const panel = page.getByRole("dialog", { name: "Memory" });
+  const due = panel.getByTestId("due-review");
+  await expect(due.getByRole("heading", { name: /^Due for review \(\d+\)$/ })).toBeVisible();
+  const first = due.getByRole("listitem").first();
+  await expect(first.locator("[data-reason]")).toBeVisible();
+
+  await due.getByRole("button", { name: "Start review" }).click();
+  await expect(panel).toBeHidden();
+  await expect(page.getByRole("heading", { level: 1, name: /^Review: / })).toBeVisible();
+  await expect(page.getByText(/^Let's review /)).toBeVisible();
+  // The tutor asks a fresh check, which is graded as any other.
+  await expect(check(page).getByText(/A fresh question on .+: how many swaps\?/)).toBeVisible();
+  await option(page, /^One/).click();
+  await expect(option(page, /^One/)).toHaveAttribute("data-result", "correct");
+});
+
+test("the due list fits a phone", async ({ page }) => {
+  test.setTimeout(60_000);
+  await startSession(page);
+  await send(page, `practise narrow${Date.now()}`);
+  await option(page, /^None/).click();
+  await expect(check(page).getByText("Not quite.")).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.goto("/");
+  await page.getByRole("main").getByRole("button", { name: "Toggle Sidebar" }).click();
+  await page.getByRole("button", { name: "Memory", exact: true }).click();
+  const due = page.getByRole("dialog", { name: "Memory" }).getByTestId("due-review");
+  await expect(due.getByRole("button", { name: "Start review" })).toBeVisible();
+  const overflow = await due.evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+});
