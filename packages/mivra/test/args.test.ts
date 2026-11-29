@@ -49,9 +49,12 @@ describe("the command line", () => {
     expect(parseCommand(["link", "c1", "--run", "./mycc {input}", "--run-output", "./run.sh {output}"])).toEqual({ name: "link", course: "c1", run: "./mycc {input}", runOutput: "./run.sh {output}", local: false });
     expect(() => parseCommand(["link", "--run", "./mycc"])).toThrow(/course's id/);
     expect(() => parseCommand(["link", "c1"])).toThrow(/--run/);
-    expect(parseCommand(["check"])).toEqual({ name: "check", timeoutS: 10, dryRun: false, approve: false });
-    expect(parseCommand(["check", "--timeout", "2.5"])).toEqual({ name: "check", timeoutS: 2.5, dryRun: false, approve: false });
-    expect(parseCommand(["check", "--dry-run"])).toEqual({ name: "check", timeoutS: 10, dryRun: true, approve: false });
+    expect(parseCommand(["check"])).toEqual({ name: "check", timeoutS: 10, dryRun: false, approve: false, watch: false });
+    expect(parseCommand(["check", "--timeout", "2.5"])).toEqual({ name: "check", timeoutS: 2.5, dryRun: false, approve: false, watch: false });
+    expect(parseCommand(["check", "--dry-run"])).toEqual({ name: "check", timeoutS: 10, dryRun: true, approve: false, watch: false });
+    expect(parseCommand(["check", "--watch"])).toEqual({ name: "check", timeoutS: 10, dryRun: false, approve: false, watch: true });
+    expect(parseCommand(["check", "--watch", "--approve", "--timeout", "5"])).toEqual({ name: "check", timeoutS: 5, dryRun: false, approve: true, watch: true });
+    expect(() => parseCommand(["check", "--watch", "--dry-run"])).toThrow(UsageError);
     expect(() => parseCommand(["check", "--timeout", "0"])).toThrow(UsageError);
     expect(() => parseCommand(["check", "extra"])).toThrow(UsageError);
   });

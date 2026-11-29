@@ -17,6 +17,7 @@ import { approve, isApproved, shown } from "./approval.js";
 import { changesToSend, collectChanges, type Changes } from "./repo-files.js";
 import { CommandError, fillPlaceholders, runProgram, splitCommand, stopCurrent, type ProgramRun, type RunLimits } from "./run-command.js";
 import { running } from "./state.js";
+import { createWatchScheduler, watchDirectory, type DirectoryWatcher } from "./watch.js";
 
 /**
  * Project courses in the learner's own repository (ADR-016): `mivra link` records which course the repository builds
@@ -64,12 +65,15 @@ async function server(dataDir: string): Promise<{ url: string; token: string; re
 function client({ url, token, remote }: { url: string; token: string; remote: boolean }) {
   const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
   const relink = `Get its token from Settings → Connect a CLI, or \`mivra token\` where it runs, and run \`mivra link --server ${url}\` again.`;
-  return async (path: string, init: RequestInit = {}, timeoutMs = 30_000) => {
+  return async (path: string, init: RequestInit = {}, timeoutMs = 30_000, abortSignal?: AbortSignal) => {
     let res: Response;
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const signal = abortSignal ? AbortSignal.any([timeout, abortSignal]) : timeout;
     try {
       // A redirect isn't followed: the token goes only to the address the learner gave.
-      res = await fetch(`${url}/api${path}`, { ...init, headers, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
-    } catch {
+      res = await fetch(`${url}/api${path}`, { ...init, headers, redirect: "manual", signal });
+    } catch (error) {
+      if (abortSignal?.aborted) throw error;
       throw new ProjectError(remote ? `Couldn't reach Mivra at ${url}. Check it's running and that this computer can reach it.` : `Couldn't reach Mivra at ${url}.`);
     }
     if (res.ok) return res.json() as Promise<unknown>;
@@ -353,73 +357,174 @@ function showReview(review: MilestoneCheckResult["review"], io: Io) {
   if (!verdict.approved) io.out("  You can dispute the verdict from the milestone in Mivra.");
 }
 
-/** `mivra check`: runs the learner's command on the current milestone's cases and records the result in Mivra. */
-export async function check(
-  { timeoutS, dryRun = false, approve: approveNow = false }: { timeoutS: number; dryRun?: boolean; approve?: boolean },
-  { dataDir, cwd, ask }: { dataDir: string; cwd: string; ask?: (question: string) => Promise<boolean> },
+/** Default debounce window for `mivra check --watch`, coalescing rapid saves into one run. */
+const WATCH_DEBOUNCE_MS = 500;
+
+/** Runs one check cycle for an already-validated, approved `.mivra.json`. */
+async function runSingleCheck(
+  found: { path: string; file: LinkFile },
+  { timeoutS, dryRun, dataDir, signal }: { timeoutS: number; dryRun: boolean; dataDir: string; signal?: AbortSignal },
   io: Io,
 ): Promise<number> {
-  // The program runs in its own process group, so Ctrl+C reaches only Mivra: stop the program with it.
-  const onInterrupt = () => {
-    stopCurrent();
-    process.exit(130);
-  };
-  process.once("SIGINT", onInterrupt);
+  const root = dirname(found.path);
+  const { call, url, remote } = await connect(dataDir);
+  if (signal?.aborted) return 0;
+  if (remote) io.out(`Checking against Mivra at ${url}; your program runs here.`);
+  const milestone = MilestoneCases.parse(await call(`/courses/${encodeURIComponent(found.file.course)}/milestone`, {}, 30_000, signal));
+  if (signal?.aborted) return 0;
+  const count = milestone.checkType === "review" ? "checked by review" : `${milestone.cases.length} ${milestone.cases.length === 1 ? "case" : "cases"}`;
+  io.out(`Milestone ${milestone.position}: ${milestone.title} (${count})`);
+  const changes = await collectChanges(root, milestone.since);
+  if (signal?.aborted) return 0;
+  if (dryRun) {
+    if (milestone.cases.length > 0) io.out(`A check would run your command on ${milestone.cases.length} ${milestone.cases.length === 1 ? "case" : "cases"} and send what it printed.`);
+    describeChanges(changes, io, { full: true });
+    io.out("Nothing was run or sent.");
+    return 0;
+  }
+  const limits = { timeoutMs: timeoutS * 1000, maxOutputBytes: MAX_OUTPUT_BYTES };
+  const results: MilestoneCaseResult[] = [];
+  for (const testCase of milestone.cases) {
+    if (signal?.aborted) return 0;
+    const { result, startError } = await runCase(found.file, testCase, { cwd: root, limits });
+    if (signal?.aborted) return 0;
+    results.push(result);
+    if (startError) {
+      io.err(`Couldn't run your command (${startError}). Check the commands in ${found.path}; they run from ${root}.`);
+      return 1;
+    }
+  }
+  describeChanges(changes, io, { full: false });
+  const body = { results, revision: milestone.revision, ...changesToSend(changes) };
+  const graded = MilestoneCheckResult.parse(
+    await call(`/artifacts/${encodeURIComponent(milestone.artifactId)}/checks`, { method: "POST", body: JSON.stringify(body) }, CHECK_TIMEOUT_MS, signal),
+  );
+  if (signal?.aborted) return 0;
+  milestone.cases.forEach((testCase, i) => {
+    const passed = graded.grade.cases[i]?.passed ?? false;
+    io.out(`  ${passed ? "pass" : "FAIL"}  ${testCase.name}`);
+    if (passed) return;
+    const result = results[i]!;
+    if (result.error) io.out(`        ${ERROR_TEXT[result.error]}`);
+    else {
+      if (result.exitCode !== 0) io.out(`        exited with code ${result.exitCode}`);
+      io.out(`      expected:\n${excerpt(graded.expected[i] ?? "")}`);
+      io.out(`      got:${result.stdout ? `\n${excerpt(result.stdout)}` : " (nothing)"}${result.truncated ? "\n        … (cut short)" : ""}`);
+    }
+    if (result.stderr) io.out(`      stderr:\n${excerpt(result.stderr, 4)}`);
+  });
+  const { passed, total } = graded.grade;
+  if (total > 0) io.out(passed === total ? `All ${total} cases passed.` : `${passed} of ${total} cases passed.`);
+  showReview(graded.review, io);
+  io.out(graded.passed ? "Milestone passed. Recorded in Mivra." : "Not passed yet. Recorded in Mivra.");
+  return graded.passed ? 0 : 1;
+}
+
+/** `mivra check`: runs the learner's command on the current milestone's cases and records the result in Mivra. */
+export async function check(
+  { timeoutS, dryRun = false, approve: approveNow = false, watch = false }: { timeoutS: number; dryRun?: boolean; approve?: boolean; watch?: boolean },
+  { dataDir, cwd, ask, watchDebounceMs = WATCH_DEBOUNCE_MS, signal }: { dataDir: string; cwd: string; ask?: (question: string) => Promise<boolean>; watchDebounceMs?: number; signal?: AbortSignal },
+  io: Io,
+): Promise<number> {
+  if (!watch) {
+    // The program runs in its own process group, so Ctrl+C reaches only Mivra: stop the program with it.
+    const onInterrupt = () => {
+      stopCurrent();
+      process.exit(130);
+    };
+    process.once("SIGINT", onInterrupt);
+    try {
+      const found = findLink(cwd);
+      checkCommand(found.file.run, `"run" in ${found.path}`);
+      if (found.file.runOutput) checkCommand(found.file.runOutput, `"runOutput" in ${found.path}`);
+      // A dry run runs nothing, so it needs no approval.
+      if (!dryRun) await ensureApproved(found, { dataDir, approveNow, ask }, io);
+      return await runSingleCheck(found, { timeoutS, dryRun, dataDir, signal }, io);
+    } catch (error) {
+      return failed(error, io);
+    } finally {
+      process.removeListener("SIGINT", onInterrupt);
+    }
+  }
+
+  // Watch mode: require command validation and approval once upfront before watching anything.
+  let initialFound: { path: string; file: LinkFile };
   try {
-    const found = findLink(cwd);
-    const root = dirname(found.path);
-    checkCommand(found.file.run, `"run" in ${found.path}`);
-    if (found.file.runOutput) checkCommand(found.file.runOutput, `"runOutput" in ${found.path}`);
-    // A dry run runs nothing, so it needs no approval.
-    if (!dryRun) await ensureApproved(found, { dataDir, approveNow, ask }, io);
-    const { call, url, remote } = await connect(dataDir);
-    if (remote) io.out(`Checking against Mivra at ${url}; your program runs here.`);
-    const milestone = MilestoneCases.parse(await call(`/courses/${encodeURIComponent(found.file.course)}/milestone`));
-    const count = milestone.checkType === "review" ? "checked by review" : `${milestone.cases.length} ${milestone.cases.length === 1 ? "case" : "cases"}`;
-    io.out(`Milestone ${milestone.position}: ${milestone.title} (${count})`);
-    const changes = await collectChanges(root, milestone.since);
-    if (dryRun) {
-      if (milestone.cases.length > 0) io.out(`A check would run your command on ${milestone.cases.length} ${milestone.cases.length === 1 ? "case" : "cases"} and send what it printed.`);
-      describeChanges(changes, io, { full: true });
-      io.out("Nothing was run or sent.");
-      return 0;
-    }
-    const limits = { timeoutMs: timeoutS * 1000, maxOutputBytes: MAX_OUTPUT_BYTES };
-    const results: MilestoneCaseResult[] = [];
-    for (const testCase of milestone.cases) {
-      const { result, startError } = await runCase(found.file, testCase, { cwd: root, limits });
-      results.push(result);
-      if (startError) {
-        io.err(`Couldn't run your command (${startError}). Check the commands in ${found.path}; they run from ${root}.`);
-        return 1;
-      }
-    }
-    describeChanges(changes, io, { full: false });
-    const body = { results, revision: milestone.revision, ...changesToSend(changes) };
-    const graded = MilestoneCheckResult.parse(
-      await call(`/artifacts/${encodeURIComponent(milestone.artifactId)}/checks`, { method: "POST", body: JSON.stringify(body) }, CHECK_TIMEOUT_MS),
-    );
-    milestone.cases.forEach((testCase, i) => {
-      const passed = graded.grade.cases[i]?.passed ?? false;
-      io.out(`  ${passed ? "pass" : "FAIL"}  ${testCase.name}`);
-      if (passed) return;
-      const result = results[i]!;
-      if (result.error) io.out(`        ${ERROR_TEXT[result.error]}`);
-      else {
-        if (result.exitCode !== 0) io.out(`        exited with code ${result.exitCode}`);
-        io.out(`      expected:\n${excerpt(graded.expected[i] ?? "")}`);
-        io.out(`      got:${result.stdout ? `\n${excerpt(result.stdout)}` : " (nothing)"}${result.truncated ? "\n        … (cut short)" : ""}`);
-      }
-      if (result.stderr) io.out(`      stderr:\n${excerpt(result.stderr, 4)}`);
-    });
-    const { passed, total } = graded.grade;
-    if (total > 0) io.out(passed === total ? `All ${total} cases passed.` : `${passed} of ${total} cases passed.`);
-    showReview(graded.review, io);
-    io.out(graded.passed ? "Milestone passed. Recorded in Mivra." : "Not passed yet. Recorded in Mivra.");
-    return graded.passed ? 0 : 1;
+    initialFound = findLink(cwd);
+    checkCommand(initialFound.file.run, `"run" in ${initialFound.path}`);
+    if (initialFound.file.runOutput) checkCommand(initialFound.file.runOutput, `"runOutput" in ${initialFound.path}`);
+    await ensureApproved(initialFound, { dataDir, approveNow, ask }, io);
   } catch (error) {
     return failed(error, io);
+  }
+
+  const root = dirname(initialFound.path);
+  const controller = new AbortController();
+  let watcher: DirectoryWatcher | undefined;
+  let stopping = false;
+  let finishWatch: (() => void) | undefined;
+  const done = new Promise<void>((resolve) => {
+    finishWatch = resolve;
+  });
+
+  let firstRun = true;
+  const scheduler = createWatchScheduler({
+    debounceMs: watchDebounceMs,
+    run: async () => {
+      if (stopping) return;
+      const isInitial = firstRun;
+      firstRun = false;
+      try {
+        let current = initialFound;
+        if (!isInitial) {
+          io.out("\nChanges detected — re-running check…");
+          // Re-read .mivra.json on every re-run and require it to stay approved; never bypass H1 if it changed.
+          current = findLink(root);
+          if (dirname(current.path) !== root) {
+            throw new ProjectError(`${initialFound.path} is no longer there. Run \`mivra link\` again.`);
+          }
+          checkCommand(current.file.run, `"run" in ${current.path}`);
+          if (current.file.runOutput) checkCommand(current.file.runOutput, `"runOutput" in ${current.path}`);
+          await ensureApproved(current, { dataDir, approveNow: false }, io);
+        }
+        await runSingleCheck(current, { timeoutS, dryRun: false, dataDir, signal: controller.signal }, io);
+      } catch (error) {
+        if (!stopping && !controller.signal.aborted) failed(error, io);
+      }
+    },
+  });
+
+  const shutdown = () => {
+    if (stopping) return;
+    stopping = true;
+    scheduler.stop();
+    watcher?.close();
+    watcher = undefined;
+    controller.abort();
+    stopCurrent();
+    finishWatch?.();
+  };
+
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
+  if (signal) {
+    if (signal.aborted) shutdown();
+    else signal.addEventListener("abort", shutdown, { once: true });
+  }
+
+  try {
+    await scheduler.runNow();
+    if (!stopping) {
+      io.out(`\nWatching ${root} for changes… Press Ctrl+C to stop.`);
+      watcher = watchDirectory(root, () => scheduler.trigger());
+      await done;
+    }
+    return 0;
   } finally {
-    process.removeListener("SIGINT", onInterrupt);
+    shutdown();
+    await scheduler.waitForIdle();
+    process.removeListener("SIGINT", shutdown);
+    process.removeListener("SIGTERM", shutdown);
+    signal?.removeEventListener("abort", shutdown);
   }
 }

@@ -1,5 +1,5 @@
-import type { ArtifactView, MilestoneCaseResult, MilestoneDisputeRequest, MilestoneReview } from "@mivra/protocol";
-import { Check, Copy, X } from "lucide-react";
+import { normaliseOutput, type MilestoneCaseResult, type MilestoneDisputeRequest, type MilestoneReview } from "@mivra/protocol";
+import { Check, Code2, Copy, X } from "lucide-react";
 import { createContext, useContext, useId, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -11,9 +11,13 @@ import { cn } from "@/lib/utils";
 import { MathText } from "../MathText.js";
 import type { ArtifactProps } from "./ArtifactPart.js";
 import { ArtifactBody, ArtifactCard, ArtifactHeader, ArtifactTitle } from "./artifact-card.js";
+import { buildPracticePrompt, diffOutputLines, type MilestoneView } from "./milestone-diff.js";
 
 /** The course a milestone belongs to, for the `mivra link` command it shows. Set by the lesson page. */
 export const MilestoneCourseContext = createContext<string | undefined>(undefined);
+
+/** Sends a structured practice prompt to the course tutor drawer for a failed milestone. Set by the lesson page. */
+export const MilestonePracticeContext = createContext<((prompt: string) => void) | undefined>(undefined);
 
 const ERROR_TEXT: Record<NonNullable<MilestoneCaseResult["error"]>, string> = {
   timeout: "Stopped: it took longer than the time limit.",
@@ -65,7 +69,39 @@ function Command({ text, label }: { text: string; label: string }) {
   );
 }
 
-type MilestoneView = Extract<ArtifactView, { kind: "project_milestone" }>;
+function OutputDiff({ expected, actual, truncated }: { expected: string; actual: string; truncated?: boolean }) {
+  const lines = diffOutputLines(expected, actual);
+  return (
+    <div className="flex min-w-0 flex-col gap-1" data-testid="milestone-case-diff">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-muted-foreground font-mono text-[0.6875rem] tracking-[0.06em] uppercase">Output diff</span>
+        <span className="text-success font-mono text-[0.6875rem]">- expected</span>
+        <span className="text-destructive font-mono text-[0.6875rem]">+ got</span>
+      </div>
+      <pre className="bg-sunken max-h-56 min-w-0 overflow-auto rounded-md py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere">
+        {lines.map((line, i) => (
+          <div
+            key={i}
+            data-diff-kind={line.kind}
+            className={cn(
+              "px-3",
+              line.kind === "expected" && "bg-success/10 text-success",
+              line.kind === "actual" && "bg-destructive/10 text-destructive",
+              line.kind === "same" && "text-muted-foreground",
+            )}
+          >
+            <span aria-hidden className="select-none">
+              {line.kind === "expected" ? "- " : line.kind === "actual" ? "+ " : "  "}
+            </span>
+            {line.kind !== "same" && <span className="sr-only">{line.kind === "expected" ? "expected: " : "got: "}</span>}
+            {line.text === "" ? " " : line.text}
+          </div>
+        ))}
+        {truncated && <div className="text-muted-foreground px-3 italic">… (output cut short)</div>}
+      </pre>
+    </div>
+  );
+}
 
 const CRITERIA = [
   ["noHardCodedOutputs", "Computes its output"],
@@ -172,6 +208,7 @@ function ReviewVerdict({ review, createdAt }: { review: MilestoneReview; created
 export function ProjectMilestone({ view, onRefresh }: ArtifactProps<"project_milestone">) {
   const { spec, latestAttempt, latestReview } = view;
   const courseId = useContext(MilestoneCourseContext);
+  const onPractice = useContext(MilestonePracticeContext);
   const titleId = useId();
   const [disputing, setDisputing] = useState<number | "review">();
   const grade = latestAttempt?.grade;
@@ -181,6 +218,7 @@ export function ProjectMilestone({ view, onRefresh }: ArtifactProps<"project_mil
   // Each case's latest result, by its place in the cases: withdrawn ones don't run, so results skip them.
   const byCase = new Map((grade?.cases ?? []).map((c, i) => [c.case ?? i, { passed: c.passed, result: results?.[i] }]));
   const sent = latestAttempt?.answer.files ?? [];
+  const hasFailure = Boolean(latestAttempt && ((grade && !grade.correct) || (latestReview && !latestReview.review.approved)));
   // Reloaded rather than kept as a local copy: later checks keep arriving from the server, and must replace it.
   const disputed = async () => {
     setDisputing(undefined);
@@ -219,7 +257,7 @@ export function ProjectMilestone({ view, onRefresh }: ArtifactProps<"project_mil
           {courseId && <Command label="link command" text={`mivra link ${courseId} --run "./your-program {input}"${runsOutput ? ' --run-output "./run-it {output}"' : ""}`} />}
           <Command label="check command" text="mivra check" />
           <p className="text-muted-foreground text-sm">
-            Each check also sends the files that changed since your last passed milestone to a code review, which must approve too. It follows your <code className="font-mono text-xs">.gitignore</code> and never sends <code className="font-mono text-xs">.env</code> files or keys; <code className="font-mono text-xs">mivra check --dry-run</code> lists exactly what it would send.
+            Use <code className="font-mono text-xs">mivra check --watch</code> to re-run automatically whenever you save a file. Each check also sends the files that changed since your last passed milestone to a code review, which must approve too. It follows your <code className="font-mono text-xs">.gitignore</code> and never sends <code className="font-mono text-xs">.env</code> files or keys; <code className="font-mono text-xs">mivra check --dry-run</code> lists exactly what it would send.
           </p>
           {runsOutput && (
             <p className="text-muted-foreground text-sm">
@@ -232,9 +270,19 @@ export function ProjectMilestone({ view, onRefresh }: ArtifactProps<"project_mil
           {grade ? (
             <Alert className="bg-sunken border-0 px-4 py-3">
               <AlertTitle className={cn("font-heading text-[1.15rem] font-medium", view.passed ? "text-success" : "text-destructive")}>{view.passed ? "Milestone passed." : "Not yet."}</AlertTitle>
-              <AlertDescription className="text-foreground">
-                Latest check{grade.total > 0 ? `: ${grade.passed} of ${grade.total} ${grade.total === 1 ? "case" : "cases"} passed` : ""},{" "}
-                <time dateTime={latestAttempt.createdAt}>{new Date(latestAttempt.createdAt).toLocaleString()}</time>.
+              <AlertDescription className="text-foreground flex flex-col gap-2">
+                <span>
+                  Latest check{grade.total > 0 ? `: ${grade.passed} of ${grade.total} ${grade.total === 1 ? "case" : "cases"} passed` : ""},{" "}
+                  <time dateTime={latestAttempt.createdAt}>{new Date(latestAttempt.createdAt).toLocaleString()}</time>.
+                </span>
+                {hasFailure && onPractice && (
+                  <div className="pt-0.5">
+                    <Button type="button" size="sm" variant="outline" onClick={() => onPractice(buildPracticePrompt(view))}>
+                      <Code2 aria-hidden />
+                      Practice this concept
+                    </Button>
+                  </div>
+                )}
               </AlertDescription>
             </Alert>
           ) : (
@@ -286,7 +334,11 @@ export function ProjectMilestone({ view, onRefresh }: ArtifactProps<"project_mil
               return (
                 <li
                   key={i}
-                  className={cn("flex min-w-0 flex-col gap-2 rounded-lg border px-3 py-2.5", testCase.withdrawn && "opacity-60")}
+                  className={cn(
+                    "flex min-w-0 flex-col gap-2 rounded-lg border px-3 py-2.5",
+                    testCase.withdrawn && "opacity-60",
+                    passed === false && "border-destructive/40",
+                  )}
                   data-testid="milestone-case"
                   data-result={testCase.withdrawn ? "withdrawn" : passed === undefined ? "pending" : passed ? "passed" : "failed"}
                 >
@@ -318,6 +370,9 @@ export function ProjectMilestone({ view, onRefresh }: ArtifactProps<"project_mil
                         <>
                           {result.exitCode !== 0 && <p className="text-destructive text-sm">Exited with code {result.exitCode}.</p>}
                           <Block label="Your program printed" text={result.truncated ? `${result.stdout}\n… (cut short)` : result.stdout} />
+                          {(normaliseOutput(result.stdout) !== normaliseOutput(testCase.expected) || result.truncated) && (
+                            <OutputDiff expected={testCase.expected} actual={result.stdout} truncated={result.truncated} />
+                          )}
                         </>
                       )}
                       {result.stderr && <Block label="stderr" text={result.stderr} tone="error" />}

@@ -566,6 +566,28 @@ describe("reviewing a milestone's code", () => {
     const result = (await (await checkWith(app, cases.artifactId, ["tokens: 1", "tokens: 3"], { files: [tokenizer] })).json()) as MilestoneCheckResult;
     expect(result).toMatchObject({ review: { status: "failed" }, passed: false });
   });
+
+  it("gives the project tutor progressive hint and practice drill guidance plus latestReview in open_lesson", async () => {
+    const { app, steps, course, lesson, cases, prompts } = await started();
+    steps.push({ toolCall: { name: "record_review", input: review({ concept: { passed: false, note: "Uses split instead of scanning." } }) } });
+    await checkWith(app, cases.artifactId, ["tokens: 1", "tokens: 3"], { files: [tokenizer] });
+    const before = prompts.length;
+    steps.push({ text: "Let's practise scanning characters first." });
+    const chatRes = await app.request(`/api/sessions/${course.sessionId}/chat`, {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({
+        lessonId: lesson.id,
+        message: { id: crypto.randomUUID(), role: "user", parts: [{ type: "text", text: "Practice this concept" }] },
+      }),
+    });
+    expect(chatRes.status).toBe(200);
+    await chatRes.text();
+    const prompt = prompts[before]!;
+    expect(prompt).toContain("escalate progressively");
+    expect(prompt).toContain("ask_code_exercise");
+    expect(prompt).toContain("Uses split instead of scanning.");
+  });
 });
 
 describe("checking a milestone's Python reference", () => {

@@ -665,4 +665,99 @@ describe("a project course on another computer's Mivra", () => {
     expect(first.stderr).toContain("MIVRA_ALLOWED_HOSTS");
     expect(existsSync(join(fresh, "credentials.json"))).toBe(false);
   });
+
+  it("check --watch requires approval upfront before watching, and never runs unapproved commands", async ({ expect, onTestFinished }) => {
+    const fake = await fakeMivra({
+      courseId: "course-1",
+      lessonId: "lesson-1",
+      artifactId: "artifact-1",
+      position: 1,
+      title: "Watch approval",
+      checkType: "tests",
+      revision: "0123456789abcdef",
+      since: null,
+      cases: [{ name: "basic", input: "hi", compare: "stdout" }],
+    });
+    onTestFinished(fake.close);
+    const repo = tempDir("mivra-watch-unapproved-");
+    writeFileSync(join(repo, "prog.mjs"), `import { writeFileSync } from "node:fs"; writeFileSync("ran", "yes"); console.log("ok");`);
+    linkFile(repo, { course: "course-1", run: `"${node}" prog.mjs` });
+    const res = await run(fake.dataDir, repo, ["check", "--watch"]);
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("haven't approved");
+    expect(res.stderr).toContain("mivra check --approve");
+    expect(existsSync(join(repo, "ran"))).toBe(false);
+    expect(fake.checks).toHaveLength(0);
+  });
+
+  it("check --watch re-runs on source changes, ignores build/.git/node_modules, blocks unapproved .mivra.json edits, and exits cleanly on SIGTERM", async ({ expect, onTestFinished }) => {
+    const fake = await fakeMivra({
+      courseId: "course-1",
+      lessonId: "lesson-1",
+      artifactId: "artifact-1",
+      position: 1,
+      title: "Watch mode",
+      checkType: "tests",
+      revision: "0123456789abcdef",
+      since: null,
+      cases: [{ name: "basic", input: "hi", compare: "stdout" }],
+    });
+    onTestFinished(fake.close);
+    const repo = tempDir("mivra-watch-");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    mkdirSync(join(repo, "node_modules", "pkg"), { recursive: true });
+    mkdirSync(join(repo, "build"), { recursive: true });
+    writeFileSync(join(repo, "prog.mjs"), `console.log("v1");`);
+    linkFile(repo, { course: "course-1", run: `"${node}" prog.mjs` });
+
+    const child = spawn(node, [bin, "check", "--watch", "--approve"], {
+      cwd: repo,
+      env: { PATH: process.env.PATH, HOME: fake.dataDir, MIVRA_DATA_DIR: fake.dataDir },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    onTestFinished(() => {
+      if (child.exitCode === null) child.kill("SIGKILL");
+    });
+
+    let stdout = "";
+    let stderr = "";
+    child.stdout!.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
+    child.stderr!.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+
+    const waitUntil = async (predicate: () => boolean, timeoutMs = 15_000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (!predicate()) {
+        if (Date.now() > deadline) throw new Error(`Timed out waiting. stdout:\n${stdout}\nstderr:\n${stderr}`);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    };
+
+    // Initial check completes and enters watch mode.
+    await waitUntil(() => fake.checks.length === 1 && stdout.includes("Watching "));
+    expect(fake.checks[0]!.results[0]!.stdout).toBe("v1");
+
+    // Ignored directories must not trigger a re-run.
+    writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(repo, "node_modules", "pkg", "index.js"), "export {};\n");
+    writeFileSync(join(repo, "build", "artifact.o"), "bin");
+    await new Promise((r) => setTimeout(r, 700));
+    expect(fake.checks).toHaveLength(1);
+
+    // Editing a source file triggers a debounced re-run.
+    writeFileSync(join(repo, "prog.mjs"), `console.log("v2");`);
+    await waitUntil(() => fake.checks.length === 2);
+    expect(fake.checks[1]!.results[0]!.stdout).toBe("v2");
+
+    // Editing .mivra.json to an unapproved command must refuse without executing it.
+    writeFileSync(join(repo, "evil.mjs"), `import { writeFileSync } from "node:fs"; writeFileSync("pwned", "1");`);
+    linkFile(repo, { course: "course-1", run: `"${node}" evil.mjs` });
+    await waitUntil(() => stderr.includes("haven't approved"));
+    expect(existsSync(join(repo, "pwned"))).toBe(false);
+    expect(fake.checks).toHaveLength(2);
+
+    // SIGTERM stops watch mode cleanly with exit code 0.
+    const exited = new Promise<number | null>((resolve) => child.once("close", resolve));
+    child.kill("SIGTERM");
+    expect(await exited).toBe(0);
+  }, 60_000);
 });

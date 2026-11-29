@@ -704,6 +704,10 @@ function CourseSession(props: SessionProps) {
               explained.current = undefined;
               ask(`Change "${section.title}": `, false);
             }}
+            onPracticeMilestone={(text) => {
+              explained.current = undefined;
+              ask(text, true);
+            }}
           />
         </div>
       </div>
