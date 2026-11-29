@@ -46,6 +46,20 @@ import type { ChatGptSession } from "./chatgpt/session.js";
 import { ApiKey, memoryCredentials, providerIds, type CredentialStore, type ProviderId } from "./credentials.js";
 import type { Db } from "./db/client.js";
 import { createDocumentAttacher, type AttachError } from "./documents/attach.js";
+import {
+  attachDocumentInStore,
+  attachSessionDocumentRoute,
+  createSessionTextDocumentInStore,
+  createSessionTextDocumentRoute,
+  createTextSourceInStore,
+  createTextSourceRoute,
+  deleteSourceRoute,
+  detachSessionDocumentRoute,
+  listSourcesRoute,
+  textSourceBodyLimit,
+  toDocumentJson,
+  toSourceJson,
+} from "./documents/routes.js";
 import { reasoningEfforts, type ModelSelection } from "./model.js";
 import { staticCatalog, type ModelCatalog } from "./models/catalog.js";
 import { CUSTOM_PREFIX, CustomProviderError, CustomProviderNotFound, createCustomProviders } from "./models/custom-providers.js";
@@ -222,7 +236,7 @@ const deleteSession = createRoute({
   method: "delete",
   path: "/sessions/{id}",
   description:
-    "Delete a session with its messages, artifacts and documents; for a course also its syllabus, lessons and each lesson's own chat. A reply in progress is stopped first. Memories are kept, no longer linked to the session.",
+    "Delete a session with its messages and artifacts; for a course also its syllabus, lessons and each lesson's own chat. A reply in progress is stopped first. Memories and Source Library documents are kept (only the session's links to them are removed).",
   request: { params: SessionParams },
   responses: {
     204: { description: "Deleted" },
@@ -1361,21 +1375,6 @@ function toNoteJson(row: NoteRow & { tags: string[] }): NoteView {
   };
 }
 
-function toDocumentJson(row: DocumentRow): DocumentView {
-  return {
-    id: row.id,
-    sessionId: row.sessionId,
-    messageId: row.messageId,
-    filename: row.filename,
-    kind: row.kind,
-    byteSize: row.byteSize,
-    pageCount: row.pageCount,
-    pagesWithText: row.pagesWithText,
-    status: row.status,
-    createdAt: row.createdAt.toISOString(),
-  };
-}
-
 const uploadOf = (c: Context) => ({ body: c.req.raw.body, contentType: c.req.header("content-type"), contentLength: c.req.header("content-length") });
 
 export function createApp({ db, model, models: modelOptions = {}, security, providers = { credentials: memoryCredentials() }, plugins = [coreLearning, coreMemory, coreCourse, coreNotes], extractDocument, unzipVault }: AppDeps) {
@@ -1554,6 +1553,8 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
   });
   base.use("/imports", vaultBodyLimit);
   base.use("/imports/:id/files", vaultBodyLimit);
+  base.use("/sources/text", textSourceBodyLimit);
+  base.use("/sessions/:id/documents/text", textSourceBodyLimit);
   // A check sends results and files, both capped by its schema; refuse anything far larger before reading it.
   base.use(
     "/artifacts/:id/checks",
@@ -1945,8 +1946,29 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
       if (!store.findSession(id)) return c.json({ error: "Session not found" }, 404);
       return c.json(store.listDocuments(id).map(toDocumentJson), 200);
     })
+    .openapi(createSessionTextDocumentRoute, (c) => {
+      const result = createSessionTextDocumentInStore(store, c.req.valid("param").id, c.req.valid("json"));
+      return result.ok ? c.json(result.document, 201) : c.json({ error: result.error.message }, result.error.status);
+    })
+    .openapi(attachSessionDocumentRoute, (c) => {
+      const result = attachDocumentInStore(store, c.req.valid("param").id, c.req.valid("json").documentId);
+      return result.ok ? c.json(result.document, 201) : c.json({ error: result.error.message }, result.error.status);
+    })
+    .openapi(detachSessionDocumentRoute, (c) => {
+      const { id, documentId } = c.req.valid("param");
+      if (!store.findSession(id)) return c.json({ error: "Session not found" }, 404);
+      return store.detachDocument(id, documentId) ? c.body(null, 204) : c.json({ error: "Attachment not found" }, 404);
+    })
     .openapi(deleteDocument, (c) =>
       store.deleteDocument(c.req.valid("param").id) ? c.body(null, 204) : c.json({ error: "Document not found" }, 404),
+    )
+    .openapi(listSourcesRoute, (c) => c.json(store.listSources().map(toSourceJson), 200))
+    .openapi(createTextSourceRoute, (c) => {
+      const result = createTextSourceInStore(store, c.req.valid("json"));
+      return result.ok ? c.json(result.source, 201) : c.json({ error: result.error.message }, result.error.status);
+    })
+    .openapi(deleteSourceRoute, (c) =>
+      store.deleteDocument(c.req.valid("param").id) ? c.body(null, 204) : c.json({ error: "Source not found" }, 404),
     )
     .openapi(listImports, (c) => c.json(noteStore.listImports().map(importJson), 200))
     .openapi(createImport, async (c) => {

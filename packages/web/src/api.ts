@@ -1,4 +1,4 @@
-import { ArtifactView, ConceptSummary, CourseLessonsView, CourseSummaryView, CourseView, DistillationView, DocumentView, LessonView, DueReviewItem, DueReviewQueue, MasteryRecord, MAX_VAULT_BYTES, MemoryView, NoteGraphView, NoteSummary, NoteView, VaultImportResult, VaultImportView, type CodeExerciseAnswer, type CourseKind, type InterviewContextAnswer, type MilestoneDisputeRequest, type PlacementAnswer, type PlacementDepth, type VaultFile } from "@mivra/protocol";
+import { ArtifactView, ConceptSummary, CourseLessonsView, CourseSummaryView, CourseView, DistillationView, DocumentView, LessonView, DueReviewItem, DueReviewQueue, MasteryRecord, MAX_VAULT_BYTES, MemoryView, NoteGraphView, NoteSummary, NoteView, SourceView, VaultImportResult, VaultImportView, type CodeExerciseAnswer, type CourseKind, type InterviewContextAnswer, type MilestoneDisputeRequest, type PlacementAnswer, type PlacementDepth, type VaultFile } from "@mivra/protocol";
 import type { AppType } from "@mivra/server";
 import type { UIMessage } from "ai";
 import { hc, type InferResponseType } from "hono/client";
@@ -180,6 +180,42 @@ export const uploadDocument = (sessionId: string, file: File) => {
 export const deleteDocument = (id: string) =>
   request(
     () => api.documents[":id"].$delete({ param: { id } }),
+    () => undefined,
+  );
+
+export const listSources = () =>
+  request(
+    () => api.sources.$get(),
+    async (res) => SourceView.array().parse(await res.json()),
+  );
+
+export const createTextSource = (input: { title?: string; content: string; kind?: "text" | "markdown"; sessionId?: string }) =>
+  request(
+    () => api.sources.text.$post({ json: input }),
+    async (res) => SourceView.parse(await res.json()),
+  );
+
+export const deleteSource = (id: string) =>
+  request(
+    () => api.sources[":id"].$delete({ param: { id } }),
+    () => undefined,
+  );
+
+export const createSessionTextDocument = (sessionId: string, input: { title?: string; content: string; kind?: "text" | "markdown" }) =>
+  request(
+    () => api.sessions[":id"].documents.text.$post({ param: { id: sessionId }, json: input }),
+    async (res) => DocumentView.parse(await res.json()),
+  );
+
+export const attachLibraryDocument = (sessionId: string, documentId: string) =>
+  request(
+    () => api.sessions[":id"].documents.attach.$post({ param: { id: sessionId }, json: { documentId } }),
+    async (res) => DocumentView.parse(await res.json()),
+  );
+
+export const detachSessionDocument = (sessionId: string, documentId: string) =>
+  request(
+    () => api.sessions[":id"].documents[":documentId"].$delete({ param: { id: sessionId, documentId } }),
     () => undefined,
   );
 
