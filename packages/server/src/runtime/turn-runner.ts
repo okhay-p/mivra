@@ -438,7 +438,7 @@ export function createTurnRunner({ store, registry, model, models, lessons, note
       if (!session) return { ok: false, error: { kind: "not_found", message: "Session not found" } };
       // A lesson only counts as context for its own course's session.
       const course = store.findCourseBySession(sessionId);
-      const lessonId = requestedLesson && course && lessons?.findLesson(requestedLesson)?.courseId === course.id ? requestedLesson : undefined;
+      let lessonId = requestedLesson && course && lessons?.findLesson(requestedLesson)?.courseId === course.id ? requestedLesson : undefined;
 
       const readyDocumentIds = continuation ? [] : documentIds ?? store.listDocuments(sessionId).filter(d => d.messageId === null).map(d => d.id);
 
@@ -450,6 +450,10 @@ export function createTurnRunner({ store, registry, model, models, lessons, note
         const claimed = store.startContinuation(sessionId, registry.checkKinds(), selection);
         if (!claimed) return { ok: false, error: { kind: "conflict", message: "No continuation is pending" } };
         runId = claimed.id;
+        // Inherit the originating turn's open lesson so live continuation and replay assemble the same course context.
+        if (!lessonId && claimed.lessonId && course && lessons?.findLesson(claimed.lessonId)?.courseId === course.id) {
+          lessonId = claimed.lessonId;
+        }
         message = { id: claimed.userMessageId, role: "user", parts: [] };
       } else try {
         [message] = (await validateUIMessages({ messages: [input] })) as [UIMessage];

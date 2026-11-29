@@ -2,9 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { UIMessage } from "ai";
+import { simulateReadableStream, type UIMessage } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createApp } from "../src/app.js";
 import { openDb, type Db } from "../src/db/client.js";
 import * as schema from "../src/db/schema.js";
 import { notes as notesTable, usageRecords } from "../src/db/schema.js";
@@ -240,8 +242,8 @@ describe("context replay eval", () => {
     const [t1, t2] = store.latestSyllabus(course.id)!.topics;
     const l1 = lessonStore.createLesson({ courseId: course.id, topicId: t1!.id, topicTitle: t1!.title, position: 0 }).lesson;
     const l2 = lessonStore.createLesson({ courseId: course.id, topicId: t2!.id, topicTitle: t2!.title, position: 1 }).lesson;
-    lessonStore.writeOutline(l1.id, { title: "BFS", summary: "Breadth-first traversal", sections: [] });
-    lessonStore.writeOutline(l2.id, { title: "DFS", summary: "Depth-first traversal", sections: [] });
+    lessonStore.writeOutline(l1.id, { title: "BFS", sections: [] });
+    lessonStore.writeOutline(l2.id, { title: "DFS", sections: [] });
 
     const recordTurn = (text: string, lessonId?: string) => {
       const runId = store.startRun(store.findSession(courseSession.id)!, user(text), { model: "openai:gpt-4o", effort: null }, lessonId);
@@ -270,5 +272,93 @@ describe("context replay eval", () => {
     expect(rep.unknownLessonTurns).toBe(1);
     expect(replayed.aggregate.unknownLessonTurns).toBe(1);
     expect(formatReport({ database: ":memory:", ...replayed })).toContain("Incomplete lesson context: 1 legacy course turn did not record which lesson was open");
+  });
+
+  it("keeps the open lesson on automatic continuations so live assembly and replay agree", async () => {
+    const contDb = openDb(":memory:");
+    const systems: string[] = [];
+    let call = 0;
+    const usage = {
+      inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+      outputTokens: { total: 5, text: 5, reasoning: 0 },
+    };
+    const model = new MockLanguageModelV4({
+      doStream: async ({ prompt }) => {
+        systems.push(JSON.stringify(prompt.filter((m) => m.role === "system")));
+        const step = call++;
+        const chunks: object[] =
+          step === 0
+            ? [
+                {
+                  type: "tool-call",
+                  toolCallId: "mc_1",
+                  toolName: "ask_multiple_choice",
+                  input: JSON.stringify({
+                    concept: "BFS",
+                    question: "Which structure does BFS use?",
+                    options: [{ text: "Queue" }, { text: "Stack" }],
+                    correctOptionIndex: 0,
+                    explanation: "BFS explores level by level with a queue.",
+                  }),
+                },
+                { type: "finish", finishReason: { unified: "tool-calls", raw: "tool_calls" }, usage },
+              ]
+            : [
+                { type: "text-start", id: "t" },
+                { type: "text-delta", id: "t", delta: step === 1 ? "Try this check." : "Nice work!" },
+                { type: "text-end", id: "t" },
+                { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage },
+              ];
+        return { stream: simulateReadableStream({ chunks }) as never };
+      },
+    });
+    const app = createApp({ db: contDb, model: () => model, security: { token: "t", allowedHosts: [] } });
+    const store = createSessionStore(contDb);
+    const lessonStore = createLessonStore(contDb);
+    const { course, session: courseSession } = store.createCourse("Graph theory");
+    store.writeFirstSyllabus(course.id, null, {
+      topics: [{ title: "BFS", summary: "Breadth-first traversal", reason: "Start", requestedByLearner: false, concepts: ["BFS"] }],
+      known: [],
+    });
+    const topic = store.latestSyllabus(course.id)!.topics[0]!;
+    const lesson = lessonStore.createLesson({ courseId: course.id, topicId: topic.id, topicTitle: topic.title, position: 0 }).lesson;
+    lessonStore.writeOutline(lesson.id, { title: "BFS", sections: [] });
+
+    const headers = { authorization: "Bearer t", "content-type": "application/json" };
+    const chatRes = await app.request(`/api/sessions/${courseSession.id}/chat`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ message: user("Quiz me on BFS"), lessonId: lesson.id }),
+    });
+    expect(chatRes.status).toBe(200);
+    await chatRes.text();
+    await vi.waitFor(() => expect(contDb.select().from(schema.runs).where(eq(schema.runs.sessionId, courseSession.id)).all().every((r) => r.status !== "running")).toBe(true));
+
+    const check = contDb.select().from(schema.artifacts).where(eq(schema.artifacts.sessionId, courseSession.id)).get()!;
+    const ansRes = await app.request(`/api/artifacts/${check.id}/attempts`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ answer: { optionIndex: 0 } }),
+    });
+    expect(ansRes.status).toBe(201);
+    await vi.waitFor(() => {
+      const allRuns = contDb.select().from(schema.runs).where(eq(schema.runs.sessionId, courseSession.id)).all();
+      expect(allRuns).toHaveLength(2);
+      expect(allRuns.every((r) => r.status === "completed")).toBe(true);
+    });
+
+    // Both the live direct turn and the live continuation saw <open_lesson>.
+    expect(systems[0]).toContain("<open_lesson>");
+    expect(systems.at(-1)).toContain("<open_lesson>");
+
+    // Replay matches live assembly: both turns replay the open lesson and keep instructions stable.
+    const replayed = await replayContext(contDb);
+    const rep = replayed.sessions[0]!;
+    expect(rep.turnMetrics).toHaveLength(2);
+    expect(rep.turnMetrics[0]!.lessonId).toBe(lesson.id);
+    expect(rep.turnMetrics[1]!.continuation).toBe(true);
+    expect(rep.turnMetrics[1]!.lessonId).toBe(lesson.id);
+    expect(rep.turnMetrics[1]!.instructionsStable).toBe(true);
+    expect(rep.turnMetrics[1]!.chars.courseContext).toBe(rep.turnMetrics[0]!.chars.courseContext);
   });
 });
