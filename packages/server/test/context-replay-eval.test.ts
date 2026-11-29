@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { simulateReadableStream, type UIMessage } from "ai";
@@ -18,7 +18,7 @@ import { createLessonStore } from "../src/store/lesson-store.js";
 import { createNoteStore } from "../src/store/note-store.js";
 import { createSessionStore } from "../src/store/session-store.js";
 
-vi.setConfig({ testTimeout: 60_000 });
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 /** Learner messages that name different concepts, so the per-turn context varies from turn to turn. */
 const TOPICS = [
@@ -360,5 +360,49 @@ describe("context replay eval", () => {
     expect(rep.turnMetrics[1]!.lessonId).toBe(lesson.id);
     expect(rep.turnMetrics[1]!.instructionsStable).toBe(true);
     expect(rep.turnMetrics[1]!.chars.courseContext).toBe(rep.turnMetrics[0]!.chars.courseContext);
+  });
+});
+
+describe("context replay of an older, linked database", () => {
+  it("follows a symlink to a database in use, migrates an older note-link database, and keeps retried continuations", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mivra-replay-older-"));
+    const path = join(dir, "real.db");
+    const db = openDb(path);
+    try {
+      const store = createSessionStore(db);
+      // A note link written before links had target keys: the note store backfills those when it starts.
+      await importVault(createNoteStore(db), { name: "Vault", files: [{ path: "A.md", text: "# A\nSee [[B]]." }, { path: "B.md", text: "# B\nRecursion." }] }, [], () => ({ status: "idle", pendingNotes: 0, groups: 0, groupsDone: 0, error: null, concepts: 0, memories: 0 }));
+      db.$client.prepare("update note_links set target_key = ''").run();
+
+      const session = store.createSession("Quiz");
+      const question = user("Quiz me on recursion.");
+      const source = store.startRun(session, question, { model: "test:model", effort: null });
+      store.finishRun(source, session.id, "completed", reply("Here is a check."));
+      // A continuation that failed, whose claim its retry then took over (continuationOf cleared), and the retry.
+      const later = (ms: number) => new Date(Date.now() + ms);
+      const failed = randomUUID();
+      const retry = randomUUID();
+      const answer = reply("Well done.");
+      db.insert(schema.runs).values({ id: failed, sessionId: session.id, userMessageId: question.id, continuationOf: null, status: "failed", model: "test:model", startedAt: later(1000), endedAt: later(1500) }).run();
+      db.insert(schema.messages).values({ id: answer.id, sessionId: session.id, seq: 3, role: "assistant", parts: answer.parts, createdAt: later(3000) }).run();
+      db.insert(schema.runs).values({ id: retry, sessionId: session.id, userMessageId: question.id, continuationOf: source, assistantMessageId: answer.id, status: "completed", model: "test:model", startedAt: later(2000), endedAt: later(3000) }).run();
+
+      // Replayed through a link while the database is open: its WAL is beside the real file only.
+      expect(existsSync(`${path}-wal`)).toBe(true);
+      const link = join(dir, "link.db");
+      symlinkSync(path, link);
+      const before = [fingerprint(path), fingerprint(`${path}-wal`)];
+      const report = await replayDatabaseFile(link);
+      expect([fingerprint(path), fingerprint(`${path}-wal`)]).toEqual(before);
+
+      const turns = report.sessions.find((s) => s.sessionId === session.id)!.turnMetrics;
+      expect(turns.map((t) => [t.runId, t.continuation])).toEqual([[source, false], [failed, true], [retry, true]]);
+      // Each continuation replays the question and the check, then the closing session event: two turns.
+      expect(turns.map((t) => t.transcript.turns)).toEqual([1, 2, 2]);
+      expect(turns[1]!.chars.transcript).toBe(turns[2]!.chars.transcript);
+    } finally {
+      db.$client.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
