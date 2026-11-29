@@ -1,4 +1,4 @@
-import { ArtifactView, CitationResolveResponse, ConceptSummary, CourseLessonsView, CourseSummaryView, CourseView, DistillationView, DocumentView, LessonView, MAX_VAULT_BYTES, MemoryView, NoteGraphView, NoteSummary, NoteView, VaultImportResult, VaultImportView, type CodeExerciseAnswer, type CourseKind, type InterviewContextAnswer, type MilestoneDisputeRequest, type PlacementAnswer, type PlacementDepth, type VaultFile } from "@mivra/protocol";
+import { ArtifactView, CitationResolveResponse, ConceptSummary, CourseLessonsView, CourseSummaryView, CourseView, DistillationView, DocumentView, LessonView, DueReviewItem, DueReviewQueue, MasteryRecord, MAX_VAULT_BYTES, MemoryView, NoteGraphView, NoteSummary, NoteView, VaultImportResult, VaultImportView, type CodeExerciseAnswer, type CourseKind, type InterviewContextAnswer, type MilestoneDisputeRequest, type PlacementAnswer, type PlacementDepth, type VaultFile } from "@mivra/protocol";
 import type { AppType } from "@mivra/server";
 import type { UIMessage } from "ai";
 import { hc, type InferResponseType } from "hono/client";
@@ -102,6 +102,37 @@ export const listMemories = () =>
   request(
     () => api.memories.$get(),
     async (res) => MemoryView.array().parse(await res.json()),
+  );
+
+/** The learner's mastery record across everything they've answered, for the memory panel. */
+export const getMastery = () =>
+  request(
+    () => api.mastery.$get(),
+    async (res) => MasteryRecord.parse(await res.json()),
+  );
+
+/** Concepts due for a fresh check (Phase 2A), missed first. */
+export const getDueReviews = () =>
+  request(
+    () => api.review.due.$get(),
+    async (res) => DueReviewQueue.parse(await res.json()),
+  );
+
+/** Starts a review session on the named due concepts, or else the first due ones. `message` is sent to begin. */
+export const startReview = (concepts?: string[]) =>
+  request(
+    () => api.review.start.$post({ json: concepts ? { concepts } : {} }),
+    async (res) => {
+      const body = (await res.json()) as { session: Session; concepts: unknown[]; message: string };
+      return { session: body.session, concepts: DueReviewItem.array().parse(body.concepts), message: body.message };
+    },
+  );
+
+/** One course's mastery record: its placement and lessons' evidence, and the syllabus concepts not started yet. */
+export const getCourseMastery = (courseId: string) =>
+  request(
+    () => api.courses[":id"].mastery.$get({ param: { id: courseId } }),
+    async (res) => MasteryRecord.parse(await res.json()),
   );
 
 /** Every course, for the memory panel (issue #135). */

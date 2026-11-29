@@ -59,6 +59,11 @@ export const runs = sqliteTable(
      * reasoning metadata never replays to a different destination under the same model id. Null otherwise.
      */
     endpoint: text("endpoint"),
+    /**
+     * The open lesson selected when this run started, if any. `""` means explicitly no lesson open;
+     * `null` marks legacy runs recorded before lesson selection was persisted.
+     */
+    lessonId: text("lesson_id"),
     error: text("error"),
     startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
     endedAt: integer("ended_at", { mode: "timestamp_ms" }),
@@ -618,3 +623,16 @@ export const memorySources = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.memoryId, t.noteId] }), index("memory_sources_note_idx").on(t.noteId)],
 );
+
+/**
+ * A spaced-review session (Phase 2A): an ordinary chat session the learner started from their "Due for review" list,
+ * with the concepts it was seeded with. `concepts` is the JSON list of due items as they stood when it started, so the
+ * tutor's instructions stay the same for the whole session. Which concepts are due is never stored (ADR-009).
+ */
+export const reviewSessions = sqliteTable("review_sessions", {
+  sessionId: text("session_id")
+    .primaryKey()
+    .references(() => sessions.id, { onDelete: "cascade" }),
+  concepts: text("concepts", { mode: "json" }).notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+});

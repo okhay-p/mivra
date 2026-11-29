@@ -1,4 +1,4 @@
-import type { CourseSummaryView, MemoryKind, MemoryView } from "@mivra/protocol";
+import type { CourseSummaryView, MasteryRecord, MemoryKind, MemoryView } from "@mivra/protocol";
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { Brain } from "lucide-react";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from "@/components/ui/empty";
@@ -9,7 +9,9 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
-import { deleteImportedMemories, deleteMemory, editMemory, listCourses, listMemories } from "./api.js";
+import { deleteImportedMemories, deleteMemory, editMemory, getMastery, listCourses, listMemories, type Session } from "./api.js";
+import { DueReview } from "./Review.js";
+import { MasteryGroups, hasMastery, recordEvidenceText } from "./Mastery.js";
 import { CourseIcon } from "./CourseIcon.js";
 import { ExportVault } from "./ExportVault.js";
 import { EYEBROW, PAPER_SHEET, PAPER_SHEET_HEADER, PAPER_SHEET_TITLE, SEGMENTED, segment } from "./paper.js";
@@ -36,11 +38,24 @@ const basisLabel = (memory: MemoryView) =>
  * Everything Mivra has inferred about the learner, for them to check, correct or delete (ADR-009), and their courses,
  * which come from the courses themselves rather than from memories (issue #135).
  */
-export function MemoryPanel({ open, onOpenChange, onOpenCourse }: { open: boolean; onOpenChange: (open: boolean) => void; onOpenCourse: (sessionId: string) => void }) {
+export function MemoryPanel({
+  open,
+  onOpenChange,
+  onOpenCourse,
+  onStartReview,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onOpenCourse: (sessionId: string) => void;
+  /** Opens a review session just started from the "Due for review" list, which sends `message` to begin. */
+  onStartReview?: (session: Session, message: string) => void;
+}) {
   const [memories, setMemories] = useState<MemoryView[]>();
   const [courses, setCourses] = useState<CourseSummaryView[]>();
   const [memoryError, setMemoryError] = useState<string>();
   const [courseError, setCourseError] = useState<string>();
+  const [mastery, setMastery] = useState<MasteryRecord>();
+  const [masteryError, setMasteryError] = useState<string>();
   const [filter, setFilter] = useState<Filter>("all");
   const fromNotes = memories?.filter((m) => m.basis === "import").length ?? 0;
   const shown = memories?.filter((m) => matches(filter, m));
@@ -50,11 +65,18 @@ export function MemoryPanel({ open, onOpenChange, onOpenCourse }: { open: boolea
     let stale = false;
     setMemories(undefined);
     setCourses(undefined);
+    setMastery(undefined);
     setFilter("all");
     // Memories and courses load and fail apart, so a failed course list never hides memories the learner can correct.
     const load = () => {
       setMemoryError(undefined);
       setCourseError(undefined);
+      setMasteryError(undefined);
+      void getMastery().then((result) => {
+        if (stale) return;
+        if (result.ok) setMastery(result.value);
+        else setMasteryError(result.error);
+      });
       void listMemories().then((result) => {
         if (stale) return;
         if (result.ok) setMemories(result.value);
@@ -88,11 +110,29 @@ export function MemoryPanel({ open, onOpenChange, onOpenCourse }: { open: boolea
       >
         <SheetHeader className={PAPER_SHEET_HEADER}>
           <SheetTitle className={PAPER_SHEET_TITLE}>Memory</SheetTitle>
-          <SheetDescription>What Mivra has noted about you across sessions. It can be wrong, so correct or delete anything here.</SheetDescription>
+          <SheetDescription>Your record from graded answers, and what Mivra has noted about you across sessions. Notes can be wrong, so correct or delete anything here.</SheetDescription>
         </SheetHeader>
         <div className="flex flex-col gap-5 px-5 py-5" aria-live="polite">
           {memoryError && <p className="text-destructive text-sm">{memoryError}</p>}
           {courseError && <p className="text-destructive text-sm">Couldn't load your courses: {courseError}</p>}
+          {masteryError && <p className="text-destructive text-sm">Couldn't load your record: {masteryError}</p>}
+          {mastery && hasMastery(mastery) && onStartReview && (
+            <DueReview
+              onStart={(session, message) => {
+                onStartReview(session, message);
+                onOpenChange(false);
+              }}
+            />
+          )}
+          {mastery && hasMastery(mastery) && (
+            <section aria-labelledby="memory-record" className="flex flex-col gap-3 border-b pb-5" data-testid="learner-record">
+              <div className="flex flex-col gap-0.5">
+                <h2 id="memory-record" className={EYEBROW}>Your record</h2>
+                <p className="text-muted-foreground text-[0.8125rem]">From your graded answers: {recordEvidenceText(mastery)}.</p>
+              </div>
+              <MasteryGroups record={mastery} order={["strengths", "focus", "practicing", "unsure"]} label="Your record by concept" />
+            </section>
+          )}
           {!memories && !memoryError && <p className="text-muted-foreground flex items-center gap-2 text-sm" role="status"><Spinner aria-hidden="true" /> Loading memories…</p>}
           {courses && courses.length > 0 && (
             <section aria-labelledby="memory-courses" className="flex flex-col gap-1.5">

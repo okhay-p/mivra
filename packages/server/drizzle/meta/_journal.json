@@ -176,6 +176,20 @@
       "when": 1795976014072,
       "tag": "0024_windy_annihilus",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1795978847848,
+      "tag": "0025_brief_rictor",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "6",
+      "when": 1795982525705,
+      "tag": "0026_greedy_sally_floyd",
+      "breakpoints": true
     }
   ]
 }

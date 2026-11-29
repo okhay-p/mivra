@@ -1,5 +1,5 @@
-import type { CourseSummaryView, MemoryView } from "@mivra/protocol";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { CourseSummaryView, MasteryRecord, MemoryView } from "@mivra/protocol";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MemoryPanel } from "../src/MemoryPanel.js";
 
@@ -29,6 +29,19 @@ const course = (over: Partial<CourseSummaryView> = {}): CourseSummaryView => ({
   ...over,
 });
 const isCourses = (url: unknown) => /\/api\/courses$/.test(String(url instanceof Request ? url.url : url));
+const isMastery = (url: unknown) => /\/api\/mastery$/.test(String(url instanceof Request ? url.url : url));
+const emptyRecord: MasteryRecord = {
+  scope: "global",
+  evidence: { attempts: 0, graded: 0, modelJudged: 0, unsure: 0, recent: 0, recentDays: 14 },
+  truncated: false,
+  strengths: [],
+  focus: [],
+  practicing: [],
+  unsure: [],
+  notStarted: [],
+};
+/** The global mastery record GET /mastery answers with; empty unless a test sets it. */
+let masteryRecord: MasteryRecord | Response = emptyRecord;
 /**
  * Renders the panel open. GET /courses answers with `courses` every time; every other request, in order, with `responses`.
  * Returns the other requests, in order.
@@ -38,6 +51,7 @@ const openPanelWith = (courses: CourseSummaryView[], responses: Response[], prop
   const others: Parameters<typeof globalThis.fetch>[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (...args) => {
     if (isCourses(args[0])) return json(courses);
+    if (isMastery(args[0])) return masteryRecord instanceof Response ? masteryRecord : json(masteryRecord);
     others.push(args);
     return queue.shift() ?? json({ error: "Unexpected request" }, 500);
   });
@@ -236,5 +250,61 @@ describe("Export to Obsidian", () => {
     openPanel(json([memory()]), json({ error: "There's too much to export as one zip." }, 413));
     fireEvent.click(await button("Export to Obsidian"));
     expect(await screen.findByText("There's too much to export as one zip.")).toBeTruthy();
+  });
+
+  it("shows the learner's record by concept, with the evidence behind it", async () => {
+    const concept = (concept: string, status: "strength" | "focus" | "practicing" | "unsure", over = {}) => ({
+      concept,
+      status,
+      attempts: 2,
+      correct: 2,
+      incorrect: 0,
+      unsure: 0,
+      modelJudged: 0,
+      modelApproved: 0,
+      lastResult: "correct" as const,
+      lastSeen: "2026-11-28",
+      ...over,
+    });
+    masteryRecord = {
+      ...emptyRecord,
+      evidence: { attempts: 7, graded: 5, modelJudged: 1, unsure: 1, recent: 4, recentDays: 14 },
+      strengths: [concept("Recursion", "strength")],
+      focus: [concept("Heaps", "focus", { correct: 0, incorrect: 1, attempts: 1, lastResult: "incorrect" })],
+      practicing: [concept("Tokenizing", "practicing", { correct: 1, attempts: 2, modelJudged: 1, modelApproved: 1 })],
+      unsure: [concept("Monads", "unsure", { correct: 0, attempts: 1, unsure: 1, lastResult: "unsure" })],
+    };
+    try {
+      openPanel(json([]));
+      const record = await screen.findByTestId("learner-record");
+      expect(record.textContent).toContain("5 graded answers · 1 code review · 1 not sure · 4 in the last 14 days");
+      const group = (name: string) => within(record).getByTestId(`mastery-${name}`);
+      expect(group("strengths").textContent).toContain("Recursion");
+      expect(group("strengths").textContent).toContain("2 of 2 answers right");
+      expect(group("focus").textContent).toContain("Heaps");
+      expect(group("focus").querySelector("[data-mastery]")?.className).toContain("text-destructive");
+      expect(group("strengths").querySelector("[data-mastery]")?.className).toContain("text-success");
+      expect(group("practicing").textContent).toContain("1 of 1 code review approved");
+      expect(group("unsure").textContent).toContain("1 not sure");
+      // Strengths before focus areas, before the rest.
+      expect([...record.querySelectorAll("h3")].map((h) => h.textContent)).toEqual(["Strengths (1)", "Focus areas (1)", "Practicing (1)", "Unsure (1)"]);
+    } finally {
+      masteryRecord = emptyRecord;
+    }
+  });
+
+  it("leaves the record out until there is one, and says when it can't load", async () => {
+    openPanel(json([memory()]));
+    await screen.findByText("Goals");
+    expect(screen.queryByTestId("learner-record")).toBeNull();
+    masteryRecord = json({ error: "Database locked" }, 500);
+    try {
+      cleanup();
+      openPanel(json([memory()]));
+      expect(await screen.findByText("Couldn't load your record: Database locked")).toBeTruthy();
+      expect(await screen.findByText("Goals")).toBeTruthy();
+    } finally {
+      masteryRecord = emptyRecord;
+    }
   });
 });

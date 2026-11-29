@@ -115,3 +115,78 @@ export type ConceptGraph = z.infer<typeof ConceptGraph>;
 /** A concept found by name, for picking one to centre the global concept graph on (issue #140). */
 export const ConceptSummary = z.object({ id: z.string(), name: z.string() }).strict();
 export type ConceptSummary = z.infer<typeof ConceptSummary>;
+
+/**
+ * Where a concept stands in the learner's record (Phase 1A mastery). Derived from graded attempts on every request,
+ * never stored (ADR-009). `strength`: enough recent right answers; `focus`: the latest scored answer was wrong, or
+ * most were; `practicing`: answered, but not yet enough to call it either way; `unsure`: their latest answer was a
+ * placement "Not sure"; `not_started`: a course's syllabus teaches it and they haven't answered on it yet.
+ */
+export const MasteryStatus = z.enum(["strength", "focus", "practicing", "unsure", "not_started"]);
+export type MasteryStatus = z.infer<typeof MasteryStatus>;
+
+/** The tallies behind a concept's status, as the concept graph carries them on a concept node. */
+export const MasterySummary = z
+  .object({
+    status: MasteryStatus,
+    /** Every attempt on the concept: graded, model-judged and "Not sure". */
+    attempts: z.number().int(),
+    /** Right answers by the deterministic grader. */
+    correct: z.number().int(),
+    /** Wrong answers by the deterministic grader. */
+    incorrect: z.number().int(),
+    /** Placement "Not sure" answers: not known yet, which isn't a mistake. */
+    unsure: z.number().int(),
+    /** Project milestone code reviews a model judged (ADR-016): opinions, kept apart from the grader's verdicts. */
+    modelJudged: z.number().int(),
+    /** How many of those reviews approved the code. */
+    modelApproved: z.number().int(),
+  })
+  .strict();
+export type MasterySummary = z.infer<typeof MasterySummary>;
+
+export const ConceptMastery = MasterySummary.extend({
+  concept: z.string(),
+  /** The newest attempt's result; null when not started. */
+  lastResult: z.enum(["correct", "incorrect", "unsure"]).nullable(),
+  /** The newest attempt's date (YYYY-MM-DD); null when not started. */
+  lastSeen: z.string().nullable(),
+  /** In a course's record: the titles of the syllabus topics that teach the concept. */
+  topics: z.array(z.string()).optional(),
+}).strict();
+export type ConceptMastery = z.infer<typeof ConceptMastery>;
+
+/**
+ * The learner's mastery record: every concept they have answered on, or (for a course) its syllabus teaches,
+ * grouped by status, newest evidence first within each group, with counts of the evidence behind it.
+ */
+export const MasteryRecord = z
+  .object({
+    scope: z.enum(["global", "course"]),
+    /** The course this record covers; absent on the global record. */
+    courseId: z.string().optional(),
+    evidence: z
+      .object({
+        /** Attempts the record was derived from. */
+        attempts: z.number().int(),
+        /** Of those, answers the deterministic grader marked (right or wrong). */
+        graded: z.number().int(),
+        /** Of those, model code reviews. */
+        modelJudged: z.number().int(),
+        /** Of those, placement "Not sure" answers. */
+        unsure: z.number().int(),
+        /** Attempts in the last RECENT_EVIDENCE_DAYS days. */
+        recent: z.number().int(),
+        recentDays: z.number().int(),
+      })
+      .strict(),
+    /** The oldest evidence was left out because the history passed the limit the record reads. */
+    truncated: z.boolean(),
+    strengths: z.array(ConceptMastery),
+    focus: z.array(ConceptMastery),
+    practicing: z.array(ConceptMastery),
+    unsure: z.array(ConceptMastery),
+    notStarted: z.array(ConceptMastery),
+  })
+  .strict();
+export type MasteryRecord = z.infer<typeof MasteryRecord>;

@@ -7,12 +7,16 @@ import {
   ArtifactView,
   ConceptGraph,
   ConceptGraphViewQuery,
+  MasteryRecord,
   ConceptEdgeKind,
   ConceptSummary,
   CourseLessonsView,
   CourseIcon,
   CourseSummaryView,
   DistillationView,
+  DueReviewItem,
+  DueReviewQueue,
+  StartReview,
   CourseView,
   DocumentView,
   LessonView,
@@ -62,6 +66,8 @@ import { currentMilestone, disputeMilestone, recordMilestoneCheck } from "./runt
 import { createTurnRunner, type TurnError } from "./runtime/turn-runner.js";
 import { hostGuard, isLoopbackPeer, tokenGuard, type SecurityConfig } from "./security.js";
 import { conceptGraphView, noteGraphView } from "./notes/graph-view.js";
+import { courseMastery, globalMastery, masteryByConcept } from "./runtime/mastery.js";
+import { dueReviewQueue, startReview } from "./runtime/review-queue.js";
 import { exportVault } from "./notes/vault-export.js";
 import { importVault, importView, resolveGraph } from "./notes/vault-import.js";
 import { zipStream } from "./notes/zip-writer.js";
@@ -270,6 +276,52 @@ const getCourseById = createRoute({
   responses: {
     200: { description: "The course with its latest syllabus", content: { "application/json": { schema: CourseView } } },
     404: errorResponse("Unknown course"),
+  },
+});
+
+const getMastery = createRoute({
+  method: "get",
+  path: "/mastery",
+  description: "The learner's mastery record across every graded attempt: strengths, focus areas, concepts being practised or unsure. Derived, never stored (ADR-009).",
+  responses: {
+    200: { description: "The record", content: { "application/json": { schema: MasteryRecord } } },
+  },
+});
+
+const getCourseMastery = createRoute({
+  method: "get",
+  path: "/courses/{id}/mastery",
+  description: "A course's mastery record: attempts in its placement session and its lessons' sessions, plus the concepts its syllabus teaches that haven't been answered on yet.",
+  request: { params: CourseParams },
+  responses: {
+    200: { description: "The record", content: { "application/json": { schema: MasteryRecord } } },
+    404: errorResponse("Unknown course"),
+  },
+});
+
+const getDueReviews = createRoute({
+  method: "get",
+  path: "/review/due",
+  description:
+    "Concepts due for a fresh check (Phase 2A): missed ones first, then \"Not sure\" ones, then retention checks whose spaced interval has passed. Derived from graded attempts, never stored (ADR-009).",
+  responses: {
+    200: { description: "The due queue", content: { "application/json": { schema: DueReviewQueue } } },
+  },
+});
+
+const startReviewSession = createRoute({
+  method: "post",
+  path: "/review/start",
+  description:
+    "Start a review session seeded with up to five due concepts, the ones named or else the first due. The tutor checks each with fresh checks; `message` is what the learner sends to begin.",
+  request: { body: { required: false, content: { "application/json": { schema: StartReview } } } },
+  responses: {
+    201: {
+      description: "The review session and the concepts it covers",
+      content: { "application/json": { schema: z.object({ session: Session, concepts: z.array(DueReviewItem), message: z.string() }) } },
+    },
+    400: errorResponse("Invalid concepts"),
+    409: errorResponse("Nothing (of what was named) is due for review"),
   },
 });
 
@@ -1556,6 +1608,20 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
       if (!course) return c.json({ error: "Course not found" }, 404);
       return c.json(toCourseJson(course, store, lessons), 200);
     })
+    .openapi(getMastery, (c) => c.json(globalMastery(store), 200))
+    .openapi(getCourseMastery, (c) => {
+      const record = courseMastery(c.req.valid("param").id, { store, lessons });
+      return record ? c.json(record, 200) : c.json({ error: "Course not found" }, 404);
+    })
+    .openapi(getDueReviews, (c) => c.json(dueReviewQueue({ store, lessons }), 200))
+    .openapi(startReviewSession, async (c) => {
+      const body = await c.req.json().catch(() => ({}));
+      const input = StartReview.safeParse(body ?? {});
+      if (!input.success) return c.json({ error: "Name one to five concepts to review." }, 400);
+      const result = startReview(input.data, { store, lessons });
+      if (!result.ok) return c.json({ error: result.message }, 409);
+      return c.json({ session: toSessionJson(result.session), concepts: result.items, message: result.message }, 201);
+    })
     .openapi(getMilestone, (c) => {
       const result = currentMilestone(c.req.valid("param").id, { store, lessons });
       if (!result.ok) return c.json({ error: result.error.message }, result.error.kind === "not_found" ? 404 : 409);
@@ -1919,7 +1985,7 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
       return c.json(distiller.view(id), 200);
     })
     .openapi(getConceptGraph, (c) => c.json(knowledge.conceptGraph(), 200))
-    .openapi(getConceptGraphView, (c) => c.json(conceptGraphView(knowledge.conceptGraph(), c.req.valid("query")), 200))
+    .openapi(getConceptGraphView, (c) => c.json(conceptGraphView(knowledge.conceptGraph(), c.req.valid("query"), masteryByConcept(globalMastery(store))), 200))
     .openapi(searchConceptsRoute, (c) => c.json(knowledge.findConcepts(c.req.valid("query").q, 20), 200))
     // Before /concepts/{id}, which would otherwise take "edges" as an id.
     .openapi(deleteConceptEdge, (c) => {
@@ -1940,7 +2006,7 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
     .openapi(getImportGraphView, (c) => {
       const { id } = c.req.valid("param");
       if (!noteStore.findImport(id)) return c.json({ error: "Import not found" }, 404);
-      return c.json(noteGraphView(resolveGraph(noteStore.importGraph(id)), knowledge.conceptGraph(), c.req.valid("query")), 200);
+      return c.json(noteGraphView(resolveGraph(noteStore.importGraph(id)), knowledge.conceptGraph(), c.req.valid("query"), masteryByConcept(globalMastery(store))), 200);
     })
     .openapi(findImportNotes, (c) => {
       const { id } = c.req.valid("param");

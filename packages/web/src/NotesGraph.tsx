@@ -1,4 +1,4 @@
-import { WHOLE_GRAPH_NOTES, type ConceptSummary, type NoteGraphView, type NoteSummary, type NoteView, type VaultImportView } from "@mivra/protocol";
+import { WHOLE_GRAPH_NOTES, type ConceptSummary, type MasteryStatus, type NoteGraphView, type NoteSummary, type NoteView, type VaultImportView } from "@mivra/protocol";
 import { Maximize, Minus, Plus, Search, Trash2, X } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import {
@@ -32,6 +32,7 @@ import {
   type GraphViewFilters,
 } from "./api.js";
 import { layoutNotesGraph, type NotesGraphLayout } from "./notes-graph-layout.js";
+import { MASTERY_LABEL, MASTERY_MARK_CLASS, MasteryBadge, evidenceText } from "./Mastery.js";
 
 type GraphNode = NoteGraphView["nodes"][number];
 
@@ -61,10 +62,12 @@ function nodeName(node: GraphNode, connections: number) {
       return `${node.label}, note in ${node.path}, ${links}`;
     case "tag":
       return `${node.label}, tag on ${plural(node.notes ?? 0, "note")}`;
-    case "concept":
+    case "concept": {
+      const standing = node.mastery ? `, ${MASTERY_LABEL[node.mastery.status].toLowerCase()} in your record` : "";
       return (node.notes ?? 0) > 0
-        ? `${node.label}, concept from ${plural(node.notes!, "note")}`
-        : `${node.label}, concept, ${links}`;
+        ? `${node.label}, concept from ${plural(node.notes!, "note")}${standing}`
+        : `${node.label}, concept, ${links}${standing}`;
+    }
     case "ghost":
       return `${node.label}, unresolved link, no such note`;
   }
@@ -358,6 +361,16 @@ function ConceptInspector({ view, concept, onChanged }: { view: NoteGraphView; c
           {[notes > 0 ? `from ${plural(notes, "note")}` : undefined, concept.fromSessions ? "recorded in tutoring sessions" : undefined].filter(Boolean).join(" · ") ||
             "linked by your notes"}
         </span>
+        {concept.mastery ? (
+          <span className="flex items-center gap-1.5" data-testid="concept-mastery">
+            <MasteryBadge status={concept.mastery.status} />
+            <span className="text-muted-foreground text-[0.8125rem]">{evidenceText(concept.mastery)}</span>
+          </span>
+        ) : (
+          <span className="text-muted-foreground text-[0.8125rem]" data-testid="concept-mastery">
+            Not answered on yet
+          </span>
+        )}
         {concept.fromSessions && (
           <AlertDialog
             open={confirming}
@@ -625,6 +638,8 @@ function GraphStatus({ view, loading, error, importName, isGlobal }: { view?: No
   );
 }
 
+const LEGEND_MASTERY: MasteryStatus[] = ["strength", "focus", "practicing", "unsure"];
+
 function Legend({ isGlobal }: { isGlobal: boolean }) {
   const items: [GraphNode["kind"], string][] = isGlobal
     ? [["concept", "Concept"]]
@@ -644,12 +659,36 @@ function Legend({ isGlobal }: { isGlobal: boolean }) {
           {text}
         </li>
       ))}
+      {LEGEND_MASTERY.map((status) => (
+        <li key={status} className="flex items-center gap-1" data-testid="legend-mastery">
+          <svg viewBox="-4 -4 8 8" className="size-2.5 overflow-visible">
+            <MasteryMark status={status} radius={3} />
+          </svg>
+          {MASTERY_LABEL[status]}
+        </li>
+      ))}
     </ul>
   );
 }
 
+/** A concept's standing in the learner's record, as a dot on its diamond: filled for answered, hollow for unsure. */
+function MasteryMark({ status, radius }: { status: MasteryStatus; radius: number }) {
+  return <circle r={radius} className={cn("stroke-[1.5]", MASTERY_MARK_CLASS[status])} data-mastery={status} />;
+}
+
 /** Each kind differs by shape, not only colour: a note is a filled dot, a concept a diamond, a tag a square, a ghost a dashed ring. */
-function NodeShape({ kind, radius: r, emphasis }: { kind: GraphNode["kind"]; radius: number; emphasis: boolean }) {
+function NodeShape({ kind, radius: r, emphasis, mastery }: { kind: GraphNode["kind"]; radius: number; emphasis: boolean; mastery?: MasteryStatus }) {
+  if (kind === "concept" && mastery) {
+    const mark = Math.max(2.5, r * 0.5);
+    return (
+      <>
+        <NodeShape kind={kind} radius={r} emphasis={emphasis} />
+        <g transform={`translate(${r * 0.95} ${-r * 0.95})`}>
+          <MasteryMark status={mastery} radius={mark} />
+        </g>
+      </>
+    );
+  }
   switch (kind) {
     case "note":
       return <circle r={r} className={emphasis ? "fill-foreground" : "fill-muted-foreground"} />;
@@ -840,7 +879,7 @@ function NotesGraphDrawing({
             {layout.nodes.map((node, i) => (
               <g key={node.id} transform={`translate(${node.x} ${node.y})`} className={cn(fading && !emphasised.has(i) && "opacity-35")}>
                 {(i === selectedIndex || (view.focus === node.id && selectedIndex === undefined)) && <circle r={node.radius + 4} className="fill-none stroke-foreground stroke-[1.5]" />}
-                <NodeShape kind={view.nodes[i]!.kind} radius={node.radius} emphasis={emphasised.has(i)} />
+                <NodeShape kind={view.nodes[i]!.kind} radius={node.radius} emphasis={emphasised.has(i)} mastery={view.nodes[i]!.mastery?.status} />
               </g>
             ))}
           </svg>

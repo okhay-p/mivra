@@ -848,6 +848,14 @@ function nextStep(prompt: PromptMessage[], effort?: string): Step {
     const sectionId = /"sectionId":"([^"]+)","title":"The idea"/.exec(system)?.[1] ?? "missing";
     return { tool: "change_lesson", input: { reason: "Simpler", operations: [{ op: "rewrite", sectionId, markdown: "Simpler: a limit is where f heads." }] } };
   }
+  // A spaced review (Phase 2A): a fresh check on the first concept the review was seeded with. Before the other
+  // scripts, since the learner's message names concepts other tests made up.
+  if (text.includes("Let's review")) {
+    if (prompt.slice(lastUser).some((m) => m.role === "tool")) return { text: "Answer it." };
+    const system = JSON.stringify(prompt[0]?.content).replaceAll("\\", "");
+    const first = /<review_concepts>n\{"concept":"([^"]+)"/.exec(system)?.[1] ?? "missing";
+    return { tool: "ask_multiple_choice", input: { ...check, concept: first, question: `A fresh question on ${first}: how many swaps?` } };
+  }
   if (text.includes("fail")) throw new Error("PROVIDER-SECRET-DETAIL");
   const toolResults = prompt.slice(lastUser).filter((m) => m.role === "tool").length;
   if (text.includes("cancelthinking")) return { controlled: "cancelthinking" };

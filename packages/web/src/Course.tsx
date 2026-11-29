@@ -1,4 +1,4 @@
-import { MAX_DOCUMENT_BYTES, MAX_GOAL_CHARS, type CourseKind, type CourseView, type KnownSource, type PlacementDepth } from "@mivra/protocol";
+import { MAX_DOCUMENT_BYTES, MAX_GOAL_CHARS, type CourseKind, type CourseView, type KnownSource, type MasteryRecord, type PlacementDepth } from "@mivra/protocol";
 import { Check, ChevronDown, CircleAlert, FileText, GraduationCap, Paperclip, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -10,7 +10,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { cn } from "@/lib/utils";
-import { startCourse, uploadDocument } from "./api.js";
+import { getCourseMastery, startCourse, uploadDocument } from "./api.js";
+import { MasteryGroups, hasMastery, recordEvidenceText } from "./Mastery.js";
 import { ModelPicker, useModelPicker } from "./ModelPicker.js";
 import { EYEBROW } from "./paper.js";
 
@@ -393,6 +394,7 @@ export function CourseBar({ course, children, onUndo }: { course: CourseView; ch
                   </li>
                 ))}
               </ol>
+              {open && <CourseMastery courseId={course.id} />}
               {syllabus.known.length > 0 && (
                 <div className="border-t pt-3">
                   <p className={cn(EYEBROW, "mb-2")}>What Mivra thinks you know</p>
@@ -414,5 +416,38 @@ export function CourseBar({ course, children, onUndo }: { course: CourseView; ch
         </CollapsibleContent>
       )}
     </Collapsible>
+  );
+}
+
+/**
+ * Where the learner stands on this course's concepts: their answers in its placement and its lessons, and the
+ * syllabus concepts they haven't answered on yet. Loaded each time the syllabus opens, so it's never stale for long.
+ */
+function CourseMastery({ courseId }: { courseId: string }) {
+  const [record, setRecord] = useState<MasteryRecord>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    let stale = false;
+    setRecord(undefined);
+    setError(undefined);
+    void getCourseMastery(courseId).then((result) => {
+      if (stale) return;
+      if (result.ok) setRecord(result.value);
+      else setError(result.error);
+    });
+    return () => {
+      stale = true;
+    };
+  }, [courseId]);
+  if (error) return <p className="text-destructive border-t pt-3 text-sm">Couldn't load your progress: {error}</p>;
+  if (!record || !hasMastery(record)) return null;
+  return (
+    <div className="flex flex-col gap-3 border-t pt-3" data-testid="course-mastery">
+      <div className="flex flex-col gap-0.5">
+        <p className={EYEBROW}>Your progress</p>
+        <p className="text-muted-foreground text-[0.8125rem]">{recordEvidenceText(record)}</p>
+      </div>
+      <MasteryGroups record={record} order={["focus", "strengths", "practicing", "unsure", "notStarted"]} label="Your progress by concept" />
+    </div>
   );
 }

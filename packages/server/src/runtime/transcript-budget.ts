@@ -24,6 +24,8 @@ export const TRANSCRIPT_NOTE_LABEL = "[Mivra transcript note. Added by Mivra, no
 const CONTINUATION_EVENT_ID = "mivra-continuation-event";
 
 const size = (message: UIMessage) => JSON.stringify(message.parts).length;
+/** A transcript's size as the budget counts it. */
+export const transcriptChars = (conversation: UIMessage[]) => conversation.reduce((sum, m) => sum + size(m), 0);
 
 const clip = (text: string) => {
   const flat = text.replace(/\s+/g, " ").trim();
@@ -47,10 +49,10 @@ function turnsOf(conversation: UIMessage[]): UIMessage[][] {
 
 /**
  * The transcript to replay: the latest turns that fit `maxChars`, at least the last MIN_RECENT_TURNS whatever their
- * size, and a note standing in for the dropped ones, or undefined if nothing was dropped. Deterministic, with no
- * model call.
+ * size, and a note standing in for the dropped ones, or undefined if nothing was dropped; `dropped` counts the turns
+ * left out, when any were. Deterministic, with no model call.
  */
-export function budgetTranscript(conversation: UIMessage[], maxChars = MAX_TRANSCRIPT_CHARS): { kept: UIMessage[]; note?: string } {
+export function budgetTranscript(conversation: UIMessage[], maxChars = MAX_TRANSCRIPT_CHARS): { kept: UIMessage[]; note?: string; dropped?: number } {
   const turns = turnsOf(conversation);
   const sizes = turns.map((turn) => turn.reduce((sum, m) => sum + size(m), 0));
   // suffix[i]: the size of turns i onwards.
@@ -101,5 +103,5 @@ export function budgetTranscript(conversation: UIMessage[], maxChars = MAX_TRANS
     ...(shown.length > 0 ? [`<earlier_turns>\n${dataRows(shown)}\n</earlier_turns>`] : []),
     "What Mivra knows about the learner is still in your instructions. If the learner refers to something you can't see here, ask them rather than guess.",
   ].join("\n");
-  return { kept: turns.slice(cut).flat(), note };
+  return { kept: turns.slice(cut).flat(), note, dropped: cut };
 }

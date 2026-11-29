@@ -4,7 +4,7 @@ import { and, asc, desc, eq, inArray, isNull, isNotNull, max, ne, or, sql } from
 import type { Db } from "../db/client.js";
 import type { ModelSelection } from "../model.js";
 import { dropPendingSessionConcepts, settleSessionConcepts } from "./knowledge-store.js";
-import { artifacts, attempts, courses, documentChunks, documents, lessons, memories, messages, notes, runs, sessions, syllabusVersions, vaultImports, type RunStatus } from "../db/schema.js";
+import { artifacts, attempts, courses, documentChunks, documents, lessons, memories, messages, notes, reviewSessions, runs, sessions, syllabusVersions, vaultImports, type RunStatus } from "../db/schema.js";
 
 export type { RunStatus };
 
@@ -12,7 +12,7 @@ export type SessionRow = typeof sessions.$inferSelect;
 export type ArtifactRow = typeof artifacts.$inferSelect;
 export type AttemptRow = typeof attempts.$inferSelect;
 /** One graded attempt as evidence. `unsure` marks a placement "Not sure": not correct, but not a wrong answer either. */
-export type EvidenceRow = Pick<AttemptRow, "id" | "concept" | "correct" | "createdAt"> & Partial<Pick<AttemptRow, "judge">> & { unsure?: boolean };
+export type EvidenceRow = Pick<AttemptRow, "id" | "concept" | "correct" | "createdAt"> & Partial<Pick<AttemptRow, "judge" | "sessionId">> & { unsure?: boolean };
 export type MemoryRow = typeof memories.$inferSelect;
 /** The imported note a memory was drawn from. */
 export type MemorySource = { noteId: string; importId: string; importName: string; path: string; title: string };
@@ -434,6 +434,22 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
       return row;
     },
 
+    /** Creates a spaced-review session (Phase 2A) seeded with the due concepts it reviews. */
+    createReviewSession(title: string, concepts: unknown[]): SessionRow {
+      return db.transaction((tx) => {
+        const now = new Date();
+        const row = { id: randomUUID(), title, titleSetByLearner: false, createdAt: now, updatedAt: now };
+        tx.insert(sessions).values(row).run();
+        tx.insert(reviewSessions).values({ sessionId: row.id, concepts, createdAt: now }).run();
+        return row;
+      });
+    },
+
+    /** The concepts a review session was seeded with, as stored; undefined for any other session. */
+    findReviewSession(sessionId: string): { concepts: unknown; createdAt: Date } | undefined {
+      return db.select({ concepts: reviewSessions.concepts, createdAt: reviewSessions.createdAt }).from(reviewSessions).where(eq(reviewSessions.sessionId, sessionId)).get();
+    },
+
     /**
      * Gives a session the learner's title, which automatic titling then never replaces. It isn't counted
      * as activity, so the session keeps its place in the sidebar. Undefined if there's no such session.
@@ -497,7 +513,7 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
      * Saves the user message and claims the session's single running slot, atomically.
      * Throws Conflict if the message id was used before or a run is already in progress.
      */
-    startRun(session: SessionRow, message: UIMessage, selection?: ModelSelection): string {
+    startRun(session: SessionRow, message: UIMessage, selection?: ModelSelection, lessonId?: string): string {
       return db.transaction((tx) => {
         if (tx.select({ id: messages.id }).from(messages).where(eq(messages.id, message.id)).get()) {
           throw new Conflict("This message id has already been used");
@@ -516,7 +532,7 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
           .run();
         const runId = randomUUID();
         tx.insert(runs)
-          .values({ id: runId, sessionId: session.id, userMessageId: message.id, status: "running", startedAt: now, model: selection?.model, effort: selection?.effort, endpoint: selection?.endpoint })
+          .values({ id: runId, sessionId: session.id, userMessageId: message.id, status: "running", startedAt: now, model: selection?.model, effort: selection?.effort, endpoint: selection?.endpoint, lessonId: lessonId ?? "" })
           .run();
 
         const title = seq === 1 && session.title === DEFAULT_TITLE && !session.titleSetByLearner ? firstText(message)?.trim().slice(0, 60) : undefined;
@@ -561,7 +577,7 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
         if (retry) tx.update(runs).set({ continuationOf: null }).where(eq(runs.id, retry.id)).run();
         if (tx.select({ id: runs.id }).from(runs).where(eq(runs.continuationOf, source.id)).get()) return;
         const row = { id: randomUUID(), sessionId, userMessageId: source.userMessageId,
-          continuationOf: source.id, status: "running" as const, startedAt, model: selection?.model, effort: selection?.effort, endpoint: selection?.endpoint };
+          continuationOf: source.id, status: "running" as const, startedAt, model: selection?.model, effort: selection?.effort, endpoint: selection?.endpoint, lessonId: source.lessonId };
         tx.insert(runs).values(row).run();
         return row;
       });
@@ -662,8 +678,13 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
       });
     },
 
-    /** The learner's most recent graded attempts across all sessions, newest first. Rowid breaks timestamp ties. */
-    listRecentEvidence(limit: number): EvidenceRow[] {
+    /**
+     * The learner's most recent graded attempts across all sessions, newest first. Rowid breaks timestamp ties.
+     * `sessionIds` keeps only those sessions' attempts (an empty list keeps none); `withConcept` only attempts that
+     * still name a concept, so attempts that aren't evidence don't use up the limit.
+     */
+    listRecentEvidence(limit: number, options: { sessionIds?: string[]; withConcept?: boolean } = {}): EvidenceRow[] {
+      if (options.sessionIds?.length === 0) return [];
       return db
         .select({
           id: attempts.id,
@@ -671,13 +692,35 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
           correct: attempts.correct,
           createdAt: attempts.createdAt,
           judge: attempts.judge,
+          sessionId: attempts.sessionId,
           // Only a placement grade has result "unsure" (its "Not sure" answer); read from the stored grade, so old rows count too.
           unsure: sql<number>`coalesce(json_extract(${attempts.grade}, '$.result') = 'unsure', 0)`.mapWith(Boolean),
         })
         .from(attempts)
+        .where(and(options.sessionIds ? inArray(attempts.sessionId, options.sessionIds) : undefined, options.withConcept ? isNotNull(attempts.concept) : undefined))
         .orderBy(desc(attempts.createdAt), desc(sql`rowid`))
         .limit(limit)
         .all();
+    },
+
+    /**
+     * Recent attempted artifacts that name a concept, newest first, for giving a spaced-review session the earlier
+     * question stems it should not repeat.
+     */
+    listRecentAttemptArtifacts(limit: number): { concept: string; kind: string; spec: unknown }[] {
+      return db
+        .select({
+          concept: attempts.concept,
+          kind: artifacts.kind,
+          spec: artifacts.spec,
+        })
+        .from(attempts)
+        .innerJoin(artifacts, eq(artifacts.id, attempts.artifactId))
+        .where(isNotNull(attempts.concept))
+        .orderBy(desc(attempts.createdAt), desc(sql`"attempts"."rowid"`))
+        .limit(limit)
+        .all()
+        .filter((row): row is { concept: string; kind: string; spec: unknown } => row.concept !== null);
     },
 
     /**
