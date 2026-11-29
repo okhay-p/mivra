@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { openDb, type Db } from "../src/db/client.js";
 import { lessons as lessonsTable, runs } from "../src/db/schema.js";
+import { MAX_COURSES } from "../src/runtime/learner-context.js";
 import { NOTE_EXCERPTS_LABEL } from "../src/runtime/note-context.js";
 import { createLessonStore } from "../src/store/lesson-store.js";
 import { createSessionStore } from "../src/store/session-store.js";
@@ -195,6 +196,20 @@ describe("lessons", () => {
     expect(JSON.stringify(done.lesson)).not.toContain("referenceSolution");
     expect(JSON.stringify(prompts)).toContain("referenceSolution failed");
     expect(done.lesson.checks).toEqual({ total: 2, answered: 0 });
+  });
+
+  it("tells the model about the learner's other courses, bounded, but not the lesson's own", async () => {
+    const { app, db, course, topics, prompts } = await setup(basic);
+    const store = createSessionStore(db);
+    for (let i = 0; i < MAX_COURSES + 3; i++) store.createCourse(`Other course ${i}`);
+    const { lesson } = (await (await start(app, course.id, topics[0]!.id)).json()) as LessonJson;
+    await until(app, lesson.id, "ready");
+    const first = JSON.parse(prompts[0]!) as { role: string; content: string | { text?: string }[] }[];
+    const instructions = typeof first[0]!.content === "string" ? first[0]!.content : first[0]!.content.map((p) => p.text ?? "").join("");
+    const block = /<learner_courses>\n([\s\S]*?)\n<\/learner_courses>/.exec(instructions)?.[1] ?? "";
+    const titles = block.split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { course: string }).course);
+    expect(titles).toHaveLength(MAX_COURSES);
+    expect(titles.every((t) => t.startsWith("Other course"))).toBe(true);
   });
 
   it("is written just in time: the next topic waits until the earlier lesson is finished", async () => {

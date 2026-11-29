@@ -106,6 +106,33 @@ describe("MemoryPanel", () => {
     expect(await screen.findByText("Database is busy")).toBeTruthy();
   });
 
+  it("keeps memories editable and deletable when the course list fails to load", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+      isCourses(input) ? json({ error: "Courses are unavailable" }, 500) : json([memory()]),
+    );
+    render(<MemoryPanel open onOpenChange={() => {}} onOpenCourse={() => {}} />);
+    expect(await screen.findByText("Wants to pass interviews")).toBeTruthy();
+    expect(await screen.findByText(/Courses are unavailable/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Delete" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Courses" })).toBeNull();
+  });
+
+  it("still lists courses when memories fail to load", async () => {
+    openPanelWith([course()], [json({ error: "Database is busy" }, 500)]);
+    expect(await screen.findByRole("region", { name: "Courses" })).toBeTruthy();
+    expect(await screen.findByText("Database is busy")).toBeTruthy();
+    expect(screen.queryByText(/^No memories yet/)).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("says there are no memories yet when memories are empty and courses failed", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => (isCourses(input) ? json({ error: "Courses are unavailable" }, 500) : json([])));
+    render(<MemoryPanel open onOpenChange={() => {}} onOpenCourse={() => {}} />);
+    expect(await screen.findByText(/^No memories yet\. As you learn/)).toBeTruthy();
+    expect(screen.queryByText("Back to learning")).toBeNull();
+  });
+
   it("hides a held memory's content, and allows deleting but not editing it", async () => {
     openPanel(json([memory({ held: true, text: null, basis: null })]));
     expect(await screen.findByText("Hidden until you answer the check in that session.")).toBeTruthy();

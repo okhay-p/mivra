@@ -284,12 +284,17 @@ function Distillation({ entry, onChange }: { entry: VaultImportView; onChange: (
     );
   } else if (view.concepts > 0 || view.memories > 0) {
     body = <p className="text-muted-foreground">{drawn[0]!.toUpperCase() + drawn.slice(1)}.</p>;
-  } else {
+  } else if (!view.conceptsSkipped) {
     return null;
   }
   return (
     <div className="flex flex-col gap-2" role="group" aria-label="Concepts from these notes">
       {body}
+      {view.conceptsSkipped ? (
+        <p className="text-muted-foreground">
+          {plural(view.conceptsSkipped, "new concept")} left out: the concept graph is full. Deleting an import you no longer need makes room.
+        </p>
+      ) : null}
       {error && (
         <p className="text-destructive" role="alert">
           {error}

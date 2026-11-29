@@ -242,6 +242,23 @@ describe("multiple_choice through the agent", () => {
     }
   });
 
+  it("reads a stored placement \"Not sure\" back as unsure evidence, not a wrong answer", () => {
+    const db = openDb(":memory:");
+    const store = createSessionStore(db);
+    const session = store.createSession();
+    const runId = store.startRun(session, userMessage("hi"));
+    const record = (kind: string, answer: object, grade: object, toolCallId: string) => {
+      const artifact = store.createArtifact({ sessionId: session.id, runId, toolCallId, kind, version: 1, spec: check });
+      store.createAttempt({ artifactId: artifact.id, sessionId: session.id, answer, grade, correct: false, concept: "closures" });
+    };
+    record("multiple_choice", { optionIndex: 0 }, { correctIndex: 1 }, "a");
+    record("placement_question", { optionIndex: 1 }, { result: "incorrect", correctIndex: 0 }, "b");
+    record("placement_question", { unsure: true }, { result: "unsure", correctIndex: 0 }, "c");
+
+    expect(store.listRecentEvidence(10).map((e) => e.unsure)).toEqual([true, false, false]);
+    expect(deriveConceptState(store.listRecentEvidence(10))).toMatchObject([{ attempts: 3, correct: 0, unsure: 1, lastResult: "unsure" }]);
+  });
+
   it("releases the run if the learner's record can't be read", async () => {
     const db = openDb(":memory:");
     const store = createSessionStore(db);

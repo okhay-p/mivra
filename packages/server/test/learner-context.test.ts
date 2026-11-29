@@ -34,6 +34,18 @@ describe("deriveConceptState", () => {
   it("skips attempts with no concept", () => {
     expect(deriveConceptState([attempt(null, true)])).toEqual([]);
   });
+
+  it("keeps a placement \"Not sure\" apart from a wrong answer", () => {
+    const unsure = { ...attempt("closures", false, 3), unsure: true };
+    expect(deriveConceptState([unsure, attempt("Closures", false, 2), attempt("heaps", true, 1)])).toEqual([
+      { concept: "closures", attempts: 2, correct: 0, unsure: 1, lastResult: "unsure", lastSeen: "2026-10-03" },
+      { concept: "heaps", attempts: 1, correct: 1, lastResult: "correct", lastSeen: "2026-10-01" },
+    ]);
+    // A wrong answer after Not sure is the latest result; the unsure count stays.
+    expect(deriveConceptState([attempt("closures", false, 4), unsure])).toEqual([
+      { concept: "closures", attempts: 2, correct: 0, unsure: 1, lastResult: "incorrect", lastSeen: "2026-10-04" },
+    ]);
+  });
 });
 
 describe("learnerContext", () => {

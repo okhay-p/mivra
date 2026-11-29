@@ -94,6 +94,8 @@ export const DistillationView = z
     /** Concepts and memories drawn from this import's notes so far. */
     concepts: z.number().int(),
     memories: z.number().int(),
+    /** New concepts the current or last run left out because the concept graph was full (MAX_CONCEPT_NODES); absent when none. */
+    conceptsSkipped: z.number().int().optional(),
   })
   .strict();
 export type DistillationView = z.infer<typeof DistillationView>;

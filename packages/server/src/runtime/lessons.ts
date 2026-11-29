@@ -25,7 +25,8 @@ import { errorText } from "./errors.js";
 import { checkIsCurrent } from "../exercises/milestone-revision.js";
 import { milestoneCheckPassed, readReview } from "./milestones.js";
 import { withDocumentExcerpts } from "./document-context.js";
-import { MAX_CONCEPTS, MAX_CONCEPT_EDGES, MAX_EVIDENCE, MAX_IMPORTED_MEMORIES, MAX_MEMORIES, dataRows, deriveConceptState, learnerContext } from "./learner-context.js";
+import { courseSummaries } from "./course-summaries.js";
+import { MAX_CONCEPTS, MAX_CONCEPT_EDGES, MAX_COURSES, MAX_EVIDENCE, MAX_IMPORTED_MEMORIES, MAX_MEMORIES, dataRows, deriveConceptState, learnerContext } from "./learner-context.js";
 import { lessonNoteContext, matchConceptKeysInText, type NoteContext } from "./note-context.js";
 import { RENDERING_RULES, containStreamErrors } from "./turn-runner.js";
 
@@ -284,7 +285,8 @@ export function createLessonGenerator({ store, lessons, registry, model, models,
         imported && notes ? notes.listImports() : [],
         "for a lesson whose topic matches a note",
         store.listImportedMemoriesForModel(MAX_IMPORTED_MEMORIES),
-        [],
+        // The learner's other courses, bounded as on chat turns; this lesson's own course is described below.
+        courseSummaries(store, lessons, { limit: MAX_COURSES, ...(course ? { exceptSessionId: course.sessionId } : {}) }),
         conceptEdges,
       ),
       imported?.rules,

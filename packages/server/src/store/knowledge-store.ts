@@ -253,7 +253,7 @@ export function createKnowledgeStore(db: Db, clock: () => Date = () => new Date(
      * Saves what one group of notes yielded, all or nothing. A note whose text changed (or that was deleted) since it
      * was read gets nothing: its new text waits for its own turn. `read` maps each note read to the hash it had then.
      */
-    saveDistilled(read: Map<string, string>, distilled: Distilled): { concepts: number; edges: number; memories: number } {
+    saveDistilled(read: Map<string, string>, distilled: Distilled): { concepts: number; edges: number; memories: number; conceptsSkipped: number } {
       const now = clock();
       return db.transaction((tx) => {
         // Statements are batched: a group of notes yields dozens of rows, and each statement built and prepared on its
@@ -275,6 +275,8 @@ export function createKnowledgeStore(db: Db, clock: () => Date = () => new Date(
         }
         let nodes = tx.get<{ n: number }>(sql`select count(*) as n from concepts`)?.n ?? 0;
         let savedConcepts = 0;
+        // New concepts left out because the graph is full, reported so the learner sees why notes yielded less.
+        let skippedAtLimit = 0;
         const newConcepts: (typeof concepts.$inferInsert)[] = [];
         const sourceRows: (typeof conceptSources.$inferInsert)[] = [];
         for (const concept of distilled.concepts) {
@@ -282,7 +284,10 @@ export function createKnowledgeStore(db: Db, clock: () => Date = () => new Date(
           if (sources.length === 0) continue;
           let id = ids.get(concept.key);
           if (!id) {
-            if (nodes >= MAX_CONCEPT_NODES) continue;
+            if (nodes >= MAX_CONCEPT_NODES) {
+              skippedAtLimit++;
+              continue;
+            }
             id = randomUUID();
             newConcepts.push({ id, key: concept.key, name: concept.name, createdAt: now });
             ids.set(concept.key, id);
@@ -350,7 +355,7 @@ export function createKnowledgeStore(db: Db, clock: () => Date = () => new Date(
         }
         for (const batch of batches(memoryRows)) tx.insert(memories).values(batch).run();
         for (const batch of batches(supportRows)) tx.insert(memorySources).values(batch).onConflictDoNothing().run();
-        return { concepts: savedConcepts, edges: savedEdges, memories: memoryRows.length };
+        return { concepts: savedConcepts, edges: savedEdges, memories: memoryRows.length, conceptsSkipped: skippedAtLimit };
       });
     },
 
@@ -626,56 +631,45 @@ export function createKnowledgeStore(db: Db, clock: () => Date = () => new Date(
       const max = Math.floor(limit);
       if (keys.length === 0 || !Number.isFinite(max) || max <= 0) return [];
       const seedIds: string[] = [];
-      const seedKeySet = new Set<string>();
       for (const batch of batches(keys)) {
-        for (const row of db.select({ id: concepts.id, key: concepts.key }).from(concepts).where(inArray(concepts.key, batch)).all()) {
-          seedIds.push(row.id);
-          seedKeySet.add(row.key);
-        }
+        for (const row of db.select({ id: concepts.id }).from(concepts).where(inArray(concepts.key, batch)).all()) seedIds.push(row.id);
       }
       if (seedIds.length === 0) return [];
       type Candidate = { fromKey: string; from: string; toKey: string; to: string; kind: EdgeKind; support: number; bothSeeds: number };
       const byEdge = new Map<string, Candidate>();
-      // Two IN clauses per query, so halve the batch size to stay well below SQLite's bind limit.
-      const edgeBatch = Math.floor(BATCH / 2);
-      for (let i = 0; i < seedIds.length; i += edgeBatch) {
-        const batch = seedIds.slice(i, i + edgeBatch);
-        const ids = sql.join(batch.map((id) => sql`${id}`), sql`, `);
-        const rows = db.all<Candidate>(sql`
-          select
-            case when e.kind = 'related' and f.key > t.key then t.key else f.key end as fromKey,
-            case when e.kind = 'related' and f.key > t.key then t.name else f.name end as "from",
-            case when e.kind = 'related' and f.key > t.key then f.key else t.key end as toKey,
-            case when e.kind = 'related' and f.key > t.key then f.name else t.name end as "to",
-            e.kind as kind,
-            count(*) as support,
-            case when e.from_id in (${ids}) and e.to_id in (${ids}) then 0 else 1 end as bothSeeds
-          from (
-            select from_id, to_id, kind from concept_edges
-            union all
-            select from_id, to_id, kind from concept_session_edges where status = 'active'
-          ) e
-          join concepts f on f.id = e.from_id
-          join concepts t on t.id = e.to_id
-          where e.from_id in (${ids}) or e.to_id in (${ids})
-          group by e.from_id, e.to_id, e.kind
-          order by
-            bothSeeds asc,
-            case e.kind when 'prerequisite' then 0 else 1 end asc,
-            support desc,
-            fromKey asc,
-            toKey asc
-          limit ${max}
-        `);
-        for (const row of rows) {
-          const edgeKey = `${row.kind}\u0000${row.fromKey}\u0000${row.toKey}`;
-          if (!byEdge.has(edgeKey)) {
-            byEdge.set(edgeKey, {
-              ...row,
-              bothSeeds: seedKeySet.has(row.fromKey) && seedKeySet.has(row.toKey) ? 0 : 1,
-            });
-          }
-        }
+      // Every seed goes in as one JSON parameter, so the query stays under SQLite's bind limit however many seeds
+      // there are, and an edge between two seeds ranks as one whichever seeds they are: ranking per batch of seeds
+      // would cut a cross-batch seed-to-seed edge before the merge could see it.
+      const seeds = sql`(select value from json_each(${JSON.stringify(seedIds)}))`;
+      const rows = db.all<Candidate>(sql`
+        select
+          case when e.kind = 'related' and f.key > t.key then t.key else f.key end as fromKey,
+          case when e.kind = 'related' and f.key > t.key then t.name else f.name end as "from",
+          case when e.kind = 'related' and f.key > t.key then f.key else t.key end as toKey,
+          case when e.kind = 'related' and f.key > t.key then f.name else t.name end as "to",
+          e.kind as kind,
+          count(*) as support,
+          case when e.from_id in ${seeds} and e.to_id in ${seeds} then 0 else 1 end as bothSeeds
+        from (
+          select from_id, to_id, kind from concept_edges
+          union all
+          select from_id, to_id, kind from concept_session_edges where status = 'active'
+        ) e
+        join concepts f on f.id = e.from_id
+        join concepts t on t.id = e.to_id
+        where e.from_id in ${seeds} or e.to_id in ${seeds}
+        group by e.from_id, e.to_id, e.kind
+        order by
+          bothSeeds asc,
+          case e.kind when 'prerequisite' then 0 else 1 end asc,
+          support desc,
+          fromKey asc,
+          toKey asc
+        limit ${max}
+      `);
+      for (const row of rows) {
+        const edgeKey = `${row.kind}\u0000${row.fromKey}\u0000${row.toKey}`;
+        if (!byEdge.has(edgeKey)) byEdge.set(edgeKey, row);
       }
       const kindRank = (k: EdgeKind) => (k === "prerequisite" ? 0 : 1);
       return [...byEdge.values()]

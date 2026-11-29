@@ -55,6 +55,7 @@ export const SearchNotesInput = z
 
 const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max).replace(/[\uD800-\uDBFF]$/, "")}…`);
 const headingDisplay = (heading: string) => heading.split(" > ").join(" › ");
+/** Neutralizes `<` in every string a note tool returns, so note text can never open or close a prompt tag. */
 const escapeNoteText = (text: string) => text.replaceAll("<", "\\u003c");
 const wrapUntrusted = (text: string) => `<untrusted_note_data>\n${escapeNoteText(text)}\n</untrusted_note_data>`;
 
@@ -114,13 +115,13 @@ function resolveNoteLinks(notes: NoteStore, note: { id: string; importId: string
   for (const link of resolved.links) {
     if (!link.to || link.to === note.id || seenOut.has(link.to)) continue;
     seenOut.add(link.to);
-    linksTo.push({ noteId: link.to, title: clip(titles.get(link.to)!, MAX_TITLE_CHARS) });
+    linksTo.push({ noteId: link.to, title: escapeNoteText(clip(titles.get(link.to)!, MAX_TITLE_CHARS)) });
     if (linksTo.length >= MAX_READ_LINKS) break;
   }
 
   const linkedFrom = notes
     .backlinks(note.importId, { id: note.id, path: note.path, titleKey: note.titleKey, aliases: note.aliases }, MAX_READ_LINKS)
-    .map((back) => ({ noteId: back.id, title: clip(back.title, MAX_TITLE_CHARS) }));
+    .map((back) => ({ noteId: back.id, title: escapeNoteText(clip(back.title, MAX_TITLE_CHARS)) }));
 
   return { linksTo, linkedFrom };
 }
@@ -145,14 +146,14 @@ export const coreNotes: Plugin = {
           inputSchema: ReadNoteInput,
           execute: async ({ noteId, heading }) => {
             const note = notes?.findNote(noteId);
-            if (!notes || !note) return { status: "not_found" as const, noteId };
+            if (!notes || !note) return { status: "not_found" as const, noteId: escapeNoteText(noteId) };
 
             const { body: fullBody, sections } = extractNoteSections(note.body);
             const allHeadings: string[] = [];
             const seenHeadings = new Set<string>();
             for (const section of sections) {
               if (!section.heading) continue;
-              const display = clip(headingDisplay(section.heading), MAX_HEADING_DISPLAY_CHARS);
+              const display = escapeNoteText(clip(headingDisplay(section.heading), MAX_HEADING_DISPLAY_CHARS));
               if (!seenHeadings.has(display)) {
                 seenHeadings.add(display);
                 allHeadings.push(display);
@@ -177,14 +178,14 @@ export const coreNotes: Plugin = {
               status: "ok" as const,
               notice: UNTRUSTED_NOTE_NOTICE,
               noteId: note.id,
-              title: clip(note.title, MAX_TITLE_CHARS),
-              path: clip(note.path, MAX_PATH_CHARS),
-              tags: note.tags.slice(0, MAX_READ_TAGS),
+              title: escapeNoteText(clip(note.title, MAX_TITLE_CHARS)),
+              path: escapeNoteText(clip(note.path, MAX_PATH_CHARS)),
+              tags: note.tags.slice(0, MAX_READ_TAGS).map(escapeNoteText),
               headings,
               ...(headingsTruncated ? { headingsTruncated: true as const } : {}),
               linksTo,
               linkedFrom,
-              ...(heading !== undefined ? { requestedHeading: heading, headingMatched } : {}),
+              ...(heading !== undefined ? { requestedHeading: escapeNoteText(heading), headingMatched } : {}),
               truncated,
               body: wrapUntrusted(clippedBody),
             };
@@ -226,8 +227,8 @@ export const coreNotes: Plugin = {
               notice: UNTRUSTED_NOTE_NOTICE,
               matches: rawMatches.map((m) => ({
                 noteId: m.noteId,
-                title: clip(m.title, MAX_TITLE_CHARS),
-                ...(m.heading ? { heading: clip(headingDisplay(m.heading), MAX_HEADING_DISPLAY_CHARS) } : {}),
+                title: escapeNoteText(clip(m.title, MAX_TITLE_CHARS)),
+                ...(m.heading ? { heading: escapeNoteText(clip(headingDisplay(m.heading), MAX_HEADING_DISPLAY_CHARS)) } : {}),
                 snippet: wrapUntrusted(clip(m.text, MAX_SEARCH_SNIPPET_CHARS)),
               })),
             };
