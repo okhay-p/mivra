@@ -294,4 +294,16 @@ describe("resolveCitations", () => {
     expect(resolved[1]).toMatchObject({ status: "ok", locator: "Section A", text: "Short introduction." });
     expect(resolved[2]).toMatchObject({ status: "ok", locator: "Section B", text: "The key invariant is preserved." });
   });
+
+  it("enforces MAX_NOTE_CHARS after expanding packed outline sections and restricts citable refs to retained rows", async () => {
+    const { db, newSession, importVault, turn } = setup();
+    const outline = Array.from({ length: 30 }, (_, i) => `# Topic ${i + 1}\nShort graph note ${i + 1}.`).join("\n");
+    await importVault([{ path: "CS/Outline.md", text: outline }]);
+    const noteId = db.select().from(notesTable).all().find((n) => n.path === "CS/Outline.md")!.id;
+    const { shown } = await turn(await newSession(), "Tell me about graph note");
+    expect(shown.length).toBeGreaterThan(0);
+    expect(shown.length).toBeLessThan(30);
+    // The 30th heading was dropped by the budget, so it must not be citable.
+    expect(shown).not.toContain(noteCitationRef(noteId, "Topic 30"));
+  });
 });

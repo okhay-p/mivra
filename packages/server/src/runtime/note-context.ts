@@ -445,8 +445,21 @@ function notesFor(store: NoteStore, text: string, use: NoteUse, knowledge?: Know
   const excerpts = matchingExcerpts(store, text, knowledge, hintConcepts);
   if (excerpts.length === 0) return { rules, noteIds: [], citable: [] };
 
-  const notes = [...new Map(excerpts.map((e) => [e.noteId, { noteId: e.noteId, importId: e.importId, path: e.path, title: e.title }])).values()];
-  const aligned = excerpts.flatMap((e) => unpackExcerptSections(store, e));
+  // Enforce MAX_NOTE_CHARS on the expanded section rows and derive citable/notes only from retained rows.
+  const aligned: NoteExcerpt[] = [];
+  const alignedRows: ReturnType<typeof excerptRow>[] = [];
+  let usedNoteChars = 0;
+  for (const excerpt of excerpts) {
+    for (const part of unpackExcerptSections(store, excerpt)) {
+      const row = excerptRow(part);
+      const size = dataRows([row]).length + (alignedRows.length > 0 ? 1 : 0);
+      if (alignedRows.length > 0 && usedNoteChars + size > MAX_NOTE_CHARS) break;
+      usedNoteChars += size;
+      aligned.push(part);
+      alignedRows.push(row);
+    }
+  }
+  const notes = [...new Map(aligned.map((e) => [e.noteId, { noteId: e.noteId, importId: e.importId, path: e.path, title: e.title }])).values()];
   const { links, neighborRows, neighborRefs } = linkedContext(store, notes);
   return {
     rules,
@@ -455,7 +468,7 @@ function notesFor(store: NoteStore, text: string, use: NoteUse, knowledge?: Know
     excerpts: [
       NOTE_EXCERPTS_LABEL,
       `Below are excerpts of the learner's own notes that match ${use.matching}, at most ${MAX_EXCERPTS_PER_NOTE} per note. Each gives the note's title and the heading it sits under.`,
-      `<note_excerpts>\n${dataRows(aligned.map(excerptRow))}\n</note_excerpts>`,
+      `<note_excerpts>\n${dataRows(alignedRows)}\n</note_excerpts>`,
       ...(neighborRows.length > 0
         ? [
             "Lead excerpts from closely linked neighbor notes (linked context, not direct matches).",
