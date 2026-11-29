@@ -3,6 +3,7 @@ import type { UIMessage } from "ai";
 import { and, asc, desc, eq, inArray, isNull, isNotNull, max, ne, or, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import type { ModelSelection } from "../model.js";
+import { dropPendingSessionConcepts, settleSessionConcepts } from "./knowledge-store.js";
 import { artifacts, attempts, courses, documentChunks, documents, lessons, memories, messages, notes, runs, sessions, syllabusVersions, vaultImports, type RunStatus } from "../db/schema.js";
 
 export type { RunStatus };
@@ -115,8 +116,11 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
         .set({ status: "failed", error: "The server stopped before the reply finished", endedAt: clock() })
         .where(eq(runs.status, "running"))
         .run();
-      // Their replies never completed, so neither did anything they tried to remember.
-      db.delete(memories).where(eq(memories.status, "pending")).run();
+      // Their replies never completed, so neither did anything they tried to remember or link.
+      db.transaction((tx) => {
+        tx.delete(memories).where(eq(memories.status, "pending")).run();
+        dropPendingSessionConcepts(tx);
+      });
     },
 
     /** Sessions, most recent first, with the course each one teaches, if any. A lesson's own session is hidden. */
@@ -456,6 +460,8 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
         // A pending memory waits on its run to finish; with the run gone it never would.
         const runIds = tx.select({ id: runs.id }).from(runs).where(inArray(runs.sessionId, ids)).all().map((r) => r.id);
         if (runIds.length > 0) tx.delete(memories).where(and(eq(memories.status, "pending"), inArray(memories.runId, runIds))).run();
+        // So does a concept link one of its runs has pending; links already settled stay, as memories do.
+        dropPendingSessionConcepts(tx, runIds);
         // Lesson sessions first: once the course cascade runs, the lessons that name them are gone.
         tx.delete(sessions).where(inArray(sessions.id, ids.slice(1))).run();
         tx.delete(sessions).where(eq(sessions.id, id)).run();
@@ -583,6 +589,8 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
           .where(and(eq(runs.id, runId), eq(runs.status, "running")))
           .run();
 
+        // Concept links, like memories, count only if the reply completed (ADR-009).
+        settleSessionConcepts(tx, runId, status === "completed");
         const pending = and(eq(memories.runId, runId), eq(memories.status, "pending"));
         if (status !== "completed") {
           tx.delete(memories).where(pending).run();

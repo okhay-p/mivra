@@ -31,6 +31,9 @@ export function ftsQuery(text: string, keep: (term: string) => boolean = () => t
 }
 
 /** The distinct words ftsQuery searches for, letters and digits only, in the order they first appear. */
+/** Whether a word is too common to say anything about a topic on its own, such as "go", "use" or "it". */
+export const isIgnoredTerm = (term: string) => IGNORED_TERMS.has(term);
+
 export function queryTerms(text: string, keep: (term: string) => boolean = () => true): string[] {
   const terms = new Set((text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((term) => !IGNORED_TERMS.has(term) && keep(term)));
   return [...terms].slice(0, MAX_QUERY_TERMS);

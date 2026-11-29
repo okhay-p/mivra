@@ -27,7 +27,7 @@ export const unzipVaultInChild: UnzipVault = (bytes, options) =>
   }, options);
 
 export type ZipImportError = {
-  kind: "not_found" | "duplicate_name" | "bad_request" | "too_large" | "wrong_type" | "unreadable" | "busy";
+  kind: "not_found" | "duplicate_name" | "conflict" | "bad_request" | "too_large" | "wrong_type" | "unreadable" | "busy";
   message: string;
 };
 

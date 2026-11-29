@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { closeSpelling, nameIndex } from "../notes/distil.js";
 import { conceptKey } from "../runtime/learner-context.js";
@@ -38,6 +38,11 @@ export interface Distilled {
 
 /** Most concept nodes kept, so a hostile vault can't grow the graph without end. */
 export const MAX_CONCEPT_NODES = 5_000;
+/**
+ * Most concept links one tutoring reply can record. A reply that teaches a topic links a handful; anything beyond
+ * this is the model looping or being steered by hostile text (a document or note), and would flood the graph.
+ */
+export const MAX_SESSION_EDGES_PER_RUN = 5;
 
 const BATCH = 500;
 const batches = <T>(items: T[]) => Array.from({ length: Math.ceil(items.length / BATCH) }, (_, i) => items.slice(i * BATCH, (i + 1) * BATCH));
@@ -82,7 +87,8 @@ export function detachMemories(tx: Db | Tx, noteIds: string[]) {
 
 /**
  * Deletes concepts no note or session supports any more: none lists it as a source, and no edge touches it. An edge
- * keeps its ends, so rewriting one note doesn't break the edges other notes or sessions drew to its concepts.
+ * keeps its ends, so rewriting one note doesn't break the edges other notes or sessions drew to its concepts. Rows a
+ * run still has pending count as support, so a concept isn't deleted from under a reply that is still running.
  */
 export function dropUnsupportedConcepts(tx: Db | Tx) {
   tx.run(sql`
@@ -91,6 +97,78 @@ export function dropUnsupportedConcepts(tx: Db | Tx) {
       and not exists (select 1 from concept_edges e where e.from_id = concepts.id or e.to_id = concepts.id)
       and not exists (select 1 from concept_session_edges e where e.from_id = concepts.id or e.to_id = concepts.id)`);
 }
+
+/**
+ * Settles what a tutoring run recorded in the concept graph when the run ends, inside the caller's transaction (as
+ * finishRun does for memories, ADR-009): a completed run's pending links count from now on; any other run's are
+ * deleted, with the concepts only they supported.
+ */
+export function settleSessionConcepts(tx: Db | Tx, runId: string, completed: boolean) {
+  if (completed) {
+    tx.update(conceptSessionSources).set({ status: "active" }).where(and(eq(conceptSessionSources.runId, runId), eq(conceptSessionSources.status, "pending"))).run();
+    tx.update(conceptSessionEdges).set({ status: "active" }).where(and(eq(conceptSessionEdges.runId, runId), eq(conceptSessionEdges.status, "pending"))).run();
+    return;
+  }
+  dropPendingSessionConcepts(tx, [runId]);
+}
+
+/** Deletes what the given runs (or, without `runIds`, every run) left pending in the concept graph, and the concepts only that supported. */
+export function dropPendingSessionConcepts(tx: Db | Tx, runIds?: string[]) {
+  if (runIds) {
+    if (runIds.length === 0) return;
+    for (const batch of batches(runIds)) {
+      tx.delete(conceptSessionSources).where(and(inArray(conceptSessionSources.runId, batch), eq(conceptSessionSources.status, "pending"))).run();
+      tx.delete(conceptSessionEdges).where(and(inArray(conceptSessionEdges.runId, batch), eq(conceptSessionEdges.status, "pending"))).run();
+    }
+  } else {
+    tx.delete(conceptSessionSources).where(eq(conceptSessionSources.status, "pending")).run();
+    tx.delete(conceptSessionEdges).where(eq(conceptSessionEdges.status, "pending")).run();
+  }
+  dropUnsupportedConcepts(tx);
+}
+
+/**
+ * Whether `target` can be reached from `start` along prerequisite edges, from notes or sessions (pending ones too, so
+ * two replies running at once can't close a cycle between them). Adding `target -> start` would then close a cycle of
+ * any length. Bounded by the graph: `union` visits each concept once.
+ */
+function prerequisiteReaches(tx: Db | Tx, start: string, target: string): boolean {
+  if (start === target) return true;
+  return Boolean(
+    tx.get(sql`
+      with recursive reach(id) as (
+        select ${start}
+        union
+        select e.to_id from (
+          select from_id, to_id from concept_edges where kind = 'prerequisite'
+          union all
+          select from_id, to_id from concept_session_edges where kind = 'prerequisite'
+        ) e join reach r on e.from_id = r.id
+      )
+      select 1 as hit from reach where id = ${target} limit 1`),
+  );
+}
+
+/** A concept the graph shows: drawn from a note, from a completed run, or at the end of a shown edge. Pending-only concepts wait. */
+const visibleConcept = sql`(
+  exists (select 1 from concept_sources s where s.concept_id = concepts.id)
+  or exists (select 1 from concept_session_sources s where s.concept_id = concepts.id and s.status = 'active')
+  or exists (select 1 from concept_edges e where e.from_id = concepts.id or e.to_id = concepts.id)
+  or exists (select 1 from concept_session_edges e where (e.from_id = concepts.id or e.to_id = concepts.id) and e.status = 'active'))`;
+
+/**
+ * Session sources are written for the two ends of each link a session records. Once a learner deletes links, an end
+ * no session link touches any more has nothing left to say it came from a session, so its sources go too.
+ */
+function dropUnlinkedSessionSources(tx: Db | Tx, conceptIds: string[]) {
+  for (const id of new Set(conceptIds)) {
+    if (tx.select({ id: conceptSessionEdges.id }).from(conceptSessionEdges).where(or(eq(conceptSessionEdges.fromId, id), eq(conceptSessionEdges.toId, id))).get()) continue;
+    tx.delete(conceptSessionSources).where(eq(conceptSessionSources.conceptId, id)).run();
+  }
+}
+
+/** Why a learner's delete in the concept graph did nothing. */
+export type ConceptDeleteError = { kind: "not_found" | "from_notes"; message: string };
 
 /**
  * The knowledge graph drawn from imported notes (ADR-014): concepts, edges between them, and the memories with
@@ -158,7 +236,7 @@ export function createKnowledgeStore(db: Db, clock: () => Date = () => new Date(
       const escaped = query.replace(/[\\%_]/g, (c) => `\\${c}`);
       return db.all<{ id: string; name: string }>(sql`
         select id, name from concepts
-        where key like ${`%${escaped}%`} escape '\\'
+        where key like ${`%${escaped}%`} escape '\\' and ${visibleConcept}
         order by key like ${`${escaped}%`} escape '\\' desc, length(key), name
         limit ${limit}`);
     },
@@ -222,14 +300,9 @@ export function createKnowledgeStore(db: Db, clock: () => Date = () => new Date(
           let to = ids.get(edge.toKey);
           if (!from || !to || from === to) continue;
           if (edge.kind === "related" && from > to) [from, to] = [to, from];
-          // A prerequisite both ways is a contradiction; the first one stated stands (whether from notes or a session).
-          if (
-            edge.kind === "prerequisite" &&
-            (tx.select().from(conceptEdges).where(and(eq(conceptEdges.fromId, to), eq(conceptEdges.toId, from), eq(conceptEdges.kind, "prerequisite"))).get() ||
-              tx.select().from(conceptSessionEdges).where(and(eq(conceptSessionEdges.fromId, to), eq(conceptSessionEdges.toId, from), eq(conceptSessionEdges.kind, "prerequisite"))).get())
-          ) {
-            continue;
-          }
+          // A prerequisite cycle (A before B before ... before A) is a contradiction; the edges stated first stand
+          // (whether from notes or a session).
+          if (edge.kind === "prerequisite" && prerequisiteReaches(tx, to, from)) continue;
           savedEdges += tx.insert(conceptEdges).values({ fromId: from, toId: to, kind: edge.kind, noteId: edge.noteId }).onConflictDoNothing().run().changes;
         }
         // Repeats are skipped: of what the learner said, or of what this import's notes already gave. A repeat of this
@@ -291,14 +364,23 @@ export function createKnowledgeStore(db: Db, clock: () => Date = () => new Date(
     /**
      * Records a concept link proposed during a live tutoring session (ADR-014, issue #140).
      * Reuses `conceptKey` + `closeSpelling` normalization against existing graph nodes (and then recent
-     * attempt/memory concept names), rejects self-loops and contradictory prerequisites, and enforces
-     * `MAX_CONCEPT_NODES` atomically so partial nodes are never written.
+     * attempt/memory concept names), rejects self-loops and prerequisite cycles of any length, and enforces
+     * `MAX_CONCEPT_NODES` atomically so partial nodes are never written. With a `runId`, what it writes stays pending
+     * until that run ends (see settleSessionConcepts), and one run can record at most MAX_SESSION_EDGES_PER_RUN links.
      */
-    saveSessionEdge(input: { sessionId: string; from: string; to: string; kind: EdgeKind }):
+    saveSessionEdge(input: { sessionId: string; runId?: string; from: string; to: string; kind: EdgeKind }):
       | { ok: true; from: string; to: string; kind: EdgeKind; created: boolean }
       | { ok: false; reason: string } {
       const now = clock();
+      const status = input.runId ? ("pending" as const) : ("active" as const);
+      const runId = input.runId ?? null;
       return db.transaction((tx) => {
+        if (input.runId) {
+          const recorded = tx.get<{ n: number }>(sql`select count(*) as n from concept_session_edges where run_id = ${input.runId}`)?.n ?? 0;
+          if (recorded >= MAX_SESSION_EDGES_PER_RUN) {
+            return { ok: false as const, reason: `This reply has already linked ${MAX_SESSION_EDGES_PER_RUN} concept pairs; link more in a later reply if they matter.` };
+          }
+        }
         const rawFrom = input.from.trim();
         const rawTo = input.to.trim();
         const rawFromKey = conceptKey(rawFrom);
@@ -336,23 +418,12 @@ export function createKnowledgeStore(db: Db, clock: () => Date = () => new Date(
           return { ok: false as const, reason: "An edge needs two different concepts." };
         }
 
-        if (input.kind === "prerequisite" && from.node && to.node) {
-          const reverseNote = tx
-            .select()
-            .from(conceptEdges)
-            .where(and(eq(conceptEdges.fromId, to.node.id), eq(conceptEdges.toId, from.node.id), eq(conceptEdges.kind, "prerequisite")))
-            .get();
-          const reverseSession = tx
-            .select()
-            .from(conceptSessionEdges)
-            .where(and(eq(conceptSessionEdges.fromId, to.node.id), eq(conceptSessionEdges.toId, from.node.id), eq(conceptSessionEdges.kind, "prerequisite")))
-            .get();
-          if (reverseNote || reverseSession) {
-            return {
-              ok: false as const,
-              reason: `Contradicts an existing prerequisite: "${to.name}" is already a prerequisite of "${from.name}".`,
-            };
-          }
+        // A new concept has no edges yet, so only two existing ones can close a cycle.
+        if (input.kind === "prerequisite" && from.node && to.node && prerequisiteReaches(tx, to.node.id, from.node.id)) {
+          return {
+            ok: false as const,
+            reason: `Contradicts existing prerequisites: "${to.name}" already comes before "${from.name}".`,
+          };
         }
 
         const neededNodes = (from.node ? 0 : 1) + (to.node ? 0 : 1);
@@ -373,8 +444,8 @@ export function createKnowledgeStore(db: Db, clock: () => Date = () => new Date(
 
         tx.insert(conceptSessionSources)
           .values([
-            { id: randomUUID(), conceptId: fromId, sessionId: input.sessionId, createdAt: now },
-            { id: randomUUID(), conceptId: toId, sessionId: input.sessionId, createdAt: now },
+            { id: randomUUID(), conceptId: fromId, sessionId: input.sessionId, runId, status, createdAt: now },
+            { id: randomUUID(), conceptId: toId, sessionId: input.sessionId, runId, status, createdAt: now },
           ])
           .onConflictDoNothing()
           .run();
@@ -385,7 +456,7 @@ export function createKnowledgeStore(db: Db, clock: () => Date = () => new Date(
 
         const inserted = tx
           .insert(conceptSessionEdges)
-          .values({ id: randomUUID(), fromId: edgeFrom, toId: edgeTo, kind: input.kind, sessionId: input.sessionId, createdAt: now })
+          .values({ id: randomUUID(), fromId: edgeFrom, toId: edgeTo, kind: input.kind, sessionId: input.sessionId, runId, status, createdAt: now })
           .onConflictDoNothing()
           .run().changes;
 
@@ -393,23 +464,90 @@ export function createKnowledgeStore(db: Db, clock: () => Date = () => new Date(
       });
     },
 
-    /** Every concept node and edge, each with the notes behind it, for the graph view and export. */
+    /**
+     * Every concept node and edge, each with the notes behind it, for the graph view and export. `fromSessions` says a
+     * tutoring session recorded it, so the learner can delete it. What a run still has pending is left out.
+     */
     conceptGraph() {
-      const nodes = db.select({ id: concepts.id, name: concepts.name }).from(concepts).orderBy(asc(concepts.name)).all();
+      const nodes = db.all<{ id: string; name: string }>(sql`select id, name from concepts where ${visibleConcept} order by name`);
       const sources = new Map<string, string[]>();
       for (const s of db.select().from(conceptSources).orderBy(asc(conceptSources.noteId)).all()) sources.set(s.conceptId, [...(sources.get(s.conceptId) ?? []), s.noteId]);
-      const edges = new Map<string, { from: string; to: string; kind: EdgeKind; notes: string[] }>();
+      const fromSessions = new Set(
+        db.selectDistinct({ id: conceptSessionSources.conceptId }).from(conceptSessionSources).where(eq(conceptSessionSources.status, "active")).all().map((r) => r.id),
+      );
+      const edges = new Map<string, { from: string; to: string; kind: EdgeKind; notes: string[]; fromSessions: boolean }>();
       for (const e of db.select().from(conceptEdges).orderBy(asc(conceptEdges.fromId), asc(conceptEdges.toId), asc(conceptEdges.noteId)).all()) {
         const key = `${e.fromId}|${e.toId}|${e.kind}`;
-        const edge = edges.get(key) ?? { from: e.fromId, to: e.toId, kind: e.kind, notes: [] };
+        const edge = edges.get(key) ?? { from: e.fromId, to: e.toId, kind: e.kind, notes: [], fromSessions: false };
         edge.notes.push(e.noteId);
         edges.set(key, edge);
       }
-      for (const e of db.select({ fromId: conceptSessionEdges.fromId, toId: conceptSessionEdges.toId, kind: conceptSessionEdges.kind }).from(conceptSessionEdges).orderBy(asc(conceptSessionEdges.fromId), asc(conceptSessionEdges.toId)).all()) {
+      for (const e of db
+        .select({ fromId: conceptSessionEdges.fromId, toId: conceptSessionEdges.toId, kind: conceptSessionEdges.kind })
+        .from(conceptSessionEdges)
+        .where(eq(conceptSessionEdges.status, "active"))
+        .orderBy(asc(conceptSessionEdges.fromId), asc(conceptSessionEdges.toId))
+        .all()) {
         const key = `${e.fromId}|${e.toId}|${e.kind}`;
-        if (!edges.has(key)) edges.set(key, { from: e.fromId, to: e.toId, kind: e.kind, notes: [] });
+        const edge = edges.get(key) ?? { from: e.fromId, to: e.toId, kind: e.kind, notes: [], fromSessions: true };
+        edge.fromSessions = true;
+        edges.set(key, edge);
+        fromSessions.add(e.fromId);
+        fromSessions.add(e.toId);
       }
-      return { concepts: nodes.map((n) => ({ ...n, notes: sources.get(n.id) ?? [] })), edges: [...edges.values()] };
+      return { concepts: nodes.map((n) => ({ ...n, notes: sources.get(n.id) ?? [], fromSessions: fromSessions.has(n.id) })), edges: [...edges.values()] };
+    },
+
+    /**
+     * Takes back what tutoring sessions said about a concept (ADR-009: the learner can delete what Mivra keeps): its
+     * session sources and every session edge touching it, and any neighbour left with no session link. The concept goes
+     * too unless notes still support it; what notes say changes only with the vault. Fails with `from_notes` when no
+     * session recorded it.
+     */
+    deleteSessionConcept(conceptId: string): { ok: true; deleted: boolean } | { ok: false; error: ConceptDeleteError } {
+      return db.transaction((tx) => {
+        if (!tx.select({ id: concepts.id }).from(concepts).where(eq(concepts.id, conceptId)).get()) {
+          return { ok: false as const, error: { kind: "not_found" as const, message: "Concept not found" } };
+        }
+        const sources = tx.delete(conceptSessionSources).where(eq(conceptSessionSources.conceptId, conceptId)).run().changes;
+        const touching = or(eq(conceptSessionEdges.fromId, conceptId), eq(conceptSessionEdges.toId, conceptId));
+        const neighbours = tx.select({ from: conceptSessionEdges.fromId, to: conceptSessionEdges.toId }).from(conceptSessionEdges).where(touching).all();
+        const edges = tx.delete(conceptSessionEdges).where(touching).run().changes;
+        dropUnlinkedSessionSources(tx, neighbours.flatMap((e) => [e.from, e.to]).filter((id) => id !== conceptId));
+        if (sources + edges === 0) {
+          return { ok: false as const, error: { kind: "from_notes" as const, message: "This concept comes only from imported notes; it changes when the vault is imported again or deleted." } };
+        }
+        dropUnsupportedConcepts(tx);
+        const deleted = !tx.select({ id: concepts.id }).from(concepts).where(eq(concepts.id, conceptId)).get();
+        return { ok: true as const, deleted };
+      });
+    },
+
+    /**
+     * Deletes the edge tutoring sessions recorded between two concepts (a `related` edge in either direction), then the
+     * session sources of an end no session link touches any more, and any concept left with no support. An edge notes
+     * also give stays, drawn from them.
+     */
+    deleteSessionEdge(input: { from: string; to: string; kind: EdgeKind }): { ok: true; fromNotes: boolean } | { ok: false; error: ConceptDeleteError } {
+      return db.transaction((tx) => {
+        let [from, to] = [input.from, input.to];
+        if (input.kind === "related" && from > to) [from, to] = [to, from];
+        const deleted = tx
+          .delete(conceptSessionEdges)
+          .where(and(eq(conceptSessionEdges.fromId, from), eq(conceptSessionEdges.toId, to), eq(conceptSessionEdges.kind, input.kind)))
+          .run().changes;
+        const fromNotes = Boolean(
+          tx.select({ id: conceptEdges.noteId }).from(conceptEdges).where(and(eq(conceptEdges.fromId, from), eq(conceptEdges.toId, to), eq(conceptEdges.kind, input.kind))).get(),
+        );
+        if (deleted === 0) {
+          return fromNotes
+            ? { ok: false as const, error: { kind: "from_notes" as const, message: "This link comes only from imported notes; it changes when the vault is imported again or deleted." } }
+            : { ok: false as const, error: { kind: "not_found" as const, message: "Link not found" } };
+        }
+        dropUnlinkedSessionSources(tx, [from, to]);
+        dropUnsupportedConcepts(tx);
+        return { ok: true as const, fromNotes };
+      });
     },
 
     /** Concepts supported by the given notes, in key order. */
@@ -515,7 +653,7 @@ export function createKnowledgeStore(db: Db, clock: () => Date = () => new Date(
           from (
             select from_id, to_id, kind from concept_edges
             union all
-            select from_id, to_id, kind from concept_session_edges
+            select from_id, to_id, kind from concept_session_edges where status = 'active'
           ) e
           join concepts f on f.id = e.from_id
           join concepts t on t.id = e.to_id

@@ -41,14 +41,14 @@ export const coreMemory: Plugin = {
 
     api.registerTool(
       "link_concepts",
-      ({ sessionId, knowledge }) =>
+      ({ sessionId, runId, knowledge }) =>
         tool({
           description:
-            "Record a relationship between two concepts in the learner's concept graph (prerequisite: `from` must be understood before `to`; related: closely linked concepts). Use this when teaching or connecting key ideas so the learner's concept graph grows from live sessions too. Reuse existing concept names from <learner_concepts> or <learner_concept_graph> when one fits.",
+            "Record a relationship between two concepts in the learner's concept graph (prerequisite: `from` must be understood before `to`; related: closely linked concepts). Use this when teaching or connecting key ideas so the learner's concept graph grows from live sessions too. Reuse existing concept names from <learner_concepts> or <learner_concept_graph> when one fits. Links take effect only if this reply completes, and one reply can record at most 5.",
           inputSchema: LinkConceptsInput,
           execute: async (input) => {
             if (!knowledge) return { status: "rejected" as const, reason: "Concept graph is unavailable." };
-            const saved = knowledge.saveSessionEdge({ sessionId, from: input.from, to: input.to, kind: input.kind });
+            const saved = knowledge.saveSessionEdge({ sessionId, runId, from: input.from, to: input.to, kind: input.kind });
             return saved.ok
               ? { status: "saved" as const, from: saved.from, to: saved.to, kind: saved.kind, created: saved.created }
               : { status: "rejected" as const, reason: saved.reason };

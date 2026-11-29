@@ -167,10 +167,22 @@ export const NoteGraphView = z
           path: z.string().optional(),
           notes: z.number().int().optional(),
           hops: z.number().int().optional(),
+          /** On the global concept graph: a tutoring session recorded this concept, so the learner can delete it. */
+          fromSessions: z.boolean().optional(),
         })
         .strict(),
     ),
-    edges: z.array(z.object({ from: z.string(), to: z.string(), kind: NoteGraphEdgeKind }).strict()),
+    edges: z.array(
+      z
+        .object({
+          from: z.string(),
+          to: z.string(),
+          kind: NoteGraphEdgeKind,
+          /** On the global concept graph: a tutoring session recorded this edge, so the learner can delete it. */
+          fromSessions: z.boolean().optional(),
+        })
+        .strict(),
+    ),
     tags: z.array(z.object({ name: z.string(), notes: z.number().int() }).strict()),
     folders: z.array(z.object({ path: z.string(), notes: z.number().int() }).strict()),
   })

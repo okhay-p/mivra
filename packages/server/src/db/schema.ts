@@ -401,6 +401,21 @@ export const noteLinks = sqliteTable(
   (t) => [primaryKey({ columns: [t.noteId, t.target, t.kind] }), index("note_links_target_key_idx").on(t.targetKey)],
 );
 
+/**
+ * One alias of a note (already normalised, as in `notes.aliases`), so a link written as an alias is found by index
+ * rather than by scanning every note's JSON array. Kept in step with `notes.aliases` by the note store.
+ */
+export const noteAliases = sqliteTable(
+  "note_aliases",
+  {
+    noteId: text("note_id")
+      .notNull()
+      .references(() => notes.id, { onDelete: "cascade" }),
+    aliasKey: text("alias_key").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.noteId, t.aliasKey] }), index("note_aliases_alias_idx").on(t.aliasKey, t.noteId)],
+);
+
 /** A tag from a note's text or frontmatter, lower-cased and without its `#`. */
 export const noteTags = sqliteTable(
   "note_tags",
@@ -493,6 +508,12 @@ export const conceptSources = sqliteTable(
 );
 
 /**
+ * Whether a row a tutoring run wrote counts yet: `pending` until its run completes (then `active`), and deleted if the
+ * run is cancelled or fails, as for memories (ADR-009).
+ */
+export const conceptSessionStatuses = ["pending", "active"] as const;
+
+/**
  * Which tutoring sessions introduced or linked a concept (issue #140). Kept when a vault is deleted or
  * re-imported, and kept when its session is deleted (`session_id` becomes null, as for memories).
  */
@@ -504,6 +525,9 @@ export const conceptSessionSources = sqliteTable(
       .notNull()
       .references(() => concepts.id, { onDelete: "cascade" }),
     sessionId: text("session_id").references(() => sessions.id, { onDelete: "set null" }),
+    /** The run that wrote it; it stays `pending` until that run completes. */
+    runId: text("run_id").references(() => runs.id, { onDelete: "set null" }),
+    status: text("status", { enum: conceptSessionStatuses }).notNull().default("active"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   },
   (t) => [
@@ -512,6 +536,7 @@ export const conceptSessionSources = sqliteTable(
       .where(sql`${t.sessionId} is not null`),
     index("concept_session_sources_concept_idx").on(t.conceptId),
     index("concept_session_sources_session_idx").on(t.sessionId),
+    index("concept_session_sources_run_idx").on(t.runId),
   ],
 );
 
@@ -554,6 +579,9 @@ export const conceptSessionEdges = sqliteTable(
       .references(() => concepts.id, { onDelete: "cascade" }),
     kind: text("kind", { enum: conceptEdgeKinds }).notNull(),
     sessionId: text("session_id").references(() => sessions.id, { onDelete: "set null" }),
+    /** The run that wrote it; it stays `pending` until that run completes. */
+    runId: text("run_id").references(() => runs.id, { onDelete: "set null" }),
+    status: text("status", { enum: conceptSessionStatuses }).notNull().default("active"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   },
   (t) => [
@@ -563,6 +591,7 @@ export const conceptSessionEdges = sqliteTable(
     index("concept_session_edges_from_to_idx").on(t.fromId, t.toId, t.kind),
     index("concept_session_edges_to_idx").on(t.toId),
     index("concept_session_edges_session_idx").on(t.sessionId),
+    index("concept_session_edges_run_idx").on(t.runId),
   ],
 );
 

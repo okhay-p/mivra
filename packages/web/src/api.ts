@@ -217,6 +217,20 @@ export const findConcepts = (q: string) =>
     async (res) => ConceptSummary.array().parse(await res.json()),
   );
 
+/** Deletes what tutoring sessions recorded about a concept; `deleted` says whether the concept itself went too. */
+export const deleteSessionConcept = (id: string) =>
+  request(
+    () => api.concepts[":id"].$delete({ param: { id } }),
+    async (res) => (await res.json()) as { deleted: boolean },
+  );
+
+/** Deletes an edge tutoring sessions recorded; `fromNotes` says whether imported notes still give it. */
+export const deleteSessionEdge = (edge: { from: string; to: string; kind: "prerequisite" | "related" }) =>
+  request(
+    () => api.concepts.edges.$delete({ query: edge }),
+    async (res) => (await res.json()) as { fromNotes: boolean },
+  );
+
 export const findNotes = (id: string, q: string) =>
   request(
     () => api.imports[":id"].notes.$get({ param: { id }, query: { q } }),
