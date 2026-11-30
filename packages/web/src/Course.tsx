@@ -1,19 +1,16 @@
 import { MAX_DOCUMENT_BYTES, MAX_GOAL_CHARS, type CourseKind, type CourseView, type KnownSource, type MasteryRecord, type PlacementDepth, type SourceView } from "@mivra/protocol";
-import { Check, ChevronDown, CircleAlert, ClipboardPaste, FileText, GraduationCap, Library, Paperclip, X } from "lucide-react";
+import { ArrowRight, ChevronDown, GraduationCap, MessageCircle, RotateCcw } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
-import { Input } from "@/components/ui/input";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { cn } from "@/lib/utils";
 import { attachLibraryDocument, createSessionTextDocument, getCourseMastery, startCourse, uploadDocument } from "./api.js";
+import { UsingChatGptPlan } from "./ChatGpt.js";
+import { FormatMenu, ModelPopover, PlacementMenu, SourceChips, SourcesPopover, placementTail, type PastedText, type SourceItem } from "./CoursePlan.js";
 import { MasteryGroups, hasMastery, recordEvidenceText } from "./Mastery.js";
-import { ModelPicker, useModelPicker } from "./ModelPicker.js";
-import { SourcePickerDialog } from "./SourcesPanel.js";
+import { useModelPicker } from "./ModelPicker.js";
 import { EYEBROW } from "./paper.js";
 
 export interface StartedCourse {
@@ -23,24 +20,15 @@ export interface StartedCourse {
   documentIds: string[];
 }
 
-/** A source picked on the start form (uploaded file, library source, or pasted text), and how attaching it went. */
-type SourceItem =
-  | { kind: "file"; key: number; name: string; file: File; status: "waiting" | "reading" | "ready" | "failed"; documentId?: string; error?: string }
-  | { kind: "library"; key: number; name: string; sourceId: string; status: "waiting" | "reading" | "ready" | "failed"; documentId?: string; error?: string }
-  | { kind: "text"; key: number; name: string; title?: string; content: string; textKind: "text" | "markdown"; status: "waiting" | "reading" | "ready" | "failed"; documentId?: string; error?: string };
-
-const depthChoices: { value: PlacementDepth; label: string; description: string }[] = [
-  { value: "quick", label: "Quick check", description: "About 3 questions." },
-  { value: "thorough", label: "Thorough", description: "Up to 8 questions, for a closer fit." },
-  { value: "skip", label: "I'm new, skip placement", description: "No questions: start from the basics." },
-];
-
 const isSourceFile = (file: File) => /\.(pdf|pptx)$/i.test(file.name);
 
+/** The goal's remaining characters show once it's this long. */
+const COUNTER_FROM = 200;
+
 /**
- * The first screen: one question, which starts a course (ADR-011). Files attached here are uploaded and read before
- * the placement interview's first turn, so the tutor plans around them; if one can't be read, the learner retries
- * it or starts without it.
+ * The first screen: one question, which starts a course (ADR-011), and the course's plan read as a sentence whose
+ * phrases change it (#162). Files attached here are uploaded and read before the placement interview's first turn,
+ * so the tutor plans around them; if one can't be read, the learner retries it or starts without it.
  */
 export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started: StartedCourse) => void; onFreeChat: () => void }) {
   const goalId = useId();
@@ -59,7 +47,6 @@ export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started
   const [depth, setDepth] = useState<PlacementDepth>("quick");
   const [files, setFiles] = useState<SourceItem[]>([]);
   const [fileError, setFileError] = useState<string>();
-  const [picker, setPicker] = useState<{ open: boolean; mode: "library" | "paste" }>({ open: false, mode: "library" });
   // Once made, the course is kept: retrying only attaches the sources that failed.
   const [created, setCreated] = useState<{ session: StartedCourse["session"]; goal: string }>();
   const [busy, setBusy] = useState(false);
@@ -68,6 +55,9 @@ export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started
   const modelPicker = useModelPicker();
   const failed = files.filter((f) => f.status === "failed");
   const locked = busy || created !== undefined;
+  const recovering = created !== undefined && failed.length > 0 && !busy;
+  const changed = kind !== "lessons" || depth !== "quick" || files.length > 0;
+  const hasGoal = goal.trim().length > 0;
 
   const update = (key: number, change: Partial<SourceItem>) => setFiles((prev) => prev.map((f) => (f.key === key ? ({ ...f, ...change } as SourceItem) : f)));
 
@@ -82,21 +72,19 @@ export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started
     setFiles((prev) => [...prev, ...accepted]);
   };
 
-  const addLibrarySource = async (source: SourceView): Promise<string | undefined> => {
+  const addLibrarySource = (source: SourceView) => {
     setFileError(undefined);
     setFiles((prev) =>
       prev.some((f) => f.kind === "library" && f.sourceId === source.id)
         ? prev
         : [...prev, { kind: "library", key: nextKey.current++, name: source.filename, sourceId: source.id, status: "waiting" }],
     );
-    return undefined;
   };
 
-  const addPastedText = async (input: { title?: string; content: string; kind: "text" | "markdown" }): Promise<string | undefined> => {
+  const addPastedText = (input: PastedText) => {
     setFileError(undefined);
     const name = input.title?.trim() || (input.kind === "markdown" ? "Pasted note.md" : "Pasted text.txt");
     setFiles((prev) => [...prev, { kind: "text", key: nextKey.current++, name, title: input.title, content: input.content, textKind: input.kind, status: "waiting" }]);
-    return undefined;
   };
 
   const finish = (course: { session: StartedCourse["session"]; goal: string }, uploaded: SourceItem[]) =>
@@ -156,170 +144,136 @@ export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started
 
   const removeFile = (key: number) => setFiles((prev) => prev.filter((f) => f.key !== key));
 
+  const reset = () => {
+    setKind("lessons");
+    setDepth("quick");
+    setFiles([]);
+    setFileError(undefined);
+  };
+
+  const view = modelPicker.view;
+  const onPlan = view?.current.model.startsWith("chatgpt:") ?? false;
+
   return (
-    <form onSubmit={submit} className="m-auto flex w-full max-w-xl flex-col gap-5 p-4 sm:p-6">
-      <div className="flex flex-col gap-2 text-center">
-        <h2 className="font-heading text-[2rem] leading-[1.08] font-normal tracking-[-0.024em] text-balance">What do you want to learn?</h2>
-        <FieldDescription id={`${goalId}-description`} className="text-center text-[0.95rem]">
-          Mivra asks a few quick questions to see what you already know, then plans a course of short lessons.
-        </FieldDescription>
+    <form onSubmit={submit} className="m-auto flex w-full max-w-[720px] flex-col gap-8 px-4 py-10 sm:px-6 sm:py-16">
+      <div className="flex flex-col gap-3">
+        <h2 className="font-heading text-muted-foreground text-lg leading-snug font-normal tracking-[-0.01em]">
+          <label htmlFor={goalId}>What do you want to learn?</label>
+        </h2>
+        <input
+          id={goalId}
+          aria-describedby={`${goalId}-description${error ? ` ${goalId}-error` : ""}`}
+          aria-invalid={Boolean(error)}
+          value={goal}
+          onChange={(e) => setGoal(e.target.value)}
+          maxLength={MAX_GOAL_CHARS}
+          placeholder="Calculus for machine learning"
+          disabled={locked}
+          autoFocus
+          className={cn(
+            "font-heading text-foreground placeholder:text-muted-foreground/55 w-full min-w-0 border-0 border-b-2 border-border-strong bg-transparent pb-2 text-[1.75rem] leading-tight tracking-[-0.02em] transition-colors outline-none sm:text-[2.25rem]",
+            "focus-visible:border-primary aria-invalid:border-destructive disabled:opacity-70",
+          )}
+        />
+        <div className="flex items-baseline justify-between gap-4 text-[0.875rem]">
+          <p id={`${goalId}-description`} className="text-muted-foreground">
+            One line is enough. Mivra works out the rest with you.
+          </p>
+          {goal.length > COUNTER_FROM && (
+            <span className="text-muted-foreground shrink-0 font-mono text-xs tabular-nums" aria-live="polite" aria-label={`${MAX_GOAL_CHARS - goal.length} characters left`}>
+              {MAX_GOAL_CHARS - goal.length}
+            </span>
+          )}
+        </div>
+        {error && (
+          <p id={`${goalId}-error`} role="alert" className="text-destructive text-sm">
+            {error}
+          </p>
+        )}
       </div>
-      <Field data-invalid={Boolean(error)} className="bg-card border-border-strong shadow-paper rounded-xl border p-4 sm:p-5">
-        <FieldLabel htmlFor={goalId} className={EYEBROW}>
-          Learning goal
-        </FieldLabel>
-        <div className="flex gap-2 max-[480px]:flex-col">
-          <Input
-            id={goalId}
-            aria-describedby={`${goalId}-description${error ? ` ${goalId}-error` : ""}`}
-            aria-invalid={Boolean(error)}
-            value={goal}
-            onChange={(e) => setGoal(e.target.value)}
-            maxLength={MAX_GOAL_CHARS}
-            placeholder="e.g. Calculus for machine learning"
-            className="bg-card dark:bg-card h-10 text-base md:text-base"
-            disabled={created !== undefined}
-            autoFocus
-          />
-          <Button type="submit" className="h-10 px-5" disabled={!goal.trim() || busy || failed.length > 0}>
+
+      <section
+        aria-labelledby={`${goalId}-plan`}
+        className={cn(
+          "bg-card border-border-strong shadow-paper flex flex-col gap-4 rounded-xl border p-5 transition-opacity duration-300 sm:p-6",
+          !hasGoal && "opacity-60 focus-within:opacity-100 hover:opacity-100",
+        )}
+      >
+        <h3 id={`${goalId}-plan`} className={EYEBROW}>
+          Your course
+        </h3>
+        <p className="font-heading text-foreground/90 text-[1.2rem] leading-[1.75] sm:text-[1.35rem]">
+          Mivra will teach this as <FormatMenu kind={kind} disabled={locked} onChange={setKind} />, starting with{" "}
+          <PlacementMenu depth={depth} kind={kind} disabled={locked} onChange={setDepth} />
+          {placementTail(depth, kind)}, built from{" "}
+          <SourcesPopover items={files} disabled={busy || recovering} onChooseFile={() => fileInput.current?.click()} onDropFiles={addFiles} onPickLibrary={addLibrarySource} onPasteText={addPastedText} />
+          , taught by <ModelPopover state={modelPicker} disabled={locked} />.
+        </p>
+        <input
+          ref={fileInput}
+          type="file"
+          accept=".pdf,.pptx"
+          multiple
+          className="hidden"
+          data-testid="course-document-input"
+          onChange={(e) => {
+            const picked = [...(e.target.files ?? [])];
+            // Cleared so choosing the same file again still fires a change.
+            e.target.value = "";
+            addFiles(picked);
+          }}
+        />
+        <SourceChips items={files} busy={busy} onRemove={removeFile} />
+        {fileError && (
+          <p role="alert" className="text-destructive text-sm">
+            {fileError}
+          </p>
+        )}
+        {modelPicker.error ? (
+          <p role="alert" className="text-destructive text-sm">
+            {modelPicker.error}
+          </p>
+        ) : view?.unavailable && (
+          <p role="alert" className="text-destructive text-sm">
+            {view.unavailable}
+          </p>
+        )}
+        {recovering && (
+          <div role="alert" className="bg-sunken/60 flex flex-col gap-2 rounded-lg border p-3">
+            <p className="text-sm">
+              {failed.length === 1 ? "A file couldn't be read." : `${failed.length} files couldn't be read.`} Try again, remove it, or start without it.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button type="submit" size="sm">
+                Try again
+              </Button>
+              <Button type="button" size="sm" variant="outline" onClick={startWithout}>
+                Start without {failed.length === 1 ? "it" : "them"}
+              </Button>
+            </div>
+          </div>
+        )}
+        <div className="mt-1 flex flex-wrap items-center justify-between gap-3 border-t border-dashed pt-4">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+            {/* OpenAI's guidelines: say when replies use the learner's plan, with a way to manage it (ADR-015). */}
+            {onPlan && <UsingChatGptPlan />}
+            {changed && !locked && (
+              <Button type="button" variant="ghost" size="xs" className="text-muted-foreground" onClick={reset}>
+                <RotateCcw aria-hidden />
+                Reset to defaults
+              </Button>
+            )}
+          </div>
+          <Button type="submit" className="h-10 px-5 max-sm:w-full sm:ml-auto" disabled={!hasGoal || busy || failed.length > 0}>
             {busy && <Spinner aria-hidden="true" />}
-            {busy ? (created ? "Reading files…" : "Starting…") : "Start"}
+            {busy ? (created ? "Reading files…" : "Starting…") : "Start course"}
+            {!busy && <ArrowRight aria-hidden />}
           </Button>
         </div>
-        {error && <FieldError id={`${goalId}-error`} role="alert">{error}</FieldError>}
-        <div className="flex items-start gap-2.5 pt-1">
-          <Checkbox
-            id={`${goalId}-project`}
-            aria-describedby={`${goalId}-project-description`}
-            checked={kind === "project"}
-            onCheckedChange={(checked) => setKind(checked === true ? "project" : "lessons")}
-            disabled={locked}
-            className="mt-0.5"
-          />
-          <div className="flex flex-col gap-0.5">
-            <FieldLabel htmlFor={`${goalId}-project`} className="font-normal">
-              Build it as a project in my own repository
-            </FieldLabel>
-            <FieldDescription id={`${goalId}-project-description`} className="text-[0.8125rem]">
-              Milestones instead of lessons, in any language you have installed, each checked with <code className="font-mono text-xs">mivra check</code>.
-            </FieldDescription>
-          </div>
-        </div>
-        <fieldset className="flex flex-col gap-2 pt-2" disabled={locked}>
-          <legend className={cn(EYEBROW, "mb-2")}>Placement</legend>
-          <RadioGroup value={depth} onValueChange={(value) => setDepth(value as PlacementDepth)} disabled={locked} aria-label="Placement" className="gap-2">
-            {depthChoices.map((choice) => (
-              <div key={choice.value} className="flex items-start gap-2.5">
-                <RadioGroupItem value={choice.value} id={`${goalId}-depth-${choice.value}`} aria-describedby={`${goalId}-depth-${choice.value}-description`} className="mt-0.5" />
-                <div className="flex flex-col gap-0.5">
-                  <FieldLabel htmlFor={`${goalId}-depth-${choice.value}`} className="font-normal">
-                    {choice.label}
-                  </FieldLabel>
-                  <FieldDescription id={`${goalId}-depth-${choice.value}-description`} className="text-[0.8125rem]">
-                    {choice.value === "skip" && kind === "project" ? "No quiz: Mivra only asks which language you'll use." : choice.description}
-                  </FieldDescription>
-                </div>
-              </div>
-            ))}
-          </RadioGroup>
-        </fieldset>
-        <div className="flex flex-col gap-2 pt-2">
-          <span className={EYEBROW}>Sources</span>
-          <FieldDescription className="text-[0.8125rem]">Optional: a textbook or slides to build the course around. Read before the first question.</FieldDescription>
-          <input
-            ref={fileInput}
-            type="file"
-            accept=".pdf,.pptx"
-            multiple
-            className="hidden"
-            data-testid="course-document-input"
-            onChange={(e) => {
-              const picked = [...(e.target.files ?? [])];
-              // Cleared so choosing the same file again still fires a change.
-              e.target.value = "";
-              addFiles(picked);
-            }}
-          />
-          {files.length > 0 && (
-            <ul aria-label="Course sources" aria-live="polite" className="flex flex-col gap-1.5 text-sm">
-              {files.map((item) => (
-                <li key={item.key} className="bg-muted flex min-w-0 flex-col gap-0.5 rounded-md border py-1 pr-1 pl-2">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    {item.status === "reading" ? (
-                      <Spinner className="size-3.5 shrink-0" aria-hidden="true" />
-                    ) : item.status === "ready" ? (
-                      <Check className="text-success size-3.5 shrink-0" aria-hidden />
-                    ) : item.status === "failed" ? (
-                      <CircleAlert className="text-destructive size-3.5 shrink-0" aria-hidden />
-                    ) : (
-                      <FileText className="text-muted-foreground size-3.5 shrink-0" aria-hidden />
-                    )}
-                    <span className="min-w-0 flex-1 truncate" title={item.name}>
-                      {item.name}
-                    </span>
-                    <span className="text-muted-foreground shrink-0 text-xs">
-                      {item.status === "reading" ? "Reading…" : item.status === "ready" ? "Ready" : item.status === "failed" ? "Couldn't read" : ""}
-                    </span>
-                    {item.status !== "ready" && item.status !== "reading" && !busy && (
-                      <Button type="button" variant="ghost" size="icon" className="size-6" aria-label={`Remove ${item.name}`} onClick={() => removeFile(item.key)}>
-                        <X aria-hidden="true" />
-                      </Button>
-                    )}
-                  </div>
-                  {item.error && <span className="text-destructive text-xs">{item.error}</span>}
-                </li>
-              ))}
-            </ul>
-          )}
-          {fileError && (
-            <p role="alert" className="text-destructive text-sm">
-              {fileError}
-            </p>
-          )}
-          {created && failed.length > 0 && !busy ? (
-            <div role="alert" className="flex flex-col gap-2">
-              <p className="text-sm">
-                {failed.length === 1 ? "A file couldn't be read." : `${failed.length} files couldn't be read.`} Try again, remove it, or start without it.
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <Button type="submit" size="sm">
-                  Try again
-                </Button>
-                <Button type="button" size="sm" variant="outline" onClick={startWithout}>
-                  Start without {failed.length === 1 ? "it" : "them"}
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <div className="flex flex-wrap gap-2">
-              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => fileInput.current?.click()}>
-                <Paperclip aria-hidden="true" />
-                Attach PDF or PowerPoint
-              </Button>
-              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setPicker({ open: true, mode: "library" })}>
-                <Library aria-hidden="true" />
-                From library
-              </Button>
-              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setPicker({ open: true, mode: "paste" })}>
-                <ClipboardPaste aria-hidden="true" />
-                Paste text
-              </Button>
-            </div>
-          )}
-          <SourcePickerDialog
-            open={picker.open}
-            onOpenChange={(open) => setPicker((p) => ({ ...p, open }))}
-            initialMode={picker.mode}
-            excludeIds={files.flatMap((f) => (f.kind === "library" ? [f.sourceId] : []))}
-            onPickLibrary={addLibrarySource}
-            onPasteText={addPastedText}
-          />
-        </div>
-      </Field>
-      <div className="flex justify-center">
-        <ModelPicker state={modelPicker} disabled={busy} />
-      </div>
-      <Button type="button" variant="link" className="text-muted-foreground self-center" onClick={onFreeChat}>
+      </section>
+
+      <Button type="button" variant="ghost" size="sm" className="text-muted-foreground self-center" onClick={onFreeChat}>
+        <MessageCircle aria-hidden />
         Or just chat
       </Button>
     </form>

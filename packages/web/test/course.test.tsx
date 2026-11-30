@@ -1,7 +1,7 @@
 import type { ArtifactView, CourseView } from "@mivra/protocol";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { ArtifactPart } from "../src/artifacts/ArtifactPart.js";
 import { CourseBar, StartCourseForm } from "../src/Course.js";
 
@@ -98,6 +98,10 @@ describe("InterviewContext", () => {
 });
 
 describe("StartCourseForm", () => {
+  // jsdom has no layout; the model list scrolls its selected row into view.
+  beforeAll(() => {
+    Element.prototype.scrollIntoView ??= () => {};
+  });
   const pickerView = {
     current: { model: "chatgpt:gpt-6.1-sol", effort: null },
     recent: [],
@@ -107,6 +111,14 @@ describe("StartCourseForm", () => {
     catalog: "fresh",
     providers: [],
     unavailable: null,
+  };
+  const goalInput = () => screen.getByRole("textbox", { name: "What do you want to learn?" });
+  const startButton = () => screen.getByRole("button", { name: "Start course" });
+  /** Opens a sentence phrase's menu and picks `choice` from it. */
+  const choose = async (token: RegExp, choice: string) => {
+    fireEvent.keyDown(screen.getByRole("button", { name: token }), { key: "Enter" });
+    const item = await screen.findByRole("menuitemradio", { name: choice });
+    fireEvent.click(item);
   };
   /** Answers the model picker's request, and `course` for everything else. */
   const serve = (course: Response) =>
@@ -122,8 +134,8 @@ describe("StartCourseForm", () => {
     expect(screen.getByRole("heading", { name: "What do you want to learn?" })).toBeTruthy();
     // The course is planned and taught by the model chosen here (it's the app-wide selection).
     expect(await screen.findByRole("button", { name: "Model: GPT-6.1-Sol (ChatGPT). Change model" })).toBeTruthy();
-    fireEvent.change(screen.getByRole("textbox", { name: "Learning goal" }), { target: { value: "  Calculus " } });
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    fireEvent.change(goalInput(), { target: { value: "  Calculus " } });
+    fireEvent.click(startButton());
     await waitFor(() => expect(onStarted).toHaveBeenCalledWith({ session, goal: "Calculus", documentIds: [] }));
     const start = fetch.mock.calls.find(([url]) => /\/api\/courses$/.test(String(url)))!;
     expect(JSON.parse(String(start[1]?.body))).toEqual({ goal: "Calculus", kind: "lessons", placementDepth: "quick" });
@@ -136,12 +148,16 @@ describe("StartCourseForm", () => {
     );
     const onStarted = vi.fn();
     render(<StartCourseForm onStarted={onStarted} onFreeChat={() => {}} />);
-    fireEvent.change(screen.getByRole("textbox", { name: "Learning goal" }), { target: { value: "A C compiler" } });
-    fireEvent.click(screen.getByRole("checkbox", { name: "Build it as a project in my own repository" }));
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    fireEvent.change(goalInput(), { target: { value: "A C compiler" } });
+    await choose(/^Format: short lessons/, "A project in my own repository");
+    expect(screen.getByRole("button", { name: /^Format: / }).textContent).toBe("a project in my repo");
+    // Skipping placement on a project only asks for the language.
+    await choose(/^Placement: /, "I'm new, skip placement");
+    expect(screen.getByRole("region", { name: "Your course" }).textContent).toContain("no placement (just which language you'll use)");
+    fireEvent.click(startButton());
     await waitFor(() => expect(onStarted).toHaveBeenCalled());
     const start = fetch.mock.calls.find(([url]) => /\/api\/courses$/.test(String(url)))!;
-    expect(JSON.parse(String(start[1]?.body))).toEqual({ goal: "A C compiler", kind: "project", placementDepth: "quick" });
+    expect(JSON.parse(String(start[1]?.body))).toEqual({ goal: "A C compiler", kind: "project", placementDepth: "skip" });
   });
 
   const courseResponse = () =>
@@ -172,10 +188,11 @@ describe("StartCourseForm", () => {
     const fetch = serve(courseResponse());
     const onStarted = vi.fn();
     render(<StartCourseForm onStarted={onStarted} onFreeChat={() => {}} />);
-    expect((screen.getByRole("radio", { name: "Quick check" }) as HTMLButtonElement).getAttribute("aria-checked")).toBe("true");
-    fireEvent.change(screen.getByRole("textbox", { name: "Learning goal" }), { target: { value: "Calculus" } });
-    fireEvent.click(screen.getByRole("radio", { name: "I'm new, skip placement" }));
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    expect(screen.getByRole("region", { name: "Your course" }).textContent).toContain("a quick check of about 3 questions");
+    fireEvent.change(goalInput(), { target: { value: "Calculus" } });
+    await choose(/^Placement: a quick check/, "I'm new, skip placement");
+    expect(screen.getByRole("region", { name: "Your course" }).textContent).toContain("no placement (from the basics)");
+    fireEvent.click(startButton());
     await waitFor(() => expect(onStarted).toHaveBeenCalled());
     const start = fetch.mock.calls.find(([url]) => /\/api\/courses$/.test(String(url)))!;
     expect(JSON.parse(String(start[1]?.body))).toEqual({ goal: "Calculus", kind: "lessons", placementDepth: "skip" });
@@ -184,9 +201,10 @@ describe("StartCourseForm", () => {
   it("offers a thorough placement", async () => {
     const fetch = serve(courseResponse());
     render(<StartCourseForm onStarted={() => {}} onFreeChat={() => {}} />);
-    fireEvent.change(screen.getByRole("textbox", { name: "Learning goal" }), { target: { value: "Calculus" } });
-    fireEvent.click(screen.getByRole("radio", { name: "Thorough" }));
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    fireEvent.change(goalInput(), { target: { value: "Calculus" } });
+    await choose(/^Placement: /, "Thorough");
+    expect(screen.getByRole("region", { name: "Your course" }).textContent).toContain("a thorough check of up to 8 questions");
+    fireEvent.click(startButton());
     await waitFor(() => expect(fetch.mock.calls.some(([url]) => /\/api\/courses$/.test(String(url)))).toBe(true));
     const start = fetch.mock.calls.find(([url]) => /\/api\/courses$/.test(String(url)))!;
     expect(JSON.parse(String(start[1]?.body))).toMatchObject({ placementDepth: "thorough" });
@@ -200,10 +218,10 @@ describe("StartCourseForm", () => {
     ]);
     const onStarted = vi.fn();
     render(<StartCourseForm onStarted={onStarted} onFreeChat={() => {}} />);
-    fireEvent.change(screen.getByRole("textbox", { name: "Learning goal" }), { target: { value: "Calculus" } });
+    fireEvent.change(goalInput(), { target: { value: "Calculus" } });
     attach(pdf("textbook.pdf"), pdf("slides.pdf"));
     expect(screen.getByRole("list", { name: "Course sources" }).textContent).toContain("textbook.pdf");
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    fireEvent.click(startButton());
     await screen.findByText("Reading…");
     expect(screen.getByRole("button", { name: "Reading files…" })).toBeTruthy();
     // The interview's first turn waits for the text to be read.
@@ -219,9 +237,9 @@ describe("StartCourseForm", () => {
     const fetch = serveUploads([() => new Promise<Response>((resolve) => (finishReading = resolve)), async () => json(documentView("d2", "slides.pdf"), 201)]);
     const onStarted = vi.fn();
     const { unmount } = render(<StartCourseForm onStarted={onStarted} onFreeChat={() => {}} />);
-    fireEvent.change(screen.getByRole("textbox", { name: "Learning goal" }), { target: { value: "Calculus" } });
+    fireEvent.change(goalInput(), { target: { value: "Calculus" } });
     attach(pdf("textbook.pdf"), pdf("slides.pdf"));
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    fireEvent.click(startButton());
     await screen.findByText("Reading…");
     unmount();
     finishReading(json(documentView("d1", "textbook.pdf"), 201));
@@ -235,7 +253,7 @@ describe("StartCourseForm", () => {
     serve(courseResponse());
     render(<StartCourseForm onStarted={() => {}} onFreeChat={() => {}} />);
     attach(new File(["x"], "notes.docx"));
-    expect(screen.getByRole("alert").textContent).toBe("notes.docx isn't a PDF or PowerPoint (.pptx) file.");
+    expect(screen.getByText("notes.docx isn't a PDF or PowerPoint (.pptx) file.").getAttribute("role")).toBe("alert");
     expect(screen.queryByRole("list", { name: "Course sources" })).toBeNull();
   });
 
@@ -247,12 +265,12 @@ describe("StartCourseForm", () => {
     ]);
     const onStarted = vi.fn();
     render(<StartCourseForm onStarted={onStarted} onFreeChat={() => {}} />);
-    fireEvent.change(screen.getByRole("textbox", { name: "Learning goal" }), { target: { value: "Calculus" } });
+    fireEvent.change(goalInput(), { target: { value: "Calculus" } });
     attach(pdf("textbook.pdf"), pdf("slides.pdf"));
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    fireEvent.click(startButton());
     await screen.findByText("This PDF has no text.");
     expect(onStarted).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert").textContent).toContain("A file couldn't be read.");
+    expect(screen.getAllByRole("alert").some((a) => a.textContent?.includes("A file couldn't be read."))).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(onStarted).toHaveBeenCalledWith(expect.objectContaining({ documentIds: ["d1", "d2"] })));
     expect(uploadCalls(fetch)).toEqual(["textbook.pdf", "slides.pdf", "slides.pdf"]);
@@ -263,18 +281,111 @@ describe("StartCourseForm", () => {
     serveUploads([async () => json(documentView("d1", "textbook.pdf"), 201), async () => json({ error: "Couldn't read this file." }, 422)]);
     const onStarted = vi.fn();
     render(<StartCourseForm onStarted={onStarted} onFreeChat={() => {}} />);
-    fireEvent.change(screen.getByRole("textbox", { name: "Learning goal" }), { target: { value: "Calculus" } });
+    fireEvent.change(goalInput(), { target: { value: "Calculus" } });
     attach(pdf("textbook.pdf"), pdf("broken.pdf"));
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    fireEvent.click(startButton());
     fireEvent.click(await screen.findByRole("button", { name: "Start without it" }));
     expect(onStarted).toHaveBeenCalledWith(expect.objectContaining({ goal: "Calculus", documentIds: ["d1"] }));
+  });
+
+  it("dims the plan until there's a goal, and counts down the goal's last characters", async () => {
+    serve(courseResponse());
+    render(<StartCourseForm onStarted={() => {}} onFreeChat={() => {}} />);
+    const plan = screen.getByRole("region", { name: "Your course" });
+    expect(plan.className).toContain("opacity-60");
+    expect((startButton() as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(goalInput(), { target: { value: "Calculus" } });
+    expect(plan.className).not.toContain("opacity-60");
+    expect((startButton() as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByLabelText(/characters left/)).toBeNull();
+    fireEvent.change(goalInput(), { target: { value: "x".repeat(250) } });
+    expect(screen.getByLabelText("50 characters left").textContent).toBe("50");
+  });
+
+  it("names the model and effort in the sentence, discloses the ChatGPT plan, and changes the effort", async () => {
+    const thinker = { id: "chatgpt:thinker", name: "Thinker", contextLength: null, price: null, reasoning: { efforts: ["low", "medium", "high"], defaultEffort: "medium" } };
+    let current = { model: thinker.id, effort: null as string | null };
+    const puts: unknown[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/settings/model")) {
+        current = JSON.parse(String(init?.body));
+        puts.push(current);
+        return json(current);
+      }
+      if (url.includes("/api/models")) return json({ ...pickerView, current, models: [thinker] });
+      return courseResponse();
+    });
+    render(<StartCourseForm onStarted={() => {}} onFreeChat={() => {}} />);
+    const token = await screen.findByRole("button", { name: "Model: Thinker (ChatGPT), at medium effort. Change model and effort" });
+    expect(token.textContent).toBe("Thinker at medium effort");
+    expect(screen.getByText(/Using ChatGPT plan/)).toBeTruthy();
+    fireEvent.click(token);
+    const efforts = await screen.findByRole("group", { name: "Reasoning effort" });
+    expect([...efforts.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Default (Medium)", "Low", "Medium", "High"]);
+    fireEvent.click(screen.getByRole("button", { name: "High" }));
+    await waitFor(() => expect(puts.at(-1)).toEqual({ model: thinker.id, effort: "high" }));
+    expect((await screen.findByRole("button", { name: /^Model: Thinker/ })).textContent).toBe("Thinker at high effort");
+  });
+
+  it("adds pasted text and library sources from the sources popover, and attaches them to the course", async () => {
+    const library = [{ id: "src1", filename: "Notes.pdf", kind: "pdf", byteSize: 1, textChars: 10, pageCount: 2, pagesWithText: 2, status: "ready", attachmentCount: 0, createdAt: placement.createdAt }];
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/api/models")) return json(pickerView);
+      if (url.endsWith("/api/sources")) return json(library);
+      if (url.endsWith("/documents/text")) return json(documentView("d1", "Pasted text.txt"), 201);
+      if (url.endsWith("/documents/attach")) return json(documentView("d2", "Notes.pdf"), 201);
+      return courseResponse();
+    });
+    const onStarted = vi.fn();
+    render(<StartCourseForm onStarted={onStarted} onFreeChat={() => {}} />);
+    fireEvent.change(goalInput(), { target: { value: "Calculus" } });
+    expect(screen.queryByRole("button", { name: "Reset to defaults" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Sources: general knowledge. Add sources" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Paste" }));
+    fireEvent.change(screen.getByLabelText("Text to add"), { target: { value: "Limits are approached." } });
+    fireEvent.click(screen.getByRole("button", { name: "Add text" }));
+    expect(screen.getByRole("list", { name: "Course sources" }).textContent).toContain("Pasted text.txt");
+
+    fireEvent.click(screen.getByRole("button", { name: "Sources: 1 source. Add sources" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Library" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Attach Notes.pdf" }));
+    expect(await screen.findByRole("button", { name: "Notes.pdf attached" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sources: 2 sources. Add sources" })).toBeTruthy();
+
+    fireEvent.click(startButton());
+    await waitFor(() => expect(onStarted).toHaveBeenCalledWith(expect.objectContaining({ documentIds: ["d1", "d2"] })));
+    const text = fetch.mock.calls.find(([url]) => String(url).endsWith("/documents/text"))!;
+    expect(JSON.parse(String(text[1]?.body))).toEqual({ content: "Limits are approached.", kind: "text" });
+  });
+
+  it("resets the format, placement and sources to their defaults", async () => {
+    serve(courseResponse());
+    render(<StartCourseForm onStarted={() => {}} onFreeChat={() => {}} />);
+    await choose(/^Format: /, "A project in my own repository");
+    await choose(/^Placement: /, "Thorough");
+    attach(pdf("textbook.pdf"));
+    fireEvent.click(screen.getByRole("button", { name: "Reset to defaults" }));
+    expect(screen.getByRole("region", { name: "Your course" }).textContent).toContain("short lessons, starting with a quick check of about 3 questions, built from general knowledge");
+    expect(screen.queryByRole("list", { name: "Course sources" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reset to defaults" })).toBeNull();
+  });
+
+  it("offers free chat instead", () => {
+    serve(courseResponse());
+    const onFreeChat = vi.fn();
+    render(<StartCourseForm onStarted={() => {}} onFreeChat={onFreeChat} />);
+    fireEvent.click(screen.getByRole("button", { name: "Or just chat" }));
+    expect(onFreeChat).toHaveBeenCalled();
   });
 
   it("shows the server's error", async () => {
     serve(json({ error: "Invalid goal" }, 400));
     render(<StartCourseForm onStarted={() => {}} onFreeChat={() => {}} />);
-    fireEvent.change(screen.getByRole("textbox", { name: "Learning goal" }), { target: { value: "x" } });
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    fireEvent.change(goalInput(), { target: { value: "x" } });
+    fireEvent.click(startButton());
     await screen.findByText("Invalid goal");
   });
 });

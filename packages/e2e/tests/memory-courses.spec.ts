@@ -10,8 +10,8 @@ const openMemory = async (page: Page) => {
 test("the memory panel lists a course while it's set up, in progress and complete, and opens it", async ({ page }) => {
   await page.goto("/");
   const goal = `Limits placementcourse onetopic ${Date.now()}`;
-  await page.getByRole("textbox", { name: "Learning goal" }).fill(goal);
-  await page.getByRole("button", { name: "Start" }).click();
+  await page.getByRole("textbox", { name: "What do you want to learn?" }).fill(goal);
+  await page.getByRole("button", { name: "Start course" }).click();
   const derivative = page.getByRole("region", { name: "Placement question: derivative" });
   await expect(derivative.getByRole("button", { name: "True" })).toBeEnabled();
 

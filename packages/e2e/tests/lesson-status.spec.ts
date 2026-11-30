@@ -3,8 +3,8 @@ import { expect, test, type Page } from "../fixtures.js";
 /** Runs the placement interview for a course whose goal holds `word`, and starts lesson 1. */
 async function startFirstLesson(page: Page, word: string) {
   await page.goto("/");
-  await page.getByRole("textbox", { name: "Learning goal" }).fill(`Limits placementcourse ${word} ${Date.now()}`);
-  await page.getByRole("button", { name: "Start" }).click();
+  await page.getByRole("textbox", { name: "What do you want to learn?" }).fill(`Limits placementcourse ${word} ${Date.now()}`);
+  await page.getByRole("button", { name: "Start course" }).click();
   await page.getByRole("region", { name: "Placement question: derivative" }).getByRole("button", { name: "True" }).click();
   await page.getByRole("region", { name: "Placement question: limit" }).getByRole("button", { name: "Not sure" }).click();
   await page.getByRole("region", { name: "Anything else to add" }).getByRole("button", { name: "Skip" }).click();

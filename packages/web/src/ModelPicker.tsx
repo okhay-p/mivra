@@ -28,7 +28,7 @@ import { UsingChatGptPlan } from "./ChatGpt.js";
 /** Most search matches listed at once; typing more narrows them. */
 const MAX_MATCHES = 50;
 
-const EFFORT_LABELS: Record<ReasoningEffort, string> = {
+export const EFFORT_LABELS: Record<ReasoningEffort, string> = {
   none: "None",
   minimal: "Minimal",
   low: "Low",
@@ -152,38 +152,10 @@ function ModelRow({ model, selected, names }: { model: CatalogModel; selected: b
   );
 }
 
-/**
- * Model and effort controls. In the composer they set the main model, from the next reply on. Given `value` and
- * `onChoose`, they set something else from the same catalog instead, such as a task's model in Settings (issue #71).
- */
-export function ModelPicker({
-  state,
-  disabled,
-  value,
-  onChoose,
-  unavailable,
-  label = "Model",
-}: {
-  state: ModelPickerState;
-  disabled?: boolean;
-  /** The selection shown; the main model when not given. */
-  value?: ModelSelection;
-  onChoose?: (selection: ModelSelection) => void;
-  /** With `value`: why it can't run, shown in place of the main model's. */
-  unavailable?: string | null;
-  /** Names the control for screen readers: "Model", or "Lesson model", say. */
-  label?: string;
-}) {
-  const { view: loaded, error, refresh, togglePin } = state;
-  const choose = onChoose ?? state.choose;
-  const main = value === undefined;
-  // The rest reads `view.current` as the selection shown.
-  const view = loaded && value ? { ...loaded, current: value, unavailable: unavailable ?? null } : loaded;
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-
+/** The models a picker lists for `query`: the learner's own, the plan's and suggestions, or search matches. */
+function useModelSections(view: ModelPickerView | undefined, query: string) {
   const byId = useMemo(() => new Map(view?.models.map((m) => [m.id, m])), [view]);
-  const sections = useMemo(() => {
+  return useMemo(() => {
     if (!view) return [];
     const lookup = (ids: string[]) => ids.flatMap((id) => byId.get(id) ?? []);
     if (query.trim()) {
@@ -218,11 +190,87 @@ export function ModelPicker({
     const current = byId.get(view.current.model);
     return [...(current && !listed.has(current.id) ? [{ heading: "Current", models: [current] }] : []), ...own].filter((s) => s.models.length > 0);
   }, [view, query, byId]);
+}
+
+/** The searchable model list inside a picker's popover; `onPick` gets the chosen model. */
+export function ModelList({
+  view,
+  query,
+  onQueryChange,
+  onPick,
+}: {
+  view: ModelPickerView;
+  query: string;
+  onQueryChange: (query: string) => void;
+  onPick: (model: CatalogModel) => void;
+}) {
+  const sections = useModelSections(view, query);
+  return (
+    <Command shouldFilter={false} label="Choose a model">
+      <CommandInput placeholder="Search models…" value={query} onValueChange={onQueryChange} />
+      <CommandList className="max-h-80" label="Models">
+        <CommandEmpty>{view.catalog === "unavailable" ? "The model list couldn't be loaded." : "No models match."}</CommandEmpty>
+        {sections.map((section, i) => (
+          <CommandGroup key={section.heading ?? i} heading={section.heading}>
+            {section.models.map((model) => (
+              <CommandItem key={model.id} value={model.id} onSelect={() => onPick(model)} className="items-start">
+                <ModelRow model={model} selected={model.id === view.current.model} names={view.providers} />
+              </CommandItem>
+            ))}
+          </CommandGroup>
+        ))}
+      </CommandList>
+      {view.catalog !== "fresh" && (
+        <p className="text-muted-foreground border-t px-3 py-2 text-xs">
+          {view.catalog === "stale"
+            ? "Couldn't refresh every provider's model list, so some of this is a saved copy."
+            : "Couldn't load the model list. Search covers only the default model."}
+        </p>
+      )}
+    </Command>
+  );
+}
+
+/** Chooses `model`, keeping the effort when the new model supports it and otherwise using the model's default. */
+export function selectionFor(current: ModelSelection, model: CatalogModel): ModelSelection {
+  const effort = current.effort && model.reasoning?.efforts.includes(current.effort) ? current.effort : null;
+  return { model: model.id, effort };
+}
+
+/**
+ * Model and effort controls. In the composer they set the main model, from the next reply on. Given `value` and
+ * `onChoose`, they set something else from the same catalog instead, such as a task's model in Settings (issue #71).
+ */
+export function ModelPicker({
+  state,
+  disabled,
+  value,
+  onChoose,
+  unavailable,
+  label = "Model",
+}: {
+  state: ModelPickerState;
+  disabled?: boolean;
+  /** The selection shown; the main model when not given. */
+  value?: ModelSelection;
+  onChoose?: (selection: ModelSelection) => void;
+  /** With `value`: why it can't run, shown in place of the main model's. */
+  unavailable?: string | null;
+  /** Names the control for screen readers: "Model", or "Lesson model", say. */
+  label?: string;
+}) {
+  const { view: loaded, error, refresh, togglePin } = state;
+  const choose = onChoose ?? state.choose;
+  const main = value === undefined;
+  // The rest reads `view.current` as the selection shown.
+  const view = loaded && value ? { ...loaded, current: value, unavailable: unavailable ?? null } : loaded;
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
 
   if (!view) {
     return error ? <span className="text-destructive text-xs">{error}</span> : null;
   }
-  const current = byId.get(view.current.model);
+  const current = view.models.find((m) => m.id === view.current.model);
   const currentName = modelLabel(view.current.model, view.models, view.providers);
   const efforts = current?.reasoning?.efforts ?? [];
   const defaultEffort = current?.reasoning?.defaultEffort;
@@ -231,9 +279,8 @@ export function ModelPicker({
   const pick = (model: CatalogModel) => {
     setOpen(false);
     setQuery("");
-    // Keep the effort when the new model supports it; otherwise use the model's default.
-    const effort = view.current.effort && model.reasoning?.efforts.includes(view.current.effort) ? view.current.effort : null;
-    if (model.id !== view.current.model || effort !== view.current.effort) void choose({ model: model.id, effort });
+    const next = selectionFor(view.current, model);
+    if (next.model !== view.current.model || next.effort !== view.current.effort) void choose(next);
   };
 
   return (
@@ -260,28 +307,7 @@ export function ModelPicker({
           </Button>
         </PopoverTrigger>
         <PopoverContent className="w-[min(28rem,calc(100vw-2rem))] p-0" align="start">
-          <Command shouldFilter={false} label="Choose a model">
-            <CommandInput placeholder="Search models…" value={query} onValueChange={setQuery} />
-            <CommandList className="max-h-80" label="Models">
-              <CommandEmpty>{view.catalog === "unavailable" ? "The model list couldn't be loaded." : "No models match."}</CommandEmpty>
-              {sections.map((section, i) => (
-                <CommandGroup key={section.heading ?? i} heading={section.heading}>
-                  {section.models.map((model) => (
-                    <CommandItem key={model.id} value={model.id} onSelect={() => pick(model)} className="items-start">
-                      <ModelRow model={model} selected={model.id === view.current.model} names={view.providers} />
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
-              ))}
-            </CommandList>
-            {view.catalog !== "fresh" && (
-              <p className="text-muted-foreground border-t px-3 py-2 text-xs">
-                {view.catalog === "stale"
-                  ? "Couldn't refresh every provider's model list, so some of this is a saved copy."
-                  : "Couldn't load the model list. Search covers only the default model."}
-              </p>
-            )}
-          </Command>
+          <ModelList view={view} query={query} onQueryChange={setQuery} onPick={pick} />
         </PopoverContent>
       </Popover>
       {main && <Button

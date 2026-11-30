@@ -263,8 +263,8 @@ test.describe("composition", () => {
 
   test("a lesson shows a composition section, the tutor can insert one, and a finished lesson replays both", async ({ page }) => {
     await page.goto("/");
-    await page.getByRole("textbox", { name: "Learning goal" }).fill(`Python names placementcourse lessoncomposition ${Date.now()}`);
-    await page.getByRole("button", { name: "Start" }).click();
+    await page.getByRole("textbox", { name: "What do you want to learn?" }).fill(`Python names placementcourse lessoncomposition ${Date.now()}`);
+    await page.getByRole("button", { name: "Start course" }).click();
     await page.getByRole("region", { name: "Placement question: derivative" }).getByRole("button", { name: "True" }).click();
     await page.getByRole("region", { name: "Placement question: limit" }).getByRole("button", { name: "Not sure" }).click();
     await page.getByRole("region", { name: "Anything else to add" }).getByRole("button", { name: "Skip" }).click();
