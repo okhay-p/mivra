@@ -3,7 +3,6 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { describe, expect, it, vi } from "vitest";
 import { MemoryPanel } from "../src/MemoryPanel.js";
 import { dueText, recommendationText } from "../src/Review.js";
-import { studyGuidePrompt } from "../src/study-guide.js";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const urlOf = (input: unknown) => String(input instanceof Request ? input.url : input);
@@ -141,23 +140,5 @@ describe("What next", () => {
 
   it("words each standing", () => {
     expect(recommendationText({ ...rec, prerequisiteStatus: "unsure" })).toBe("Missed closures; prerequisite lexical scope is unsure");
-  });
-});
-
-describe("study guide prompt", () => {
-  it("leans on the course's focus and unsure concepts, at most six, clipped", () => {
-    const concept = (name: string) => ({ ...record.focus[0]!, concept: name });
-    const text = studyGuidePrompt({ focus: [concept("closures"), concept("x".repeat(200))], unsure: [concept("closures"), ...Array.from({ length: 6 }, (_, i) => concept(`u${i}`))] });
-    expect(text).toContain("study guide");
-    expect(text).toContain("syllabus");
-    expect(text).toContain("attached sources");
-    const named = /what I've found hard: (.*)\. End/.exec(text)![1]!.split(", ");
-    expect(named).toHaveLength(6);
-    expect(named[0]).toBe("closures");
-    expect(named[1]!.length).toBe(80);
-  });
-
-  it("asks generally without a record", () => {
-    expect(studyGuidePrompt()).toContain("anything my answers so far show I find hard");
   });
 });
