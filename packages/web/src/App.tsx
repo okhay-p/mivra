@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { OPEN_SETTINGS, OPEN_USAGE, addToLesson, attachLibraryDocument, createSessionTextDocument, deleteSession, undoSyllabusChange, api, authHeaders, createSession, errorMessage, type Session, getCourse, getDueReviews, getProviderKeys, listCourseLessons, loadMessages, startLesson, token } from "./api.js";
 import { ArtifactPart } from "./artifacts/ArtifactPart.js";
 import { artifactData, artifactViewsIn, isReplyInProgress, mergeViews } from "./chat-artifacts.js";
-import { CourseBar, StartCourseForm, type StartedCourse } from "./Course.js";
+import { CourseBar, StartCourseForm, type CoursePlanDraft, type StartedCourse } from "./Course.js";
 import { CourseIcon } from "./CourseIcon.js";
 import { LessonPage, TopicList, type LessonSection } from "./Lesson.js";
 import { AttachButton, DocumentChips, LibraryAttachButton, notifyDocumentsChanged, useDocuments, type Documents } from "./Documents.js";
@@ -78,6 +78,10 @@ export function App() {
   // The draft lives here, so its text survives the pane showing something else for a while.
   const [draftText, setDraftText] = useState("");
   const [draftFocus, setDraftFocus] = useState(0);
+  // Unsent composer text by session id, so opening Memory or another screen doesn't lose it.
+  const sessionDrafts = useRef<Record<string, string>>({});
+  // Unfinished start-course plan, so opening Memory doesn't clear a typed goal, choices or pasted sources.
+  const coursePlanDraft = useRef<CoursePlanDraft | undefined>(undefined);
 
   // Concepts due for review, for the count beside Memory. Refreshed with the sessions, after each reply.
   const [dueCount, setDueCount] = useState(0);
@@ -116,7 +120,10 @@ export function App() {
     setPane({ kind: "session", id: session.id });
   };
 
-  const startedCourse = ({ session, goal, documentIds }: StartedCourse) => openStarted(session, { message: goal, documentIds });
+  const startedCourse = ({ session, goal, documentIds }: StartedCourse) => {
+    coursePlanDraft.current = undefined;
+    openStarted(session, { message: goal, documentIds });
+  };
 
   const savedDraft = (session: Session, begin: Omit<SessionStart, "sessionId">) => {
     setDraftText("");
@@ -125,7 +132,20 @@ export function App() {
 
   // Either the global concept graph (ALL_CONCEPTS) or an import's notes graph, shown in place of the pane (ADR-014).
   const [graphScope, setGraphScope] = useState<string>();
+  // The Memory screen, shown in place of the pane like the graphs (issue #164).
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  /** Leaves the Memory screen; answers given meanwhile may have changed what is due. */
+  const leaveMemory = () => {
+    if (!memoryOpen) return;
+    setMemoryOpen(false);
+    refreshDue();
+  };
+  const openGraph = (scope: string | undefined) => {
+    leaveMemory();
+    setGraphScope(scope);
+  };
   const showPane = (next: Pane) => {
+    leaveMemory();
     setGraphScope(undefined);
     setPane(next);
   };
@@ -136,13 +156,13 @@ export function App() {
   const deleted = (session: Session) => {
     setDeleting(undefined);
     setSessions((prev) => prev.filter((s) => s.id !== session.id));
+    delete sessionDrafts.current[session.id];
     if (start?.sessionId === session.id) setStart(undefined);
     if (activeId === session.id) setPane({ kind: "start" });
   };
   // Lives here because the mobile sidebar unmounts its content when closed, and the theme must keep following the OS.
   const [theme, setTheme] = useTheme();
   // Lives here for the same reason: it has to stay open after the mobile sidebar closes.
-  const [memoryOpen, setMemoryOpen] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [importsOpen, setImportsOpen] = useState(false);
   const [providersOpen, setProvidersOpen] = useState(false);
@@ -177,40 +197,32 @@ export function App() {
     <SidebarProvider>
       <SessionSidebar
         sessions={sessions}
-        activeId={graphScope ? undefined : activeId}
+        activeId={graphScope || memoryOpen ? undefined : activeId}
         theme={theme}
         onThemeChange={setTheme}
-        drafting={!graphScope && pane.kind === "draft"}
-        conceptGraphOpen={graphScope === ALL_CONCEPTS}
+        drafting={!graphScope && !memoryOpen && pane.kind === "draft"}
+        conceptGraphOpen={!memoryOpen && graphScope === ALL_CONCEPTS}
+        memoryOpen={memoryOpen}
         onSelect={(id) => showPane({ kind: "session", id })}
         onDelete={setDeleting}
         onRenamed={(renamed) => setSessions((prev) => prev.map((s) => (s.id === renamed.id ? { ...s, title: renamed.title } : s)))}
         onNew={() => {
+          leaveMemory();
           setGraphScope(undefined);
           openDraft();
         }}
         onNewCourse={() => showPane({ kind: "start" })}
-        onOpenMemory={() => setMemoryOpen(true)}
+        onOpenMemory={() => {
+          setGraphScope(undefined);
+          setMemoryOpen(true);
+        }}
         dueCount={dueCount}
-        onOpenConceptGraph={() => setGraphScope(ALL_CONCEPTS)}
+        onOpenConceptGraph={() => openGraph(ALL_CONCEPTS)}
         onOpenSources={() => setSourcesOpen(true)}
         onOpenImports={() => setImportsOpen(true)}
         onOpenProviders={() => setProvidersOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenUsage={() => setUsageOpen(true)}
-      />
-      <MemoryPanel
-        open={memoryOpen}
-        onOpenChange={(open) => {
-          setMemoryOpen(open);
-          // Answers given meanwhile may have changed what is due.
-          if (!open) refreshDue();
-        }}
-        onOpenCourse={(id) => showPane({ kind: "session", id })}
-        onStartReview={(session, message) => {
-          setGraphScope(undefined);
-          openStarted(session, { message });
-        }}
       />
       <SourcesPanel
         open={sourcesOpen}
@@ -218,7 +230,7 @@ export function App() {
         activeSessionId={activeId}
         onLibraryChanged={() => notifyDocumentsChanged(activeId)}
       />
-      <ImportsPanel open={importsOpen} onOpenChange={setImportsOpen} onOpenGraph={setGraphScope} />
+      <ImportsPanel open={importsOpen} onOpenChange={setImportsOpen} onOpenGraph={openGraph} />
       <ProvidersPanel open={providersOpen} onOpenChange={setProvidersOpen} firstRun={firstRun} />
       <SettingsPanel open={settingsOpen} onOpenChange={setSettingsOpen} />
       <UsagePanel open={usageOpen} onOpenChange={setUsageOpen} />
@@ -229,11 +241,22 @@ export function App() {
           <SidebarTrigger />
           <Separator orientation="vertical" className="mr-1 data-[orientation=vertical]:h-4" />
           <h1 className="truncate text-base font-medium outline-none" tabIndex={graphScope ? -1 : undefined} data-notes-graph-start={graphScope ? "" : undefined}>
-            {graphScope === ALL_CONCEPTS ? "Concept graph" : graphScope ? "Notes graph" : (active?.title ?? (pane.kind === "draft" ? "New session" : "Mivra"))}
+            {memoryOpen ? "Memory" : graphScope === ALL_CONCEPTS ? "Concept graph" : graphScope ? "Notes graph" : (active?.title ?? (pane.kind === "draft" ? "New session" : "Mivra"))}
           </h1>
         </header>
         {!token ? (
           <Notice error>No API token found. Start the server, then reload this page.</Notice>
+        ) : memoryOpen ? (
+          <MemoryPanel
+            onOpenCourse={(id) => showPane({ kind: "session", id })}
+            onStartReview={(session, message) => {
+              leaveMemory();
+              setGraphScope(undefined);
+              openStarted(session, { message });
+            }}
+            onLeave={() => showPane({ kind: "start" })}
+            onDueTotal={setDueCount}
+          />
         ) : graphScope ? (
           <NotesGraph importId={graphScope} onScopeChange={setGraphScope} />
         ) : error ? (
@@ -245,12 +268,24 @@ export function App() {
             course={Boolean(active?.courseId)}
             start={start?.sessionId === activeId ? start : undefined}
             onStartUsed={() => setStart(undefined)}
+            getDraft={() => sessionDrafts.current[activeId] ?? ""}
+            onDraftChange={(text) => {
+              if (text) sessionDrafts.current[activeId] = text;
+              else delete sessionDrafts.current[activeId];
+            }}
             onReply={refreshSessions}
           />
         ) : pane.kind === "draft" ? (
           <DraftChat text={draftText} onTextChange={setDraftText} focus={draftFocus} onSaved={savedDraft} />
         ) : (
-          <StartCourseForm onStarted={startedCourse} onFreeChat={openDraft} />
+          <StartCourseForm
+            onStarted={startedCourse}
+            onFreeChat={openDraft}
+            getDraft={() => coursePlanDraft.current}
+            onDraftChange={(draft) => {
+              coursePlanDraft.current = draft;
+            }}
+          />
         )}
       </SidebarInset>
     </SidebarProvider>
@@ -266,6 +301,7 @@ function SessionSidebar({
   activeId,
   drafting,
   conceptGraphOpen,
+  memoryOpen,
   theme,
   onThemeChange,
   onSelect,
@@ -287,6 +323,8 @@ function SessionSidebar({
   /** A draft is open, which New session stands for until it's saved. */
   drafting: boolean;
   conceptGraphOpen: boolean;
+  /** The Memory screen is showing. */
+  memoryOpen: boolean;
   theme: ThemeChoice;
   onThemeChange: (theme: ThemeChoice) => void;
   onSelect: (id: string) => void;
@@ -394,6 +432,8 @@ function SessionSidebar({
             <SidebarMenuButton
               tooltip="Memory"
               data-memory-trigger
+              isActive={memoryOpen}
+              aria-current={memoryOpen ? "page" : undefined}
               onClick={() => {
                 onOpenMemory();
                 closeOnMobile();
@@ -501,6 +541,9 @@ interface SessionProps {
   /** Applied once, as soon as the empty session opens; `onStartUsed` clears it. */
   start?: Omit<SessionStart, "sessionId">;
   onStartUsed: () => void;
+  /** Unsent composer text kept by the app across full-pane switches (e.g. Memory). */
+  getDraft?: () => string;
+  onDraftChange?: (text: string) => void;
   onReply: () => void;
   /** Called whenever the chat settles after a reply, e.g. to pick up a syllabus written in it. */
   onSettled?: () => void;
@@ -792,6 +835,8 @@ function Chat({
   initialMessages,
   start,
   onStartUsed,
+  getDraft,
+  onDraftChange,
   onReply,
   onSettled,
   lessonId,
@@ -804,7 +849,16 @@ function Chat({
   const [showInterview, setShowInterview] = useState(false);
   const lessonRef = useRef(lessonId);
   lessonRef.current = lessonId;
-  const [input, setInput] = useState(start?.input ?? "");
+  const [input, setInputState] = useState(() => start?.input ?? getDraft?.() ?? "");
+  const draftChange = useRef(onDraftChange);
+  draftChange.current = onDraftChange;
+  const setInput = (next: string) => {
+    setInputState(next);
+    draftChange.current?.(next);
+  };
+  useEffect(() => {
+    if (start?.input) draftChange.current?.(start.input);
+  }, [start?.input]);
   const documents = useDocuments(sessionId);
   const modelPicker = useModelPicker();
   const documentsRef = useRef(documents);

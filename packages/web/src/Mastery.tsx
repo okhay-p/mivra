@@ -20,7 +20,7 @@ export const MASTERY_LABEL: Record<MasteryStatus, string> = {
   not_started: "Not started",
 };
 
-const ICON: Record<MasteryStatus, LucideIcon> = {
+export const MASTERY_ICON: Record<MasteryStatus, LucideIcon> = {
   strength: CircleCheck,
   focus: CircleAlert,
   practicing: CircleDot,
@@ -46,7 +46,7 @@ export const MASTERY_MARK_CLASS: Record<MasteryStatus, string> = {
 };
 
 export function MasteryBadge({ status, className }: { status: MasteryStatus; className?: string }) {
-  const Icon = ICON[status];
+  const Icon = MASTERY_ICON[status];
   return (
     <Badge variant="outline" className={cn(BADGE_CLASS[status], className)} data-mastery={status}>
       <Icon aria-hidden="true" />
@@ -55,7 +55,7 @@ export function MasteryBadge({ status, className }: { status: MasteryStatus; cla
   );
 }
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
+export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
 
 /** What a concept's status rests on, in words: the grader's verdicts, reviews and "Not sure" answers apart. */
 export function evidenceText(m: MasterySummary): string {

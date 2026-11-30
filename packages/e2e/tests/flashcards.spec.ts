@@ -47,7 +47,8 @@ test("a missed concept with a weak prerequisite recommends drilling the prerequi
 
   await page.goto("/");
   await page.getByRole("button", { name: "Memory", exact: true }).click();
-  const panel = page.getByRole("dialog", { name: "Memory" });
+  const panel = page.getByTestId("memory-screen");
+  await panel.getByRole("tab", { name: /^Review queue/ }).click();
   const recommendation = panel.getByTestId("prerequisite-recommendation").filter({ hasText: concept });
   await expect(recommendation).toContainText(`Missed ${concept}; prerequisite ${prerequisite} is not practised yet`);
   await recommendation.getByRole("button", { name: `Drill prerequisite ${prerequisite}` }).click();

@@ -5,9 +5,10 @@ test.describe.configure({ timeout: 180_000 });
 
 test("a project course plans milestones, shows how to check one, and updates when mivra check reports", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("textbox", { name: "Learning goal" }).fill(`A word counter projectcourse ${Date.now()}`);
-  await page.getByRole("checkbox", { name: "Build it as a project in my own repository" }).check();
-  await page.getByRole("button", { name: "Start" }).click();
+  await page.getByRole("textbox", { name: "What do you want to learn?" }).fill(`A word counter projectcourse ${Date.now()}`);
+  await page.getByRole("button", { name: /^Format: short lessons/ }).click();
+  await page.getByRole("menuitemradio", { name: "A project in my own repository" }).click();
+  await page.getByRole("button", { name: "Start course" }).click();
 
   const course = page.getByRole("region", { name: "Course" });
   await expect(page.getByText("Your project plan is ready.")).toBeVisible();

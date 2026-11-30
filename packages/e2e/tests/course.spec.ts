@@ -6,8 +6,8 @@ test("a course starts from the first screen, runs the placement interview and wr
   await expect(page.getByRole("heading", { name: "What do you want to learn?" })).toBeVisible();
   // Long enough that the course bar has to truncate it on desktop.
   const goal = `Calculus for machine learning, from limits to backprop placementcourse ${Date.now()}`;
-  await page.getByRole("textbox", { name: "Learning goal" }).fill(goal);
-  await page.getByRole("button", { name: "Start" }).click();
+  await page.getByRole("textbox", { name: "What do you want to learn?" }).fill(goal);
+  await page.getByRole("button", { name: "Start course" }).click();
 
   // The goal is sent as the first message, and the interview begins.
   await expect(page.locator('[data-message-role="user"]').first()).toHaveText(goal);
@@ -167,8 +167,8 @@ test("a course starts from the first screen, runs the placement interview and wr
 
 test("a lesson can show a code walkthrough section, at 320px too and after a reload", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("textbox", { name: "Learning goal" }).fill(`React state placementcourse lessonwalkthrough ${Date.now()}`);
-  await page.getByRole("button", { name: "Start" }).click();
+  await page.getByRole("textbox", { name: "What do you want to learn?" }).fill(`React state placementcourse lessonwalkthrough ${Date.now()}`);
+  await page.getByRole("button", { name: "Start course" }).click();
   await page.getByRole("region", { name: "Placement question: derivative" }).getByRole("button", { name: "True" }).click();
   await page.getByRole("region", { name: "Placement question: limit" }).getByRole("button", { name: "Not sure" }).click();
   await page.getByRole("region", { name: "Anything else to add" }).getByRole("button", { name: "Skip" }).click();
@@ -197,8 +197,8 @@ test("a lesson can show a code walkthrough section, at 320px too and after a rel
 
 test("a long expanded syllabus is its own scrolling panel, apart from the chat (#106)", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("textbox", { name: "Learning goal" }).fill(`Long plan placementcourse longsyllabus ${Date.now()}`);
-  await page.getByRole("button", { name: "Start" }).click();
+  await page.getByRole("textbox", { name: "What do you want to learn?" }).fill(`Long plan placementcourse longsyllabus ${Date.now()}`);
+  await page.getByRole("button", { name: "Start course" }).click();
   await page.getByRole("region", { name: "Placement question: derivative" }).getByRole("button", { name: "True" }).click();
   await page.getByRole("region", { name: "Placement question: limit" }).getByRole("button", { name: "Not sure" }).click();
   await page.getByRole("region", { name: "Anything else to add" }).getByRole("button", { name: "Skip" }).click();
@@ -263,11 +263,14 @@ test("a course started with a PDF reads it before the placement interview's firs
   test.setTimeout(150_000);
   await page.goto("/");
   const goal = `Calculus from my textbook placementcourse ${Date.now()}`;
-  await page.getByRole("textbox", { name: "Learning goal" }).fill(goal);
-  await page.getByRole("radio", { name: "Thorough" }).click();
+  await page.getByRole("textbox", { name: "What do you want to learn?" }).fill(goal);
+  await page.getByRole("button", { name: /^Placement: a quick check/ }).click();
+  await page.getByRole("menuitemradio", { name: "Thorough" }).click();
+  await expect(page.getByRole("region", { name: "Your course" })).toContainText("a thorough check of up to 8 questions");
   await page.getByTestId("course-document-input").setInputFiles({ name: "Textbook.pdf", mimeType: "application/pdf", buffer: makePdf([["Chapter 1. Limits and continuity."]]) });
   await expect(page.getByRole("list", { name: "Course sources" })).toContainText("Textbook.pdf");
-  await page.getByRole("button", { name: "Start" }).click();
+  await expect(page.getByRole("button", { name: "Sources: 1 source. Add sources" })).toBeVisible();
+  await page.getByRole("button", { name: "Start course" }).click();
 
   // The goal is sent only once the file is read, and shows with it.
   const first = page.locator('[data-message-role="user"]').first();
@@ -277,4 +280,41 @@ test("a course started with a PDF reads it before the placement interview's firs
   await expect(message.getByText("Textbook.pdf")).toBeVisible();
   await expect(page.getByRole("region", { name: "Course" }).getByText("Placement interview")).toBeVisible();
   await expect(page.getByRole("region", { name: "Placement question: derivative" })).toBeVisible();
+});
+
+test("the course plan reads as a sentence whose phrases change it, and fits a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 760 });
+  await page.goto("/");
+  const plan = page.getByRole("region", { name: "Your course" });
+  await expect(plan).toContainText("Mivra will teach this as short lessons, starting with a quick check of about 3 questions, built from general knowledge, taught by scripted.");
+  await page.getByRole("textbox", { name: "What do you want to learn?" }).fill(`Limits placementcourse ${Date.now()}`);
+
+  // Each phrase opens its menu from the keyboard, and Escape puts focus back on it.
+  const placement = page.getByRole("button", { name: /^Placement: / });
+  await placement.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("menuitemradio", { name: "Thorough" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(placement).toBeFocused();
+
+  // Pasted text joins the course as a removable source.
+  await page.getByRole("button", { name: "Sources: general knowledge. Add sources" }).click();
+  const sources = page.getByRole("dialog", { name: "Add sources" });
+  await sources.getByRole("tab", { name: "Paste" }).click();
+  await sources.getByLabel("Title (optional)").fill("Limits notes");
+  await sources.getByLabel("Text to add").fill("A limit is the value a function approaches.");
+  await sources.getByRole("button", { name: "Add text" }).click();
+  await expect(sources).toBeHidden();
+  await expect(page.getByRole("list", { name: "Course sources" })).toContainText("Limits notes");
+  await expect(plan).toContainText("built from 1 source");
+
+  // Nothing scrolls sideways, and the start button spans the card.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  const start = page.getByRole("button", { name: "Start course" });
+  const [button, card] = await Promise.all([start.boundingBox(), plan.boundingBox()]);
+  expect(button!.width).toBeGreaterThan(card!.width - 60);
+
+  await page.getByRole("button", { name: "Reset to defaults" }).click();
+  await expect(page.getByRole("list", { name: "Course sources" })).toHaveCount(0);
+  await expect(plan).toContainText("built from general knowledge");
 });

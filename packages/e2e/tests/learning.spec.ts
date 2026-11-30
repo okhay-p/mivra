@@ -252,7 +252,10 @@ test.describe("learning flow", () => {
     await expect(page.getByText("Yes, I know that.")).toBeVisible();
 
     await page.getByRole("button", { name: "Memory", exact: true }).click();
-    const panel = page.getByRole("dialog", { name: "Memory" });
+    await expect(page.getByRole("button", { name: "Memory", exact: true })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Memory");
+    const panel = page.getByTestId("memory-screen");
+    await panel.getByRole("tab", { name: /^Tutor notes/ }).click();
     const entry = panel.getByRole("listitem").filter({ hasText: topic });
     await expect(entry).toContainText("From chat");
     await entry.getByRole("button", { name: "Edit" }).click();
@@ -260,18 +263,16 @@ test.describe("learning flow", () => {
     await panel.getByRole("button", { name: "Save" }).click();
     const editedEntry = panel.getByRole("listitem").filter({ hasText: edited });
     await expect(editedEntry).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("button", { name: "Memory", exact: true })).toBeFocused();
 
     await startSession(page);
     await send(page, `known ${edited}`);
     await expect(page.getByText("Yes, I know that.")).toBeVisible();
 
     await page.getByRole("button", { name: "Memory", exact: true }).click();
+    await panel.getByRole("tab", { name: /^Tutor notes/ }).click();
     await editedEntry.getByRole("button", { name: "Delete" }).click();
     await editedEntry.getByRole("button", { name: "Yes, delete" }).click();
     await expect(editedEntry).toHaveCount(0);
-    await page.keyboard.press("Escape");
 
     await startSession(page);
     await send(page, `known ${edited}`);
