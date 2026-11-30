@@ -4,9 +4,9 @@ import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport, type UIMessage } from "ai";
 import type { ArtifactView, CourseLessonsView, CourseView, LessonView } from "@mivra/protocol";
 import { CHATGPT_USAGE_LIMIT_ERROR } from "@mivra/protocol";
-import { BarChart3, BookOpen, NotebookPen, Brain, GraduationCap, KeyRound, Library, MessageSquare, MessagesSquare, Plus, Settings, SquarePlus, Waypoints } from "lucide-react";
+import { BarChart3, BookOpen, Brain, GraduationCap, KeyRound, Library, MessageSquare, MessagesSquare, Plus, Settings, SquarePlus, Waypoints } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
-import { OPEN_SETTINGS, OPEN_USAGE, addToLesson, attachLibraryDocument, createSessionTextDocument, deleteSession, undoSyllabusChange, api, authHeaders, createSession, errorMessage, type Session, getCourse, getCourseMastery, getDueReviews, getProviderKeys, listCourseLessons, loadMessages, startLesson, token } from "./api.js";
+import { OPEN_SETTINGS, OPEN_USAGE, addToLesson, attachLibraryDocument, createSessionTextDocument, deleteSession, undoSyllabusChange, api, authHeaders, createSession, errorMessage, type Session, getCourse, getDueReviews, getProviderKeys, listCourseLessons, loadMessages, startLesson, token } from "./api.js";
 import { ArtifactPart } from "./artifacts/ArtifactPart.js";
 import { artifactData, artifactViewsIn, isReplyInProgress, mergeViews } from "./chat-artifacts.js";
 import { CourseBar, StartCourseForm, type StartedCourse } from "./Course.js";
@@ -27,7 +27,6 @@ import { ChatGptWelcome, UsageLimitNotice } from "./ChatGpt.js";
 import { ThemeToggle } from "./ThemeToggle.js";
 import { useTheme, type ThemeChoice } from "./theme.js";
 import { groupSessions } from "./session-groups.js";
-import { studyGuidePrompt } from "./study-guide.js";
 import { DeleteSessionDialog, SessionMenu, SessionTitleEditor } from "./SessionActions.js";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
@@ -598,23 +597,6 @@ function CourseSession(props: SessionProps) {
     setPrompt({ text, send, nonce: ++promptNonce.current });
     openTutor();
   };
-  // One click asks the tutor for a study guide, leaning on the course's focus areas (Phase 3C).
-  const [guideBusy, setGuideBusy] = useState(false);
-  const studyGuide = async () => {
-    if (!course || guideBusy) return;
-    setGuideBusy(true);
-    const mastery = await getCourseMastery(course.id);
-    setGuideBusy(false);
-    const text = studyGuidePrompt(mastery.ok ? mastery.value : undefined);
-    // Beside a lesson, the tutor is a drawer; before the first lesson, it's the page's own chat.
-    if (lessonId) ask(text, true);
-    else setPrompt({ text, send: true, nonce: ++promptNonce.current });
-  };
-  const guideButton = course?.syllabus && (
-    <Button size="sm" variant="outline" onClick={() => void studyGuide()} disabled={guideBusy} data-testid="study-guide">
-      <NotebookPen aria-hidden /> Study guide
-    </Button>
-  );
   const addAnswer = async (messageId: string) => {
     if (!lessonId) return "No lesson is open.";
     // The section last asked about, if it's still in the open lesson; otherwise the lesson's last section.
@@ -663,7 +645,6 @@ function CourseSession(props: SessionProps) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <CourseBar course={course}>
-          {guideButton}
           {next && (
             <Button size="sm" onClick={() => void start(next.topicId)}>
               Start lesson 1
@@ -678,7 +659,6 @@ function CourseSession(props: SessionProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <CourseBar course={course} onUndo={undo}>
-        {guideButton}
         <Button size="sm" variant="outline" onClick={openTutor} data-tutor-trigger>
           <MessagesSquare aria-hidden /> Tutor
         </Button>
