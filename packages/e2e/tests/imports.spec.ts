@@ -129,12 +129,12 @@ test.describe("imported notes", () => {
 
       await page.keyboard.press("Escape");
       await page.getByRole("button", { name: "Memory", exact: true }).click();
-      const memory = page.getByRole("dialog", { name: "Memory" });
+      const memory = page.getByTestId("memory-screen");
+      await memory.getByRole("tab", { name: /^Tutor notes/ }).click();
       await expect(memory.getByText(`Has notes on ${topic}.`)).toBeVisible();
       await expect(memory.getByText(`From your note ${topic}`)).toBeVisible();
-      await memory.getByRole("button", { name: "From notes" }).click();
+      await memory.getByRole("button", { name: "From notes", exact: true }).click();
       await expect(memory.getByRole("button", { name: "Delete all from notes" })).toBeVisible();
-      await page.keyboard.press("Escape");
 
       await page.getByRole("button", { name: "Imported notes" }).click();
       const again = page.getByRole("dialog", { name: "Imported notes" }).getByRole("listitem", { name });
@@ -142,9 +142,11 @@ test.describe("imported notes", () => {
       await again.getByRole("button", { name: "Yes, delete" }).click();
       await expect(again).toHaveCount(0);
       await page.keyboard.press("Escape");
+      // The Memory screen reloads what it shows when it opens again.
+      await page.getByRole("button", { name: "Concept graph" }).click();
       await page.getByRole("button", { name: "Memory", exact: true }).click();
-      await expect(page.getByRole("dialog", { name: "Memory" }).getByText(/^(No memories yet|Goals|Preferences|Misconceptions|Known from your notes)$/).first()).toBeVisible();
-      await expect(page.getByRole("dialog", { name: "Memory" }).getByText(`Has notes on ${topic}.`)).toHaveCount(0);
+      await expect(memory.getByRole("tab", { name: /^Tutor notes/ }).or(memory.getByText("No memories yet"))).toBeVisible();
+      await expect(memory.getByText(`Has notes on ${topic}.`)).toHaveCount(0);
     } finally {
       vault.remove();
     }

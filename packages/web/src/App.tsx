@@ -125,7 +125,20 @@ export function App() {
 
   // Either the global concept graph (ALL_CONCEPTS) or an import's notes graph, shown in place of the pane (ADR-014).
   const [graphScope, setGraphScope] = useState<string>();
+  // The Memory screen, shown in place of the pane like the graphs (issue #164).
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  /** Leaves the Memory screen; answers given meanwhile may have changed what is due. */
+  const leaveMemory = () => {
+    if (!memoryOpen) return;
+    setMemoryOpen(false);
+    refreshDue();
+  };
+  const openGraph = (scope: string | undefined) => {
+    leaveMemory();
+    setGraphScope(scope);
+  };
   const showPane = (next: Pane) => {
+    leaveMemory();
     setGraphScope(undefined);
     setPane(next);
   };
@@ -142,7 +155,6 @@ export function App() {
   // Lives here because the mobile sidebar unmounts its content when closed, and the theme must keep following the OS.
   const [theme, setTheme] = useTheme();
   // Lives here for the same reason: it has to stay open after the mobile sidebar closes.
-  const [memoryOpen, setMemoryOpen] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [importsOpen, setImportsOpen] = useState(false);
   const [providersOpen, setProvidersOpen] = useState(false);
@@ -177,40 +189,32 @@ export function App() {
     <SidebarProvider>
       <SessionSidebar
         sessions={sessions}
-        activeId={graphScope ? undefined : activeId}
+        activeId={graphScope || memoryOpen ? undefined : activeId}
         theme={theme}
         onThemeChange={setTheme}
-        drafting={!graphScope && pane.kind === "draft"}
-        conceptGraphOpen={graphScope === ALL_CONCEPTS}
+        drafting={!graphScope && !memoryOpen && pane.kind === "draft"}
+        conceptGraphOpen={!memoryOpen && graphScope === ALL_CONCEPTS}
+        memoryOpen={memoryOpen}
         onSelect={(id) => showPane({ kind: "session", id })}
         onDelete={setDeleting}
         onRenamed={(renamed) => setSessions((prev) => prev.map((s) => (s.id === renamed.id ? { ...s, title: renamed.title } : s)))}
         onNew={() => {
+          leaveMemory();
           setGraphScope(undefined);
           openDraft();
         }}
         onNewCourse={() => showPane({ kind: "start" })}
-        onOpenMemory={() => setMemoryOpen(true)}
+        onOpenMemory={() => {
+          setGraphScope(undefined);
+          setMemoryOpen(true);
+        }}
         dueCount={dueCount}
-        onOpenConceptGraph={() => setGraphScope(ALL_CONCEPTS)}
+        onOpenConceptGraph={() => openGraph(ALL_CONCEPTS)}
         onOpenSources={() => setSourcesOpen(true)}
         onOpenImports={() => setImportsOpen(true)}
         onOpenProviders={() => setProvidersOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenUsage={() => setUsageOpen(true)}
-      />
-      <MemoryPanel
-        open={memoryOpen}
-        onOpenChange={(open) => {
-          setMemoryOpen(open);
-          // Answers given meanwhile may have changed what is due.
-          if (!open) refreshDue();
-        }}
-        onOpenCourse={(id) => showPane({ kind: "session", id })}
-        onStartReview={(session, message) => {
-          setGraphScope(undefined);
-          openStarted(session, { message });
-        }}
       />
       <SourcesPanel
         open={sourcesOpen}
@@ -218,7 +222,7 @@ export function App() {
         activeSessionId={activeId}
         onLibraryChanged={() => notifyDocumentsChanged(activeId)}
       />
-      <ImportsPanel open={importsOpen} onOpenChange={setImportsOpen} onOpenGraph={setGraphScope} />
+      <ImportsPanel open={importsOpen} onOpenChange={setImportsOpen} onOpenGraph={openGraph} />
       <ProvidersPanel open={providersOpen} onOpenChange={setProvidersOpen} firstRun={firstRun} />
       <SettingsPanel open={settingsOpen} onOpenChange={setSettingsOpen} />
       <UsagePanel open={usageOpen} onOpenChange={setUsageOpen} />
@@ -229,11 +233,22 @@ export function App() {
           <SidebarTrigger />
           <Separator orientation="vertical" className="mr-1 data-[orientation=vertical]:h-4" />
           <h1 className="truncate text-base font-medium outline-none" tabIndex={graphScope ? -1 : undefined} data-notes-graph-start={graphScope ? "" : undefined}>
-            {graphScope === ALL_CONCEPTS ? "Concept graph" : graphScope ? "Notes graph" : (active?.title ?? (pane.kind === "draft" ? "New session" : "Mivra"))}
+            {memoryOpen ? "Memory" : graphScope === ALL_CONCEPTS ? "Concept graph" : graphScope ? "Notes graph" : (active?.title ?? (pane.kind === "draft" ? "New session" : "Mivra"))}
           </h1>
         </header>
         {!token ? (
           <Notice error>No API token found. Start the server, then reload this page.</Notice>
+        ) : memoryOpen ? (
+          <MemoryPanel
+            onOpenCourse={(id) => showPane({ kind: "session", id })}
+            onStartReview={(session, message) => {
+              leaveMemory();
+              setGraphScope(undefined);
+              openStarted(session, { message });
+            }}
+            onLeave={() => showPane({ kind: "start" })}
+            onDueTotal={setDueCount}
+          />
         ) : graphScope ? (
           <NotesGraph importId={graphScope} onScopeChange={setGraphScope} />
         ) : error ? (
@@ -266,6 +281,7 @@ function SessionSidebar({
   activeId,
   drafting,
   conceptGraphOpen,
+  memoryOpen,
   theme,
   onThemeChange,
   onSelect,
@@ -287,6 +303,8 @@ function SessionSidebar({
   /** A draft is open, which New session stands for until it's saved. */
   drafting: boolean;
   conceptGraphOpen: boolean;
+  /** The Memory screen is showing. */
+  memoryOpen: boolean;
   theme: ThemeChoice;
   onThemeChange: (theme: ThemeChoice) => void;
   onSelect: (id: string) => void;
@@ -394,6 +412,8 @@ function SessionSidebar({
             <SidebarMenuButton
               tooltip="Memory"
               data-memory-trigger
+              isActive={memoryOpen}
+              aria-current={memoryOpen ? "page" : undefined}
               onClick={() => {
                 onOpenMemory();
                 closeOnMobile();

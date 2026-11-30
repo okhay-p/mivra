@@ -53,6 +53,15 @@ test.describe("exporting to Obsidian", () => {
       expect(download.suggestedFilename()).toMatch(/^Mivra-\d{4}-\d{2}-\d{2}\.zip$/);
       await expect(panel.getByText(`Downloaded ${download.suggestedFilename()}.`, { exact: false })).toBeVisible();
 
+      // The Memory screen offers the same export in its header.
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "Memory", exact: true }).click();
+      const memoryScreen = page.getByTestId("memory-screen");
+      const again = page.waitForEvent("download");
+      await memoryScreen.locator("header").getByRole("button", { name: "Export to Obsidian" }).click();
+      expect((await again).suggestedFilename()).toMatch(/^Mivra-\d{4}-\d{2}-\d{2}\.zip$/);
+      await expect(memoryScreen.getByText(/^Downloaded Mivra-/)).toBeVisible();
+
       const files = readZip(readFileSync(await download.path()));
       expect(files.get("Mivra/Mivra.md")).toContain("mivra: generated");
       const concept = files.get(`Mivra/Concepts/${topic}.md`);
