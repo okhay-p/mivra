@@ -20,6 +20,14 @@ export interface StartedCourse {
   documentIds: string[];
 }
 
+/** Unfinished course plan kept by the app while the learner opens another view (e.g. Memory). */
+export interface CoursePlanDraft {
+  goal: string;
+  kind: CourseKind;
+  depth: PlacementDepth;
+  files: SourceItem[];
+}
+
 const isSourceFile = (file: File) => /\.(pdf|pptx)$/i.test(file.name);
 
 /** The goal's remaining characters show once it's this long. */
@@ -30,10 +38,21 @@ const COUNTER_FROM = 200;
  * phrases change it (#162). Files attached here are uploaded and read before the placement interview's first turn,
  * so the tutor plans around them; if one can't be read, the learner retries it or starts without it.
  */
-export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started: StartedCourse) => void; onFreeChat: () => void }) {
+export function StartCourseForm({
+  onStarted,
+  onFreeChat,
+  getDraft,
+  onDraftChange,
+}: {
+  onStarted: (started: StartedCourse) => void;
+  onFreeChat: () => void;
+  getDraft?: () => CoursePlanDraft | undefined;
+  onDraftChange?: (draft: CoursePlanDraft | undefined) => void;
+}) {
   const goalId = useId();
   const fileInput = useRef<HTMLInputElement>(null);
-  const nextKey = useRef(0);
+  const [initial] = useState(() => getDraft?.());
+  const nextKey = useRef((initial?.files.reduce((m, f) => Math.max(m, f.key + 1), 0)) ?? 0);
   // A learner who leaves while files are read has moved on: their course mustn't open, nor its first turn start.
   const mounted = useRef(true);
   useEffect(() => {
@@ -42,13 +61,25 @@ export function StartCourseForm({ onStarted, onFreeChat }: { onStarted: (started
       mounted.current = false;
     };
   }, []);
-  const [goal, setGoal] = useState("");
-  const [kind, setKind] = useState<CourseKind>("lessons");
-  const [depth, setDepth] = useState<PlacementDepth>("quick");
-  const [files, setFiles] = useState<SourceItem[]>([]);
+  const [goal, setGoal] = useState(initial?.goal ?? "");
+  const [kind, setKind] = useState<CourseKind>(initial?.kind ?? "lessons");
+  const [depth, setDepth] = useState<PlacementDepth>(initial?.depth ?? "quick");
+  const [files, setFiles] = useState<SourceItem[]>(() =>
+    initial?.files.map((f) => ({ ...f, status: "waiting", error: undefined, documentId: undefined })) ?? [],
+  );
   const [fileError, setFileError] = useState<string>();
   // Once made, the course is kept: retrying only attaches the sources that failed.
   const [created, setCreated] = useState<{ session: StartedCourse["session"]; goal: string }>();
+  const draftChange = useRef(onDraftChange);
+  draftChange.current = onDraftChange;
+  useEffect(() => {
+    if (created) {
+      draftChange.current?.(undefined);
+      return;
+    }
+    const empty = !goal && kind === "lessons" && depth === "quick" && files.length === 0;
+    draftChange.current?.(empty ? undefined : { goal, kind, depth, files });
+  }, [goal, kind, depth, files, created]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   // The selection is app-wide (ADR-012): the one chosen here writes the syllabus and teaches the course.

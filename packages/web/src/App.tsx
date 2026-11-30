@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { OPEN_SETTINGS, OPEN_USAGE, addToLesson, attachLibraryDocument, createSessionTextDocument, deleteSession, undoSyllabusChange, api, authHeaders, createSession, errorMessage, type Session, getCourse, getDueReviews, getProviderKeys, listCourseLessons, loadMessages, startLesson, token } from "./api.js";
 import { ArtifactPart } from "./artifacts/ArtifactPart.js";
 import { artifactData, artifactViewsIn, isReplyInProgress, mergeViews } from "./chat-artifacts.js";
-import { CourseBar, StartCourseForm, type StartedCourse } from "./Course.js";
+import { CourseBar, StartCourseForm, type CoursePlanDraft, type StartedCourse } from "./Course.js";
 import { CourseIcon } from "./CourseIcon.js";
 import { LessonPage, TopicList, type LessonSection } from "./Lesson.js";
 import { AttachButton, DocumentChips, LibraryAttachButton, notifyDocumentsChanged, useDocuments, type Documents } from "./Documents.js";
@@ -80,6 +80,8 @@ export function App() {
   const [draftFocus, setDraftFocus] = useState(0);
   // Unsent composer text by session id, so opening Memory or another screen doesn't lose it.
   const sessionDrafts = useRef<Record<string, string>>({});
+  // Unfinished start-course plan, so opening Memory doesn't clear a typed goal, choices or pasted sources.
+  const coursePlanDraft = useRef<CoursePlanDraft | undefined>(undefined);
 
   // Concepts due for review, for the count beside Memory. Refreshed with the sessions, after each reply.
   const [dueCount, setDueCount] = useState(0);
@@ -118,7 +120,10 @@ export function App() {
     setPane({ kind: "session", id: session.id });
   };
 
-  const startedCourse = ({ session, goal, documentIds }: StartedCourse) => openStarted(session, { message: goal, documentIds });
+  const startedCourse = ({ session, goal, documentIds }: StartedCourse) => {
+    coursePlanDraft.current = undefined;
+    openStarted(session, { message: goal, documentIds });
+  };
 
   const savedDraft = (session: Session, begin: Omit<SessionStart, "sessionId">) => {
     setDraftText("");
@@ -273,7 +278,14 @@ export function App() {
         ) : pane.kind === "draft" ? (
           <DraftChat text={draftText} onTextChange={setDraftText} focus={draftFocus} onSaved={savedDraft} />
         ) : (
-          <StartCourseForm onStarted={startedCourse} onFreeChat={openDraft} />
+          <StartCourseForm
+            onStarted={startedCourse}
+            onFreeChat={openDraft}
+            getDraft={() => coursePlanDraft.current}
+            onDraftChange={(draft) => {
+              coursePlanDraft.current = draft;
+            }}
+          />
         )}
       </SidebarInset>
     </SidebarProvider>
