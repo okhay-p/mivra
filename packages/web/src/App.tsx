@@ -78,6 +78,8 @@ export function App() {
   // The draft lives here, so its text survives the pane showing something else for a while.
   const [draftText, setDraftText] = useState("");
   const [draftFocus, setDraftFocus] = useState(0);
+  // Unsent composer text by session id, so opening Memory or another screen doesn't lose it.
+  const sessionDrafts = useRef<Record<string, string>>({});
 
   // Concepts due for review, for the count beside Memory. Refreshed with the sessions, after each reply.
   const [dueCount, setDueCount] = useState(0);
@@ -149,6 +151,7 @@ export function App() {
   const deleted = (session: Session) => {
     setDeleting(undefined);
     setSessions((prev) => prev.filter((s) => s.id !== session.id));
+    delete sessionDrafts.current[session.id];
     if (start?.sessionId === session.id) setStart(undefined);
     if (activeId === session.id) setPane({ kind: "start" });
   };
@@ -260,6 +263,11 @@ export function App() {
             course={Boolean(active?.courseId)}
             start={start?.sessionId === activeId ? start : undefined}
             onStartUsed={() => setStart(undefined)}
+            getDraft={() => sessionDrafts.current[activeId] ?? ""}
+            onDraftChange={(text) => {
+              if (text) sessionDrafts.current[activeId] = text;
+              else delete sessionDrafts.current[activeId];
+            }}
             onReply={refreshSessions}
           />
         ) : pane.kind === "draft" ? (
@@ -521,6 +529,9 @@ interface SessionProps {
   /** Applied once, as soon as the empty session opens; `onStartUsed` clears it. */
   start?: Omit<SessionStart, "sessionId">;
   onStartUsed: () => void;
+  /** Unsent composer text kept by the app across full-pane switches (e.g. Memory). */
+  getDraft?: () => string;
+  onDraftChange?: (text: string) => void;
   onReply: () => void;
   /** Called whenever the chat settles after a reply, e.g. to pick up a syllabus written in it. */
   onSettled?: () => void;
@@ -812,6 +823,8 @@ function Chat({
   initialMessages,
   start,
   onStartUsed,
+  getDraft,
+  onDraftChange,
   onReply,
   onSettled,
   lessonId,
@@ -824,7 +837,16 @@ function Chat({
   const [showInterview, setShowInterview] = useState(false);
   const lessonRef = useRef(lessonId);
   lessonRef.current = lessonId;
-  const [input, setInput] = useState(start?.input ?? "");
+  const [input, setInputState] = useState(() => start?.input ?? getDraft?.() ?? "");
+  const draftChange = useRef(onDraftChange);
+  draftChange.current = onDraftChange;
+  const setInput = (next: string) => {
+    setInputState(next);
+    draftChange.current?.(next);
+  };
+  useEffect(() => {
+    if (start?.input) draftChange.current?.(start.input);
+  }, [start?.input]);
   const documents = useDocuments(sessionId);
   const modelPicker = useModelPicker();
   const documentsRef = useRef(documents);

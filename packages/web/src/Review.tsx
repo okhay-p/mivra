@@ -104,8 +104,9 @@ export function ReviewQueue({
   const drill = (r: PrerequisiteRecommendation) => void start(recommendationId(r), () => startDrill(r.prerequisite, r.concept));
   const review = (concepts: string[], id: string) => void start(id, () => startReview(concepts));
 
-  const shown = queue.items.slice(0, SHOWN);
-  const filtered = shown.filter((i) => filter === "all" || i.reason === filter);
+  const matching = filter === "all" ? queue.items : queue.items.filter((i) => i.reason === filter);
+  const shown = matching.slice(0, SHOWN);
+  const overflow = filter === "all" ? Math.max(0, queue.total - shown.length) : Math.max(0, matching.length - shown.length);
   const covered = queue.total === 1 ? "this concept" : queue.total <= MAX_REVIEW_CONCEPTS ? `these ${queue.total}` : `the first ${MAX_REVIEW_CONCEPTS}`;
 
   return (
@@ -180,11 +181,11 @@ export function ReviewQueue({
               ))}
             </div>
           </div>
-          {filtered.length === 0 ? (
+          {shown.length === 0 ? (
             <p className="text-muted-foreground text-sm">Nothing {QUEUE_FILTERS.find((f) => f.value === filter)?.label.toLowerCase()} in this queue.</p>
           ) : (
             <ul className="bg-card flex flex-col rounded-lg border px-2" aria-label="Concepts due for review">
-              {filtered.map((item) => (
+              {shown.map((item) => (
                 <QueueRow
                   key={item.concept}
                   item={item}
@@ -197,8 +198,8 @@ export function ReviewQueue({
               ))}
             </ul>
           )}
-          {queue.total > shown.length && filter === "all" && (
-            <p className="text-muted-foreground text-[0.8125rem]">And {(queue.total - shown.length).toLocaleString("en")} more queued for later sessions.</p>
+          {overflow > 0 && (
+            <p className="text-muted-foreground text-[0.8125rem]">And {overflow.toLocaleString("en")} more queued for later sessions.</p>
           )}
         </section>
       )}

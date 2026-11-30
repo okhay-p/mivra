@@ -111,6 +111,28 @@ describe("Review queue", () => {
     expect(await screen.findByText("And 4 more queued for later sessions.")).toBeTruthy();
   });
 
+  it("filters the whole queue before capping at eight, and counts overflow within the filter", async () => {
+    const items = [
+      ...Array.from({ length: 9 }, (_, i) => item({ concept: `missed ${i}`, reason: "missed" })),
+      item({ concept: "heaps", reason: "retention", overdueDays: 3 }),
+      item({ concept: "monads", reason: "unsure" }),
+    ];
+    openPanel(queue(items, 11));
+    const section = await screen.findByTestId("due-review");
+    expect(within(section).getByText("And 3 more queued for later sessions.")).toBeTruthy();
+
+    const filters = within(section).getByRole("group", { name: "Show due concepts" });
+    fireEvent.click(within(filters).getByRole("button", { name: "Keep fresh" }));
+    const retentionRows = within(within(section).getByRole("list", { name: "Concepts due for review" })).getAllByRole("listitem");
+    expect(retentionRows.map((r) => r.textContent)).toEqual([expect.stringContaining("heaps")]);
+    expect(within(section).queryByText(/queued for later sessions/)).toBeNull();
+
+    fireEvent.click(within(filters).getByRole("button", { name: "Missed" }));
+    const missedRows = within(within(section).getByRole("list", { name: "Concepts due for review" })).getAllByRole("listitem");
+    expect(missedRows).toHaveLength(8);
+    expect(within(section).getByText("And 1 more queued for later sessions.")).toBeTruthy();
+  });
+
   it("says when nothing is due, with no button to start", async () => {
     openPanel(queue([]));
     await screen.findByTestId("learner-record");
