@@ -5,7 +5,7 @@ import { stepCountIs, streamText, tool } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { CREDENTIALS_FILE, createCredentialStore, memoryCredentials, providerEnvSource } from "../src/credentials.js";
-import { callOptionsFor, createRegistry, resolveModel } from "../src/model.js";
+import { callOptionsFor, createRegistry, geminiLowestIsLow, resolveModel } from "../src/model.js";
 import { createProviderCatalog, describeGoogleModels, parseGoogleModels, parseOpenRouterModels } from "../src/models/catalog.js";
 import { checkProviderKey } from "../src/models/key-check.js";
 import { defaultSelectionFor } from "../src/models/selection.js";
@@ -113,12 +113,29 @@ describe("google: models", () => {
     expect(await thinking("google:gemini-4-neon", "low")).toEqual({ thinkingLevel: "low", includeThoughts: true });
     expect(await thinking("google:gemini-4-neon", "medium")).toEqual({ thinkingLevel: "medium", includeThoughts: true });
     expect(await thinking("google:gemini-4-neon", "max")).toEqual({ thinkingLevel: "high", includeThoughts: true });
-    expect(await thinking("google:gemini-4-neon", "none")).toMatchObject({ thinkingLevel: expect.any(String) });
-    expect(await thinking("google:gemini-4-neon", "none")).not.toHaveProperty("includeThoughts");
+    // A model whose lowest level is "low" never gets "minimal", which Google rejects with a 400.
+    expect(await thinking("google:gemini-4-neon", "none")).toEqual({ thinkingLevel: "low" });
+    expect(await thinking("google:gemini-4-neon", "minimal")).toEqual({ thinkingLevel: "low", includeThoughts: true });
+    expect(await thinking("google:gemini-4-hydrogen", "none")).toEqual({ thinkingLevel: "low" });
+    expect(await thinking("google:gemini-3-pro-preview", "minimal")).toEqual({ thinkingLevel: "low", includeThoughts: true });
+    expect(await thinking("google:gemini-3.8-flash", "none")).toEqual({ thinkingLevel: "low" });
+    // One that has "minimal" gets it.
+    expect(await thinking("google:gemini-4-carbon", "none")).toEqual({ thinkingLevel: "minimal" });
+    expect(await thinking("google:gemini-3.5-flash", "minimal")).toEqual({ thinkingLevel: "minimal", includeThoughts: true });
+    expect(await thinking("google:gemini-3.1-flash-lite-preview", "none")).toEqual({ thinkingLevel: "minimal" });
     // Older models take a token budget, and "none" turns thinking off.
     expect(await thinking("google:gemini-2.5-flash", "none")).toEqual({ thinkingBudget: 0 });
     expect(await thinking("google:gemini-2.5-flash", "high")).toMatchObject({ thinkingBudget: expect.any(Number), includeThoughts: true });
     expect(await thinking("google:gemini-4-neon", null)).toBeUndefined();
+  });
+
+  it("knows which Gemini models think no lower than \"low\"", () => {
+    for (const id of ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-neon-preview-11-2026", "gemini-3-pro-preview", "gemini-3.1-pro-preview", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-flash-latest"]) {
+      expect(geminiLowestIsLow(id), id).toBe(true);
+    }
+    for (const id of ["gemini-4-carbon", "gemini-4-argon", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite-preview", "gemini-flash-lite-latest", "gemini-2.5-pro", "gemini-2.5-flash"]) {
+      expect(geminiLowestIsLow(id), id).toBe(false);
+    }
   });
 
   it("builds call options without touching other providers", () => {
@@ -127,7 +144,8 @@ describe("google: models", () => {
       reasoning: "high",
       providerOptions: { google: { thinkingConfig: { includeThoughts: true } } },
     });
-    expect(callOptionsFor({ model: "google:gemini-4-neon", effort: "none" })).toEqual({ reasoning: "none" });
+    expect(callOptionsFor({ model: "google:gemini-4-carbon", effort: "none" })).toEqual({ reasoning: "none" });
+    expect(callOptionsFor({ model: "google:gemini-4-neon", effort: "none" })).toEqual({ providerOptions: { google: { thinkingConfig: { thinkingLevel: "low" } } } });
     expect(callOptionsFor({ model: "openrouter:google/gemini-4-neon", effort: "high" })).toEqual({ providerOptions: { openrouter: { reasoning: { effort: "high" } } } });
   });
 });

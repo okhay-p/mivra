@@ -120,11 +120,32 @@ export function callOptionsFor(selection: ModelSelection): { reasoning?: Reasoni
   // the model's lowest, "xhigh" and "max" are "high"), a share of the thinking budget before (where "none" is 0).
   // Gemini returns its thoughts only when asked; they carry the thought signatures a later step replays (turn-runner.ts).
   if (selection.model.startsWith("google:")) {
+    const thoughts = selection.effort === "none" ? {} : { includeThoughts: true };
+    // The SDK's lowest level is "minimal", which a model whose lowest is "low" answers with a 400.
+    if ((selection.effort === "none" || selection.effort === "minimal") && geminiLowestIsLow(selection.model.slice("google:".length))) {
+      return { providerOptions: { google: { thinkingConfig: { thinkingLevel: "low", ...thoughts } } } };
+    }
     return selection.effort === "none"
       ? { reasoning: "none" }
-      : { reasoning: selection.effort, providerOptions: { google: { thinkingConfig: { includeThoughts: true } } } };
+      : { reasoning: selection.effort, providerOptions: { google: { thinkingConfig: thoughts } } };
   }
   // Anthropic and OpenAI map the AI SDK's level onto their own settings (Anthropic's effort and adaptive thinking,
   // OpenAI's reasoningEffort).
   return { reasoning: selection.effort };
+}
+
+/**
+ * Gemini models whose lowest thinking level is "low", not "minimal" (Google's thinking docs, as the AI SDK's model
+ * table lists them): the Pro models from Gemini 3, Flash from 3.7 (not Flash-Lite), gemini-flash-latest, and Gemini 4
+ * Neon and Hydrogen. Dated and preview variants count as their model.
+ */
+export function geminiLowestIsLow(modelId: string): boolean {
+  const id = modelId.toLowerCase();
+  const is = (base: string) => id === base || id.startsWith(`${base}-`);
+  if (["gemini-4-neon", "gemini-4-hydrogen", "gemini-flash-latest"].some(is)) return true;
+  const pro = /^gemini-(\d+)(?:\.\d+)?-pro(?:$|-)/.exec(id);
+  if (pro) return Number(pro[1]) >= 3;
+  const flash = /^gemini-(\d+)\.(\d+)-flash(?:$|-(?!lite(?:-|$)))/.exec(id);
+  if (flash) return Number(flash[1]) > 3 || (Number(flash[1]) === 3 && Number(flash[2]) >= 7);
+  return false;
 }
