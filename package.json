@@ -16,7 +16,8 @@
     "test:e2e": "node scripts/test-slot.mjs pnpm --filter @mivra/e2e test:e2e",
     "test:e2e:all": "node scripts/test-slot.mjs pnpm --filter @mivra/e2e test:e2e:all",
     "typecheck": "pnpm -r typecheck",
-    "eval:context": "pnpm --filter @mivra/server eval:context"
+    "eval:context": "pnpm --filter @mivra/server eval:context",
+    "eval:bench": "pnpm --filter @mivra/evals eval:bench"
   },
   "pnpm": {
     "patchedDependencies": {

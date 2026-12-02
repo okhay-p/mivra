@@ -5,6 +5,10 @@
   "exports": {
     ".": {
       "types": "./src/app.ts"
+    },
+    "./eval-runtime": {
+      "@mivra/source": "./src/evals/eval-runtime.ts",
+      "types": "./src/evals/eval-runtime.ts"
     }
   },
   "scripts": {

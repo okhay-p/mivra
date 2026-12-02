@@ -1,0 +1,25 @@
+{
+  "name": "@mivra/evals",
+  "private": true,
+  "type": "module",
+  "description": "The harness benchmark (issue #167): Tier 1 cases, deterministic scorers and the model matrix CLI. Never bundled into @okhay-p/mivra.",
+  "scripts": {
+    "eval:bench": "tsx --conditions=@mivra/source src/cli.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mivra/protocol": "workspace:*",
+    "@mivra/server": "workspace:*",
+    "ai": "^7.0.156",
+    "drizzle-orm": "^0.45.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "8.3.5",
+    "vitest": "^5.0.5"
+  }
+}
