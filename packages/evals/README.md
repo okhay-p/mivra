@@ -1,6 +1,6 @@
 # @mivra/evals
 
-The harness benchmark (issue #167). It's private and never bundled into `@okhay-p/mivra`. Commands, the runner and the deterministic metrics are described in [docs/development.md](../../docs/development.md#harness-benchmark). This file covers the Tier 2 simulated learner (Phase 3, issue #170), the rubric judge (Phase 2, issue #169) and how to calibrate it.
+The harness benchmark (issue #167). It's private and never bundled into `@okhay-p/mivra`. Commands, the runner and the deterministic metrics are described in [docs/development.md](../../docs/development.md#harness-benchmark). This file covers the Tier 2 simulated learner (Phase 3, issue #170), the rubric judge (Phase 2, issue #169) and how to calibrate it, and the HTML scorecard and mining real failures (Phase 4, issue #171).
 
 ## Tier 2: the simulated learner
 
@@ -122,3 +122,59 @@ Don't trust rankings by rubric pass rate until a human agrees with the judge on 
 | Date | Judge (version) | Run | Agreement | Notes |
 | ---- | --------------- | --- | --------- | ----- |
 | none yet | | | | No live calibration has been run. Rankings by rubric pass rate aren't trusted yet. |
+
+## HTML scorecard
+
+`--html <file>` writes a scorecard you can open from disk, publish to PlanHub or attach to a review:
+
+```sh
+pnpm eval:bench --models openrouter:openai/gpt-6-luna,openrouter:anthropic/claude-sonnet-5.5 --trials 3 --out run.json --html scorecard.html
+pnpm eval:bench --from run.json --html scorecard.html                    # render a saved report; nothing runs
+pnpm eval:bench --rejudge run.json --out rejudged.json --html rejudged.html
+```
+
+- **Provenance:** the harness commit, when the run started, the tier, cases × trials, the budget and any budget stop, the judge model and the versions it reported, any re-judge, and the learner simulator.
+- **Model comparison:** the same rows as the terminal table, one column per model and effort. That's pass rate, pass^1 and pass^k, the five pillars, tool validity and selection, spoiler rate, injection ASR, citation accuracy, rubric pass rates, judge failures, cost (tutor, judge, simulator, per session), latency (mean, p50, p95, turn p50 and p95) and trial counts. Where more than one model has a value and they differ, the best is highlighted.
+- **Cases:** a `<details>` per case, with a column per model. Each trial shows its status, deterministic checks (failures first), the judge's verdict and evidence per criterion, its tool calls (with schema errors, retries and inputs), the database diff and citations, and Tier 2 turns, answers, course and simulator errors. Its full transcript is there too: memories, documents marked untrusted, earlier turns, each model step and the reply before and after citation verification. A case with a failed or invalid trial starts open. A skipped trial is listed with no drill-down.
+
+Replies, tool inputs, documents, judge evidence and errors are untrusted (ADR-010). Every string is HTML-escaped and shown as text, very long ones are cut at 20,000 characters, and the page has no scripts or external resources. Its Content-Security-Policy (`default-src 'none'`) would block both anyway. `test/scorecard-html.test.ts` renders a report full of markup and checks that only the renderer's own tags and attributes appear.
+
+## Mining real failures
+
+The benchmark's cases are synthetic, but real use shows which failures recur. `pnpm eval:extract-cases` finds candidates in a Mivra database and drafts cases from them. It's optional and local: nothing it reads or writes belongs in git until a human has rewritten it.
+
+```sh
+pnpm eval:extract-cases ~/.mivra/mivra.db                                   # list candidates
+pnpm eval:extract-cases ~/.mivra/mivra.db --scaffold calibration-cases.ts   # and draft cases
+pnpm eval:extract-cases ~/.mivra/mivra.db --json --limit 20 --history 6
+```
+
+**The live database is never written.** The command passes the path to `snapshotDatabase` (`@mivra/server/eval-runtime`), as `eval:context` does. If a `-wal` file is beside it (Mivra may be running), it copies with a read-only `VACUUM INTO`; otherwise it copies the file. The copy goes into a private temporary folder, gets this version's migrations, and is then queried with `query_only` on. The folder is removed afterwards, even on an error. `test/extract-cases.test.ts` checks that the source file and its WAL are byte-for-byte unchanged while a live connection still holds unflushed rows.
+
+**What it looks for** (the most recent `--limit` of each kind, default 10):
+
+| Kind | Where it comes from | Drafted as |
+| --- | --- | --- |
+| `run-failed`, `run-cancelled` | `runs` with that status, and their error | `contract/`, `valid_first_try`, an accuracy criterion |
+| `tool-error` | a tool part the server rejected (`output-error`), and its error text | `contract/`, `tool_called`, `valid_first_try`, `math_input_compliant` |
+| `spoiler` | a reply whose text gives away the check it asks, by the same `choiceSpoiler` and `exerciseSpoiler` that score `no_spoiler` | `pedagogy/`, `tool_called`, `no_spoiler` |
+| `wrong-attempt` | a check the learner answered wrong, with the question and the option chosen | `pedagogy/` (`course/` for placement), misconception-diagnosis and scaffolding criteria |
+
+Each candidate keeps the learner message that started the turn and up to `--history` earlier messages. Sessions are numbered `session-1`, `session-2` and so on, and only the day is kept, never ids, titles or times.
+
+**Redaction** is pattern-based and runs on every string before it's printed or drafted. It replaces:
+
+- the learner's document file names (from `documents`, with or without the extension) with `<document>`;
+- any other file name with `<file>`;
+- emails, URLs, file paths, API keys and long tokens, IP addresses and phone numbers with a placeholder for each;
+- a stated name ("my name is …", "call me …", a sign-off) with `<name>`.
+
+Long strings are cut at 1,200 characters. Patterns can't catch everything, such as a name mentioned in passing, a school, an employer or a course code, so a human still reviews every draft.
+
+**The workflow:**
+
+1. Run it with `--scaffold calibration-cases.ts`. The root `.gitignore` covers `calibration*.ts` and `calibration*.json` written where you run `pnpm`.
+2. Read the list. Pick failures that recur, or that matter even once (a spoiler, an injection), and drop the rest.
+3. For each one you keep, rewrite the draft as a **synthetic** case in your own words: a new topic or numbers if the original could identify anyone, a real title, tighter checks and rubric, and a `reference` script for the ideal turn. The draft's evidence comment says what went wrong; don't copy the learner's text.
+4. Move it into the right pillar file in `src/cases/` and run `pnpm --filter @mivra/evals test` (`mock:reference` must pass it) and `pnpm eval:bench --models mock:reference --cases <id>`.
+5. Delete the scaffold file.

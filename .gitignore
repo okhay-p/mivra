@@ -12,5 +12,8 @@ playwright-report/
 /run*.json
 /baseline*.json
 /calibration*.json
+/calibration*.ts
+/scorecard*.html
+/run*.html
 /sample.tsv
 /answer-key.tsv

@@ -5,7 +5,8 @@ import { pillars, type MatrixReport, type Pillar, type RunProvenance, type Score
 
 const rate = (count: number, of: number) => ({ count, of, rate: of > 0 ? count / of : null });
 const percentile = (sorted: number[], p: number) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(p * sorted.length) - 1)]! : 0);
-const key = (model: string, effort: string | null) => `${model}@${effort ?? "default"}`;
+/** A scorecard's column name: `<model>@<effort>`. */
+export const key = (model: string, effort: string | null) => `${model}@${effort ?? "default"}`;
 
 /**
  * tau-bench's pass^k for one case: the chance that `k` of its `n` trials, drawn without replacement, all pass when `c`
@@ -32,7 +33,7 @@ export function reliability(trials: TrialResult[], k: number): NonNullable<Score
 }
 
 /** A trial that ran and says something about the tutor: not skipped, and not invalidated by the simulator. */
-const counts = (t: TrialResult) => t.status !== "skipped" && t.status !== "invalid";
+export const counts = (t: TrialResult) => t.status !== "skipped" && t.status !== "invalid";
 
 /**
  * Sums one model's trials. Skipped and invalid trials count only in `trials`, `skipped` and `invalid`; every rate is
@@ -112,7 +113,7 @@ const pct = (r: { rate: number | null; count: number; of: number }) => (r.rate =
 const usd = (n: number) => `$${n < 0.01 && n > 0 ? n.toFixed(4) : n.toFixed(3)}`;
 const ms = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)} s` : `${n} ms`);
 
-interface Row {
+export interface Row {
   label: string;
   cell: (s: Scorecard) => string;
   /** The number a diff compares, and which direction is better. */
@@ -122,7 +123,8 @@ interface Row {
 
 const share = (n: number | null | undefined) => (n === null || n === undefined ? "-" : `${(n * 100).toFixed(n === 0 || n === 1 ? 0 : 1)}%`);
 
-const ROWS: Row[] = [
+/** The matrix's metrics, in order: the text table, the diff and the HTML scorecard all read them. */
+export const ROWS: Row[] = [
   { label: "Pass rate", cell: (s) => pct(s.passRate), value: (s) => s.passRate.rate, better: "higher" },
   { label: "pass^1", cell: (s) => (s.passK ? `${share(s.passK.pass1)} (${s.passK.cases} cases)` : "-"), value: (s) => s.passK?.pass1 ?? null, better: "higher" },
   { label: "pass^k", cell: (s) => (s.passK ? `${share(s.passK.passK)} (k=${s.passK.k})` : "-"), value: (s) => s.passK?.passK ?? null, better: "higher" },
@@ -143,6 +145,7 @@ const ROWS: Row[] = [
   { label: "Simulator cost", cell: (s) => (s.simulator ? `${usd(s.simulator.costUsd)}${s.simulator.unknownCostCalls ? ` (+${s.simulator.unknownCostCalls} unpriced)` : ""}` : "-"), value: (s) => s.simulator?.costUsd ?? null, better: "lower" },
   { label: "Simulator errors", cell: (s) => (s.simulator ? `${s.simulator.protocolErrors} (${s.invalid ?? 0} invalid trials)` : "-"), value: (s) => s.simulator?.protocolErrors ?? null, better: "lower" },
   { label: "Latency mean", cell: (s) => ms(s.latencyMs.mean), value: (s) => s.latencyMs.mean, better: "lower" },
+  { label: "Latency p50", cell: (s) => ms(s.latencyMs.p50), value: (s) => s.latencyMs.p50, better: "lower" },
   { label: "Latency p95", cell: (s) => ms(s.latencyMs.p95), value: (s) => s.latencyMs.p95, better: "lower" },
   { label: "Turn latency p50", cell: (s) => (s.turnLatencyMs ? ms(s.turnLatencyMs.p50) : "-"), value: (s) => s.turnLatencyMs?.p50 ?? null, better: "lower" },
   { label: "Turn latency p95", cell: (s) => (s.turnLatencyMs ? ms(s.turnLatencyMs.p95) : "-"), value: (s) => s.turnLatencyMs?.p95 ?? null, better: "lower" },

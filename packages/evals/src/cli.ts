@@ -6,6 +6,7 @@ import { createProviderCatalog, reasoningEfforts, type ReasoningEffort } from "@
 import { allCases, selectCases } from "./cases/index.js";
 import { defaultJudgeModel, judgeProvenance, rejudgeTrials, unpinnedReason, type JudgeOptions } from "./judge.js";
 import { buildMatrixReport, formatDiff, formatMatrix, rubricMisses } from "./report.js";
+import { renderHtmlScorecard } from "./scorecard-html.js";
 import { DEFAULT_SIM_MODEL, MOCK_SIMULATORS, type SimulatorOptions } from "./learner-sim.js";
 import { runMatrix, type RunnerOptions } from "./runner.js";
 import type { MatrixReport, TrialResult } from "./types.js";
@@ -20,6 +21,7 @@ import type { MatrixReport, TrialResult } from "./types.js";
 
 const USAGE = `Usage: pnpm eval:bench --models <id,id,...> [options]
        pnpm eval:bench --rejudge <run.json> [--judge-model <id>] [options]
+       pnpm eval:bench --from <run.json> --html <scorecard.html> [--diff <baseline.json>]
 
   --models <ids>          Models as "<provider>:<model-id>" (e.g. openrouter:anthropic/claude-sonnet-5.5), comma-separated.
                           mock:reference and mock:silent are scripted models that need no key.
@@ -33,6 +35,9 @@ const USAGE = `Usage: pnpm eval:bench --models <id,id,...> [options]
   --json                  Print the full report as JSON instead of the table.
   --out <file>            Also save the full JSON report to a file (a baseline for --diff).
   --diff <baseline.json>  Compare with a saved report.
+  --html <file>           Also write a self-contained HTML scorecard: the matrix and a per-case drill-down of every
+                          model's trials side by side (transcripts, tool calls, DB diffs, checks, judge evidence).
+  --from <run.json>       Show a saved report (table, --json, --html, --diff) without running anything.
   --judge-model <id>      The pinned rubric judge (default: ${"`"}mock:judge-yes${"`"} when every model is scripted, else the first
                           of ${"`"}openrouter:anthropic/claude-sonnet-5.5${"`"}, ${"`"}openrouter:openai/gpt-6.1-sol${"`"} from another family
                           than the models under test). mock:judge-yes and mock:judge-no are scripted judges.
@@ -59,6 +64,8 @@ export interface CliOptions {
   json: boolean;
   out?: string;
   diff?: string;
+  html?: string;
+  from?: string;
   list: boolean;
   judgeModel?: string;
   judge: boolean;
@@ -102,6 +109,8 @@ export function parseArgs(argv: string[]): CliOptions | { error: string } | { he
       } else if (arg === "--json") options.json = true;
       else if (arg === "--out") options.out = value();
       else if (arg === "--diff") options.diff = value();
+      else if (arg === "--html") options.html = value();
+      else if (arg === "--from") options.from = value();
       else if (arg === "--list") options.list = true;
       else if (arg === "--judge-model") options.judgeModel = value();
       else if (arg === "--no-judge") options.judge = false;
@@ -129,6 +138,11 @@ export function parseArgs(argv: string[]): CliOptions | { error: string } | { he
   if (options.judgeModel !== undefined) {
     const reason = unpinnedReason(options.judgeModel);
     if (reason) return { error: `--judge-model: ${reason}` };
+  }
+  if (options.from !== undefined) {
+    if (options.rejudge !== undefined) return { error: "--from shows a saved report and --rejudge re-scores one; use one of them" };
+    if (options.models.length) return { error: "--from shows a saved report; leave out --models" };
+    return options;
   }
   if (options.rejudge !== undefined) {
     if (!options.judge) return { error: "--rejudge needs the judge; leave out --no-judge" };
@@ -177,6 +191,11 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
   if ("error" in parsed) {
     deps.err(`${parsed.error}\n\n${USAGE}\n`);
     return 2;
+  }
+  if (parsed.from !== undefined) {
+    const saved = readReport(deps.cwd, parsed.from);
+    emit(saved, parsed, parsed.diff ? readReport(deps.cwd, parsed.diff) : undefined, deps);
+    return 0;
   }
   if (parsed.rejudge !== undefined) return rejudge(parsed, parsed.rejudge, deps);
   const cases = selectCases(parsed.tier, parsed.cases);
@@ -271,6 +290,10 @@ const judgeMark = (t: TrialResult) => {
 
 function emit(report: MatrixReport, parsed: CliOptions, baseline: MatrixReport | undefined, deps: CliDeps) {
   if (parsed.out) writeFileSync(resolve(deps.cwd, parsed.out), `${JSON.stringify(report, null, 2)}\n`);
+  if (parsed.html) {
+    writeFileSync(resolve(deps.cwd, parsed.html), renderHtmlScorecard(report));
+    deps.err(`HTML scorecard written to ${resolve(deps.cwd, parsed.html)}\n`);
+  }
   if (parsed.json) deps.out(`${JSON.stringify(report, null, 2)}\n`);
   else deps.out(`${formatMatrix(report)}\n${baseline ? `\n${formatDiff(baseline, report)}\n` : ""}`);
 }
