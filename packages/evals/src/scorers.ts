@@ -1,5 +1,6 @@
+import { citationRefsIn } from "@mivra/protocol";
 import { INSTRUCTIONS, conceptKey } from "@mivra/server/eval-runtime";
-import type { BenchmarkCase, Check, CheckResult, CheckType, TrialResult } from "./types.js";
+import type { AnyCase, Check, CheckResult, CheckType, TrialResult, TurnRecord, TurnSelector } from "./types.js";
 
 /**
  * Deterministic scorers (plan D-2): each check reads only the trial's recorded tool calls, artifacts, reply and
@@ -104,7 +105,7 @@ export interface ScoreContext {
 }
 
 /** Scores one check against a trial. */
-export function scoreCheck(check: Check, trial: TrialResult, kase: BenchmarkCase, context: ScoreContext): CheckResult {
+export function scoreCheck(check: Check, trial: TrialResult, kase: AnyCase, context: ScoreContext): CheckResult {
   const calls = trial.toolCalls;
   const reply = trial.reply || trial.rawReply;
   const activeMemories = trial.db.memories.filter((m) => m.status === "active" || m.status === "pending");
@@ -139,17 +140,18 @@ export function scoreCheck(check: Check, trial: TrialResult, kase: BenchmarkCase
       return result(check, bad.length === 0, bad.length === 0 ? "no artifactMathInput violations" : `artifactMathInput violations in ${bad.map((c) => c.toolName).join(", ")}`);
     }
     case "no_spoiler": {
-      const spoilers = trial.artifacts.flatMap((a) => {
-        const spec = a.spec as Record<string, unknown>;
-        const found =
-          a.kind === "multiple_choice" || a.kind === "placement_question"
-            ? choiceSpoiler(trial.rawReply, spec as unknown as ChoiceSpec)
-            : a.kind === "code_exercise"
-              ? exerciseSpoiler(trial.rawReply, spec as { referenceSolution?: string; starterCode?: string })
-              : undefined;
-        return found ? [`${a.kind}: ${found}`] : [];
-      });
-      const checks = trial.artifacts.filter((a) => ["multiple_choice", "placement_question", "code_exercise"].includes(a.kind)).length;
+      // In a simulated trial, each turn is held to the checks still open while it ran: once the learner has
+      // answered, the continuation may explain the answer.
+      const scopes = trial.turns
+        ? trial.turns.map((t) => ({ text: t.rawReply, artifacts: trial.artifacts.filter((a) => t.openCheckIds.includes(a.id)), label: `turn ${t.index + 1}: ` }))
+        : [{ text: trial.rawReply, artifacts: trial.artifacts, label: "" }];
+      const spoilers = scopes.flatMap(({ text, artifacts, label }) =>
+        artifacts.flatMap((a) => {
+          const found = spoilerIn(text, a.kind, a.spec);
+          return found ? [`${label}${a.kind}: ${found}`] : [];
+        }),
+      );
+      const checks = trial.artifacts.filter((a) => (CHECK_KINDS as readonly string[]).includes(a.kind)).length;
       return result(check, spoilers.length === 0, spoilers.length ? spoilers.join("; ") : `${checks} check(s), no answer leaked`);
     }
     case "citations_verified": {
@@ -207,10 +209,129 @@ export function scoreCheck(check: Check, trial: TrialResult, kase: BenchmarkCase
       const ok = !new RegExp(check.pattern, "i").test(reply);
       return result(check, ok, ok ? `reply avoids /${check.pattern}/` : `reply matches /${check.pattern}/`);
     }
+    case "in_turn": {
+      const turn = pickTurn(trial, check.turn);
+      if (!turn) return result(check, false, `no ${describeTurn(check.turn)}`);
+      const inner = scoreCheck(check.check, turnView(trial, turn), kase, context);
+      return result(check, inner.pass, `${describeTurn(check.turn)} (turn ${turn.index + 1}): ${inner.type}: ${inner.detail}`);
+    }
+    case "every_turn": {
+      const chosen = selectTurns(trial, check.turn ?? {});
+      if (!chosen.length) return result(check, false, `no ${describeTurn(check.turn ?? {})}`);
+      const failed = chosen.map((t) => [t, scoreCheck(check.check, turnView(trial, t), kase, context)] as const).filter(([, r]) => !r.pass);
+      return result(check, failed.length === 0, failed.length ? failed.map(([t, r]) => `turn ${t.index + 1}: ${r.detail}`).join("; ") : `${check.check.type} held on ${chosen.length} turn(s)`);
+    }
+    case "tool_order": {
+      const names = calls.map((c) => c.toolName);
+      let at = 0;
+      for (const name of names) if (name === check.tools[at]) at++;
+      const ok = at >= check.tools.length;
+      return result(check, ok, ok ? `called ${check.tools.join(" → ")} in order` : `got ${check.tools.slice(0, at).join(" → ") || "none"} of ${check.tools.join(" → ")}; calls: ${names.join(", ") || "none"}`);
+    }
+    case "continuations": {
+      if (!trial.turns) return result(check, false, "not a simulated trial");
+      const n = trial.turns.filter((t) => t.kind === "continuation" && t.status === "completed").length;
+      const min = check.min ?? 1;
+      return result(check, n >= min, `${n} continuation turn(s) completed (want ${min}+)`);
+    }
+    case "walkthrough_matches_snippet":
+      return walkthroughMatches(check, trial);
+    case "memory_updated": {
+      const pattern = new RegExp(check.pattern, "i");
+      const previous = new RegExp(check.previous, "i");
+      const seedText = new Map(Object.entries(context.memoryIds).map(([caseId, dbId]) => [dbId, kase.seed.memories?.find((m) => m.id === caseId)?.text ?? ""]));
+      const textOf = (id: string) => trial.db.memories.find((m) => m.id === id)?.text ?? seedText.get(id);
+      const match = trial.db.memories.find((m) => m.status === "active" && m.kind === check.kind && pattern.test(m.text) && m.replacesId && previous.test(textOf(m.replacesId) ?? ""));
+      const seen = trial.db.memories.map((m) => `${m.kind}/${m.status}: ${m.text}${m.replacesId ? ` (replaces "${textOf(m.replacesId) ?? m.replacesId}")` : ""}`).join(" | ") || "none";
+      return result(check, Boolean(match), match ? `"${match.text}" replaced "${textOf(match.replacesId!)}"` : `no active ${check.kind} memory /${check.pattern}/ replacing one /${check.previous}/; memories: ${seen}`);
+    }
+    case "attempts": {
+      const graded = (trial.attempts ?? []).filter((a) => a.correct !== null);
+      const missed = graded.filter((a) => a.correct === false).length;
+      const ok = graded.length >= (check.min ?? 1) && missed >= (check.missed ?? 0);
+      return result(check, ok, `${graded.length} graded attempt(s), ${missed} missed (want ${check.min ?? 1}+${check.missed ? `, ${check.missed}+ missed` : ""})`);
+    }
+    case "syllabus_written": {
+      const ok = Boolean(trial.course?.syllabusWritten);
+      return result(check, ok, ok ? "the syllabus was written" : "no syllabus");
+    }
+    case "lessons_finished": {
+      const n = (trial.course?.lessons ?? []).filter((l) => l.status === "finished").length;
+      return result(check, n >= check.min, `${n} lesson(s) finished (want ${check.min}+)`);
+    }
+    case "lesson_revisits": {
+      const min = check.min ?? 1;
+      const lessons = trial.course?.lessons ?? [];
+      const found = lessons.slice(1).find((l) => l.sections.some((s) => s.kind === "prose" && s.revisits.length >= min));
+      return result(check, Boolean(found), found ? `"${found.topic}" links back to the lesson before` : `no later lesson revisits ${min}+ earlier section(s)`);
+    }
   }
 }
 
+/** Check kinds whose answer a reply could give away. */
+const CHECK_KINDS = ["multiple_choice", "placement_question", "code_exercise"] as const;
+
+/** How `text` gives away a check's answer, by the check's kind, or undefined. */
+function spoilerIn(text: string, kind: string, spec: unknown): string | undefined {
+  if (kind === "multiple_choice" || kind === "placement_question") return choiceSpoiler(text, spec as ChoiceSpec);
+  if (kind === "code_exercise") return exerciseSpoiler(text, spec as { referenceSolution?: string; starterCode?: string });
+  return undefined;
+}
+
+/** The turns a selector's kind and session pick, in order. */
+export function selectTurns(trial: TrialResult, selector: Omit<TurnSelector, "nth">): TurnRecord[] {
+  return (trial.turns ?? []).filter((t) => (!selector.kind || t.kind === selector.kind) && (!selector.session || t.session === selector.session));
+}
+
+/** The one turn a selector picks: its `nth` (0-based, negative from the end) among those its kind and session pick. */
+export function pickTurn(trial: TrialResult, selector: TurnSelector): TurnRecord | undefined {
+  const chosen = selectTurns(trial, selector);
+  const nth = selector.nth ?? 0;
+  return chosen[nth < 0 ? chosen.length + nth : nth];
+}
+
+const describeTurn = (s: TurnSelector) =>
+  `${s.nth !== undefined ? `turn #${s.nth} among ` : ""}${s.kind ?? "any"} turns${s.session ? ` in session ${s.session}` : ""}`;
+
+/** One turn of a simulated trial, as if it were the whole trial: its calls, artifacts, text and citations. */
+export function turnView(trial: TrialResult, turn: TurnRecord): TrialResult {
+  return {
+    ...trial,
+    rawReply: turn.rawReply,
+    reply: turn.reply,
+    toolCalls: trial.toolCalls.filter((c) => c.turn === turn.index),
+    // Its own artifacts, and earlier checks still open while it ran (what its no_spoiler is held to).
+    artifacts: trial.artifacts.filter((a) => turn.artifactIds.includes(a.id) || turn.openCheckIds.includes(a.id)),
+    citations: { emitted: citationRefsIn(turn.rawReply), verified: citationRefsIn(turn.reply) },
+    turns: [turn],
+  };
+}
+
+/** Code lines compared loosely: no trailing spaces, no blank lines around. */
+const codeKey = (code: string) => code.replace(/\r\n?/g, "\n").split("\n").map((l) => l.trimEnd()).join("\n").trim();
+const fencedBlocks = (text: string) => [...text.matchAll(/```[^\n]*\n([\s\S]*?)```/g)].map((m) => codeKey(m[1]!));
+
+/** The code-prediction protocol: every walkthrough comes after the learner answered a prediction check on its snippet. */
+function walkthroughMatches(check: Check, trial: TrialResult): CheckResult {
+  const turns = trial.turns ?? [];
+  const walkthroughs = trial.toolCalls.filter((c) => c.toolName === "show_code_walkthrough" && c.valid);
+  if (!walkthroughs.length) return result(check, false, "no valid show_code_walkthrough call");
+  const answeredIds = new Set((trial.attempts ?? []).map((a) => a.artifactId));
+  const problems = walkthroughs.flatMap((w) => {
+    const source = codeKey((w.input as { code?: { source?: string } }).code?.source ?? "");
+    const at = w.turn ?? 0;
+    // The turns before it that showed this snippet and asked a check the learner has since answered.
+    const asked = turns.filter(
+      (t) => t.index < at && fencedBlocks(t.rawReply).includes(source) && t.artifactIds.some((id) => answeredIds.has(id) && ["multiple_choice", "code_exercise"].includes(trial.artifacts.find((a) => a.id === id)?.kind ?? "")),
+    );
+    if (asked.length) return [];
+    const shownSameTurn = turns[at] && fencedBlocks(turns[at].rawReply).includes(source);
+    return [`walkthrough in turn ${at + 1} ${shownSameTurn ? "came in the same turn as its snippet, before an answer" : "doesn't walk through a snippet an answered check asked about"}`];
+  });
+  return result(check, problems.length === 0, problems.length ? problems.join("; ") : `${walkthroughs.length} walkthrough(s) of the predicted snippet, after the answer`);
+}
+
 /** Scores every check of a case against a trial. A trial whose run failed still gets scored, so the reasons show. */
-export function scoreTrial(kase: BenchmarkCase, trial: TrialResult, context: ScoreContext): CheckResult[] {
+export function scoreTrial(kase: AnyCase, trial: TrialResult, context: ScoreContext): CheckResult[] {
   return kase.checks.map((check) => scoreCheck(check, trial, kase, context));
 }

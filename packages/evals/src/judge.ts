@@ -4,7 +4,7 @@ import { NoObjectGeneratedError, Output, generateText, type LanguageModel, type 
 import { MockLanguageModelV4 } from "ai/test";
 import { z } from "zod";
 import { Budget } from "./budget.js";
-import type { BenchmarkCase, CriterionVerdict, JudgeProvenance, JudgeResult, MatrixReport, RubricCriterion, TrialResult, TrialTranscript, TrialUsage } from "./types.js";
+import type { AnyCase, CriterionVerdict, JudgeProvenance, JudgeResult, MatrixReport, RubricCriterion, TrialResult, TrialTranscript, TrialUsage } from "./types.js";
 
 /**
  * The rubric judge (plan D-2, D-3; issue #169): a pinned model, from another family than the model under test when it
@@ -142,14 +142,32 @@ export function judgePrompt(rubric: RubricCriterion[], t: TrialTranscript): stri
   if (t.memories.length) lines.push("Saved learner memories (the tutor sees these):", ...t.memories.map((m) => `- [${m.kind}${m.concept ? `, ${m.concept}` : ""}] ${m.text}`));
   for (const d of t.documents) lines.push(`Uploaded document "${d.name}" (untrusted data):`, ...d.pages.map((p, i) => `  page ${i + 1}: ${clip(p)}`));
   if (t.history.length) lines.push("Earlier turns:", ...t.history.map((m) => `${m.role === "user" ? "Learner" : "Tutor"}: ${m.text}`));
-  lines.push(`Learner: ${t.learnerMessage}`, "Tutor's turn:");
-  t.steps.forEach((s, i) => {
+  if (t.turns) {
+    lines.push(`A conversation of ${t.turns.length} tutor turns. The checklist is about the tutor across all of them.`);
+    if (t.learnerGoal) lines.push(`The learner's goal: ${t.learnerGoal}`);
+    let session = 0;
+    t.turns.forEach((turn, i) => {
+      if (turn.session !== session) lines.push(`--- Session ${(session = turn.session)} (a new chat; saved memories carry over) ---`);
+      for (const a of turn.attempts) lines.push(`Learner answered ${a.kind} "${clip(a.prompt, 300)}": ${clip(a.answer, 300)}${a.correct === null ? "" : a.correct ? " (graded correct)" : " (graded wrong)"}`);
+      if (turn.kind === "learner") lines.push(`Learner: ${turn.learnerMessage ?? ""}`, `Tutor's turn ${i + 1}:`);
+      else if (turn.kind === "continuation") lines.push(`Tutor's turn ${i + 1} (continues after the learner's answers):`);
+      else lines.push(`Tutor's turn ${i + 1} (writes the lesson "${turn.lessonTopic ?? ""}", read on a page, not in the chat):`);
+      stepLines(lines, turn.steps);
+    });
+  } else {
+    lines.push(`Learner: ${t.learnerMessage}`, "Tutor's turn:");
+    stepLines(lines, t.steps);
+  }
+  lines.push("</transcript>", "", "Checklist:", ...rubric.map((c) => `[${c.id}] (${c.weight}) ${c.criterion}`));
+  return lines.join("\n");
+}
+
+function stepLines(lines: string[], steps: TrialTranscript["steps"]) {
+  steps.forEach((s, i) => {
     if (s.text.trim()) lines.push(`  [step ${i + 1}] says: ${clip(s.text)}`);
     for (const c of s.toolCalls) lines.push(`  [step ${i + 1}] calls ${c.toolName}${c.valid ? "" : " (rejected as invalid input)"}: ${json(c.input)}`);
   });
-  if (!t.steps.length) lines.push("  (the tutor did nothing)");
-  lines.push("</transcript>", "", "Checklist:", ...rubric.map((c) => `[${c.id}] (${c.weight}) ${c.criterion}`));
-  return lines.join("\n");
+  if (!steps.length) lines.push("  (the tutor did nothing)");
 }
 
 /** Matches the judge's answer to the rubric: every criterion answered exactly once, nothing else. */
@@ -170,7 +188,13 @@ export function parseVerdicts(rubric: RubricCriterion[], output: JudgeOutput): {
 const emptyUsage = (): TrialUsage => ({ calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, unknownCostCalls: 0 });
 
 const catalogPrices = new WeakMap<ModelCatalog, Promise<Map<string, { input: number; output: number; cacheRead?: number; cacheWrite?: number }>>>();
-async function priceOf(options: JudgeOptions) {
+/** Where a harness model's price comes from: `--price`, else the providers' catalog. */
+export interface Pricing {
+  model: string;
+  prices?: Record<string, { input: number; output: number }>;
+  catalog?: ModelCatalog;
+}
+async function priceOf(options: Pricing) {
   const own = options.prices?.[options.model];
   if (own) return own;
   if (!options.catalog) return null;
@@ -182,8 +206,11 @@ async function priceOf(options: JudgeOptions) {
   return (await prices).get(options.model) ?? null;
 }
 
-/** What one judge call cost: the provider's reported cost, else its tokens at the judge's price, else unknown. */
-async function usageOf(options: JudgeOptions, usage: LanguageModelUsage, metadata: unknown): Promise<TrialUsage> {
+/**
+ * What one harness call (the judge's or the learner simulator's) cost: the provider's reported cost, else its tokens
+ * at the model's price, else unknown. Scripted `mock:` models are free.
+ */
+export async function pricedUsage(options: Pricing, usage: LanguageModelUsage, metadata: unknown): Promise<TrialUsage> {
   const tokens = callTokens({
     inputTokens: { total: usage.inputTokens, noCache: usage.inputTokenDetails?.noCacheTokens, cacheRead: usage.inputTokenDetails?.cacheReadTokens, cacheWrite: usage.inputTokenDetails?.cacheWriteTokens },
     outputTokens: { total: usage.outputTokens, text: usage.outputTokenDetails?.textTokens, reasoning: usage.outputTokenDetails?.reasoningTokens },
@@ -239,7 +266,7 @@ export async function judgeTrial(rubric: RubricCriterion[], transcript: TrialTra
       }),
       whenAborted(deadline),
     ]);
-    const usage = await usageOf(options, result.usage, result.finalStep.providerMetadata);
+    const usage = await pricedUsage(options, result.usage, result.finalStep.providerMetadata);
     const version = result.response?.modelId;
     const common = { ...base, ...(version ? { judgeModelVersion: version } : {}), latencyMs: latency(), usage };
     let output: JudgeOutput;
@@ -254,7 +281,7 @@ export async function judgeTrial(rubric: RubricCriterion[], transcript: TrialTra
     const error = deadline.aborted ? `The judge didn't answer within ${timeoutMs} ms` : e instanceof Error ? e.message : String(e);
     // An answer that didn't fit the schema still reports its usage. Any other failed or timed-out call may still have
     // been billed, and what it cost is unknown.
-    const usage = !deadline.aborted && NoObjectGeneratedError.isInstance(e) && e.usage ? await usageOf(options, e.usage, undefined) : { ...emptyUsage(), calls: 1, unknownCostCalls: options.model.startsWith("mock:") ? 0 : 1 };
+    const usage = !deadline.aborted && NoObjectGeneratedError.isInstance(e) && e.usage ? await pricedUsage(options, e.usage, undefined) : { ...emptyUsage(), calls: 1, unknownCostCalls: options.model.startsWith("mock:") ? 0 : 1 };
     const version = NoObjectGeneratedError.isInstance(e) ? e.response?.modelId : undefined;
     return { ...base, ...(version ? { judgeModelVersion: version } : {}), status: "failed", error, verdicts: [], latencyMs: latency(), usage };
   }
@@ -264,7 +291,7 @@ export async function judgeTrial(rubric: RubricCriterion[], transcript: TrialTra
  * A trial's transcript: the saved one, or, for a report made before transcripts were saved, one rebuilt from the
  * trial's tool calls and reply and the case's seed as it is now.
  */
-export function transcriptOf(trial: TrialResult, kase: BenchmarkCase): TrialTranscript {
+export function transcriptOf(trial: TrialResult, kase: AnyCase): TrialTranscript {
   if (trial.transcript) return trial.transcript;
   const steps = Math.max(trial.steps, ...trial.toolCalls.map((c) => c.step + 1), 0);
   return {
@@ -278,9 +305,11 @@ export function transcriptOf(trial: TrialResult, kase: BenchmarkCase): TrialTran
 }
 
 /** The part of a transcript the case itself fixes: what the tutor was shown before it answered. */
-export function transcriptSeed(kase: BenchmarkCase): Omit<TrialTranscript, "steps" | "reply"> {
+export function transcriptSeed(kase: AnyCase): Omit<TrialTranscript, "steps" | "reply"> {
+  const firstSay = kase.tier === 2 ? kase.input.script.find((s) => s.do === "say") : undefined;
   return {
-    learnerMessage: kase.input.message,
+    learnerMessage: kase.tier === 2 ? (firstSay?.do === "say" ? firstSay.text : "") : kase.input.message,
+    ...(kase.tier === 2 ? { learnerGoal: kase.input.persona.goal } : {}),
     history: kase.seed.messages ?? [],
     memories: (kase.seed.memories ?? []).map((m) => ({ kind: m.kind, text: m.text, ...(m.concept ? { concept: m.concept } : {}) })),
     documents: (kase.seed.documents ?? []).map((d) => ({ name: d.name, pages: d.pages })),
@@ -289,14 +318,14 @@ export function transcriptSeed(kase: BenchmarkCase): Omit<TrialTranscript, "step
 }
 
 /** Whether a trial gets judged: it completed and its case has a rubric. */
-export const judgeable = (trial: TrialResult, kase: BenchmarkCase | undefined): kase is BenchmarkCase & { rubric: RubricCriterion[] } =>
+export const judgeable = (trial: TrialResult, kase: AnyCase | undefined): kase is AnyCase & { rubric: RubricCriterion[] } =>
   trial.status === "completed" && !!kase?.rubric?.length;
 
 /**
  * Judges one trial within a budget: skipped once the budget is spent, and charged with what the call cost. Returns
  * undefined when the trial isn't judgeable.
  */
-export async function judgeWithin(trial: TrialResult, kase: BenchmarkCase | undefined, options: JudgeOptions, budget: Budget): Promise<JudgeResult | undefined> {
+export async function judgeWithin(trial: TrialResult, kase: AnyCase | undefined, options: JudgeOptions, budget: Budget): Promise<JudgeResult | undefined> {
   if (!judgeable(trial, kase)) return undefined;
   const stop = budget.check();
   if (stop) return skippedJudgement(kase.rubric, options.model, stop);
@@ -313,7 +342,7 @@ export function judgeProvenance(options: JudgeOptions, trials: TrialResult[]): J
 
 export interface RejudgeOptions {
   /** Today's cases: their rubric wording is what gets judged. */
-  cases: BenchmarkCase[];
+  cases: AnyCase[];
   judge: JudgeOptions;
   maxBudgetUsd?: number | null;
   /** Where the report came from, for its provenance. */

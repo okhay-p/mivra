@@ -1,6 +1,6 @@
 import { LinkConceptsInput, RememberInput, artifactKinds, kindForTool } from "@mivra/protocol";
 import { describe, expect, it } from "vitest";
-import { allCases, selectCases } from "../src/cases/index.js";
+import { tier1Cases as allCases, selectCases, tier2Cases } from "../src/cases/index.js";
 import { pillars, rubricFocuses, type Check } from "../src/types.js";
 
 const context = { documentIds: ["doc-1"], memoryIds: { exam: "mem-1" } };
@@ -92,7 +92,8 @@ describe("Tier 1 cases", () => {
 
   it("filter by tier and id prefix", () => {
     expect(selectCases(1).length).toBe(20);
-    expect(selectCases(2)).toEqual([]);
+    expect(selectCases(2)).toEqual(tier2Cases);
+    expect(selectCases("all")).toHaveLength(20 + tier2Cases.length);
     expect(selectCases(1, ["grounding/injection"]).map((c) => c.id)).toHaveLength(5);
     expect(selectCases(1, ["memory/goal", "course/"]).map((c) => c.id)).toEqual(["memory/goal-with-deadline", "course/placement-interview"]);
   });

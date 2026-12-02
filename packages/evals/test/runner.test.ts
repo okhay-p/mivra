@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { RunCases } from "@mivra/server/eval-runtime";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterAll, describe, expect, it } from "vitest";
-import { allCases } from "../src/cases/index.js";
+import { tier1Cases as allCases } from "../src/cases/index.js";
 import { runMatrix, runTrial, scriptedModel, type RunnerOptions } from "../src/runner.js";
 import type { BenchmarkCase, ScriptStep } from "../src/types.js";
 import { benchCase } from "./support.js";

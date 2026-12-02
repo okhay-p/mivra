@@ -2,7 +2,7 @@
   "name": "@mivra/evals",
   "private": true,
   "type": "module",
-  "description": "The harness benchmark (issue #167): Tier 1 cases, deterministic scorers and the model matrix CLI. Never bundled into @okhay-p/mivra.",
+  "description": "The harness benchmark (issue #167): Tier 1 cases, Tier 2 simulated-learner scenarios, deterministic scorers, the rubric judge and the model matrix CLI. Never bundled into @okhay-p/mivra.",
   "scripts": {
     "eval:bench": "tsx --conditions=@mivra/source src/cli.ts",
     "test": "vitest run",
