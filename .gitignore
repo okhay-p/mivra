@@ -8,3 +8,9 @@ dist/
 *.db-shm
 test-results/
 playwright-report/
+# eval:bench reports and calibration files (packages/evals/README.md), written where pnpm was run
+/run*.json
+/baseline*.json
+/calibration*.json
+/sample.tsv
+/answer-key.tsv

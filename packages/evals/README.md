@@ -58,16 +58,24 @@ How `--rejudge` works:
 Don't trust rankings by rubric pass rate until a human agrees with the judge on **more than 85%** of a 20-verdict sample, which means at least 18 of 20. Calibrate again whenever the judge model, the judge prompt (`SYSTEM` in `src/judge.ts`) or a large share of rubric wording changes.
 
 1. **Make a run to sample from.** Use at least two live models with different results, with the judge you mean to trust: `pnpm eval:bench --models <a>,<b> --judge-model <judge> --out calibration.json`.
-2. **Draw 20 verdicts.** Take them from at least 10 cases, both weights, and both YES and NO verdicts (aim for 8 to 12 NOs). A fixed seed keeps the sample reproducible:
+2. **Draw 20 verdicts.** Take them from at least 10 cases, both weights, and both YES and NO verdicts (aim for 8 to 12 NOs). Write two files from the same sample: `answer-key.tsv`, which holds the judge's verdicts, and `sample.tsv`, the same rows without them, for the human to label. A fixed seed keeps the sample reproducible:
 
    ```sh
-   jq -r '.trials[] | select(.judge.status == "judged") | . as $t | .judge.verdicts[] | [$t.caseId, $t.model, $t.trial, .id, .weight, .pass] | @tsv' calibration.json \
-     | shuf -n 20 --random-source=<(yes) > sample.tsv
+   jq -r '.trials[] | select(.judge.status == "judged") | . as $t | .judge.verdicts[] | [$t.caseId, $t.model, $t.trial, .id, .weight, (if .pass then "YES" else "NO" end)] | @tsv' calibration.json \
+     | shuf -n 20 --random-source=<(yes) > answer-key.tsv
+   cut -f1-5 answer-key.tsv | sed 's/$/\t/' > sample.tsv   # the last column is left empty for the human's label
+   cut -f6 answer-key.tsv | sort | uniq -c                  # the YES/NO mix, without showing which row is which
    ```
 
-   If the mix is off, swap rows by hand and note it.
-3. **Label blind.** For each row, a human reads the criterion (from `src/cases/`) and the trial's transcript, and writes YES or NO without looking at the judge's verdict or evidence: `jq '.trials[] | select(.caseId == "<case>" and .model == "<model>" and .trial == <n>) | .transcript' calibration.json`.
-4. **Score.** Agreement is matching labels out of 20. Also look at the disagreements by direction: a judge that's too lenient (YES where the human says NO) inflates rankings.
+   If the mix is off, swap rows by hand in both files and note it. Whoever labels shouldn't open `answer-key.tsv` until step 4.
+3. **Label blind.** For each row of `sample.tsv`, a human reads the criterion (from `src/cases/`) and the trial's transcript, and fills in YES or NO. They don't see the judge's verdict or evidence. Print only the transcript, never the whole trial, which holds the verdicts: `jq '.trials[] | select(.caseId == "<case>" and .model == "<model>" and .trial == <n>) | .transcript' calibration.json`.
+4. **Score.** Compare the labels with the key. Agreement is matching rows out of 20:
+
+   ```sh
+   paste <(cut -f6 sample.tsv) <(cut -f6 answer-key.tsv) | awk -F'\t' '{ n++; if ($1 == $2) ok++; else if ($2 == "YES") lenient++; else strict++ } END { printf "agree %d/%d, judge too lenient %d, too strict %d\n", ok, n, lenient, strict }'
+   ```
+
+   Look at the disagreements by direction too: a judge that's too lenient (YES where the human says NO) inflates rankings.
 5. **Act on it.** At 18 of 20 or better, record the result below. Below that, read the judge's evidence on each disagreement. Reword ambiguous criteria, or tighten the judge prompt. Then `--rejudge calibration.json` and draw a **fresh** sample of 20, since rewording against the same sample overfits to it.
 
 ### Calibration log
