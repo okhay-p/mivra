@@ -30,7 +30,7 @@ Mivra starts and opens in your browser at <http://127.0.0.1:4096>. The first tim
 | `mivra` | Start Mivra and open it in your browser. Ctrl+C stops it |
 | `mivra start --detach` | Run it in the background |
 | `mivra stop` / `mivra status` | Stop the background Mivra, or show where it's running |
-| `mivra auth set <provider>` | Save an API key for `openrouter`, `anthropic` or `openai`. It asks for the key without showing it |
+| `mivra auth set <provider>` | Save an API key for `openrouter`, `anthropic`, `openai` or `google`. It asks for the key without showing it |
 | `mivra auth status` / `mivra auth remove <provider>` | See where each key comes from, or remove a saved one |
 | `mivra auth login chatgpt` / `mivra auth logout chatgpt` | Sign in with ChatGPT to use your plan, or sign out |
 | `mivra uninstall` | Stop Mivra and ask whether to delete your data. Run it before `npm uninstall -g @okhay-p/mivra`; `--delete-data` or `--keep-data` answers ahead |
@@ -82,7 +82,7 @@ The token and address are saved in your laptop's `~/.mivra/credentials.json`, ne
 ## Your data and privacy
 
 - Everything is stored in `~/.mivra` (set `MIVRA_DATA_DIR` to move it). Before an update changes the database, Mivra saves a backup in `~/.mivra/backups` and keeps the latest five.
-- API keys are saved in `~/.mivra/credentials.json`, readable only by you, and are never sent back to the browser. Keys in `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` take precedence over saved ones.
+- API keys are saved in `~/.mivra/credentials.json`, readable only by you, and are never sent back to the browser. Keys in `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY` (or `GOOGLE_GENERATIVE_AI_API_KEY`) take precedence over saved ones.
 - What reaches the model provider: your conversation, a short summary of your recent progress and saved notes, excerpts of any documents you've attached that are relevant to your question, and excerpts of your imported notes that match your latest message, with their titles and the titles of notes they link to. Uploaded files themselves aren't kept: Mivra extracts their text on your computer and stores only that.
 - An imported Obsidian vault is copied into Mivra's database: only its Markdown notes, never attachments or the `.obsidian` folder. Mivra never writes to the vault.
 - Mivra listens on `127.0.0.1` only, and every request needs a private access token, so other devices and websites can't reach it.

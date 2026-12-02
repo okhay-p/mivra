@@ -577,6 +577,7 @@ const ProviderKey = z
     label: z.string(),
     source: z.enum(["env", "saved"]).nullable().openapi({ description: "env: set by an environment variable, which Mivra can't change" }),
     hint: z.string().nullable().openapi({ description: "The key's last four characters" }),
+    envVar: z.string().optional().openapi({ description: "With source env: the environment variable the key comes from" }),
   })
   .openapi("ProviderKey");
 const ChatGptView = z

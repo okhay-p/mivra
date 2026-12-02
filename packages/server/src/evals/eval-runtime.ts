@@ -9,6 +9,7 @@ export { openDb, type Db } from "../db/client.js";
 export * as schema from "../db/schema.js";
 export { createRegistry, resolveModel, callOptionsFor, reasoningEfforts, type ModelSelection, type ReasoningEffort } from "../model.js";
 export { createProviderCatalog, type ModelCatalog } from "../models/catalog.js";
+export { createCredentialStore, type ProviderKeys } from "../credentials.js";
 export {
   INSTRUCTIONS,
   assembleTurnContext,

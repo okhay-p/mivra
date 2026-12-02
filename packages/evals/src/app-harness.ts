@@ -6,7 +6,6 @@ import {
   createApp,
   createCoreLearning,
   createKnowledgeStore,
-  createRegistry,
   createSessionStore,
   resolveModel as resolveProviderModel,
   documentCitationRef,
@@ -21,6 +20,7 @@ import {
 import { simulateReadableStream, wrapLanguageModel, type LanguageModel, type LanguageModelMiddleware } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { eq } from "drizzle-orm";
+import { liveRegistry } from "./keys.js";
 import type { CaseSeed, DbDiff, ScriptStep, ToolCallRecord, TrialUsage } from "./types.js";
 
 /**
@@ -298,10 +298,7 @@ export function scriptedModel(steps: ScriptStep[], usage = { input: 1200, output
   });
 }
 
-let liveRegistry: ReturnType<typeof createRegistry> | undefined;
-
-/** A live model through Mivra's own provider registry, with keys from the environment. */
+/** A live model through Mivra's own provider registry, with keys from the environment or `mivra auth` (keys.ts). */
 export function liveModel(modelId: string): LanguageModel {
-  liveRegistry ??= createRegistry();
-  return resolveProviderModel(modelId, liveRegistry);
+  return resolveProviderModel(modelId, liveRegistry());
 }

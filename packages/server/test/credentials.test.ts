@@ -45,7 +45,7 @@ describe("the credentials file", () => {
     expect(store.keys()).toEqual({ openrouter: KEY });
     expect(store.set("openrouter", "another-key-123456")).toEqual({ ok: false, reason: "env" });
     expect(store.remove("openrouter")).toBe("env");
-    expect(store.views()[0]).toEqual({ id: "openrouter", label: "OpenRouter", source: "env", hint: "WXYZ" });
+    expect(store.views()[0]).toEqual({ id: "openrouter", label: "OpenRouter", source: "env", hint: "WXYZ", envVar: "OPENROUTER_API_KEY" });
   });
 
   it("picks up a key another process saved, without restarting", () => {
@@ -127,7 +127,8 @@ describe("provider key routes", () => {
       providers: [
         { id: "openrouter", label: "OpenRouter", source: "saved", hint: "WXYZ" },
         { id: "anthropic", label: "Anthropic", source: null, hint: null },
-        { id: "openai", label: "OpenAI", source: "env", hint: "abcd" },
+        { id: "openai", label: "OpenAI", source: "env", hint: "abcd", envVar: "OPENAI_API_KEY" },
+        { id: "google", label: "Google", source: null, hint: null },
       ],
     });
   });

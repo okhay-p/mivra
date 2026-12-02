@@ -30,6 +30,7 @@ const DETAILS: Record<ProviderId, { env: string; keysUrl: string; note: string }
   openrouter: { env: "OPENROUTER_API_KEY", keysUrl: "https://openrouter.ai/keys", note: "One key reaches every model." },
   anthropic: { env: "ANTHROPIC_API_KEY", keysUrl: "https://console.anthropic.com/settings/keys", note: "Claude models, directly." },
   openai: { env: "OPENAI_API_KEY", keysUrl: "https://platform.openai.com/api-keys", note: "GPT models, directly." },
+  google: { env: "GEMINI_API_KEY", keysUrl: "https://aistudio.google.com/apikey", note: "Gemini models, directly." },
 };
 
 /** Whether any provider is set up (a key, or a ChatGPT sign-in); with none, the app opens this panel as first-run setup. */
@@ -169,7 +170,7 @@ function ProviderRow({ provider, canEdit, onChange }: { provider: ProviderKey; c
       </div>
       <p id={`${inputId}-source`} className="text-muted-foreground text-xs">
         {provider.source === "env"
-          ? `Set by ${details.env}${hint}. Change it there.`
+          ? `Set by ${provider.envVar ?? details.env}${hint}. Change it there.`
           : provider.source === "saved"
             ? `Saved${hint}.`
             : `Not set. ${details.note}`}

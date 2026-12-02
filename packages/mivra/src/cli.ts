@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { ChatGptError } from "../../server/src/chatgpt/oauth.js";
 import { CHATGPT_FILE, chatGptFileStore, createChatGptSession } from "../../server/src/chatgpt/session.js";
 import { loadConfig, type Config } from "../../server/src/config.js";
-import { ApiKey, CREDENTIALS_FILE, PROVIDER_ENV, PROVIDER_LABELS, createCredentialStore, type ProviderId } from "../../server/src/credentials.js";
+import { ApiKey, CREDENTIALS_FILE, PROVIDER_ENV, PROVIDER_LABELS, createCredentialStore, providerEnvSource, type ProviderId } from "../../server/src/credentials.js";
 import { TOKEN_FILE, loadOrCreateToken } from "../../server/src/security.js";
 import { USAGE, UsageError, parseCommand, type Command } from "./args.js";
 import { LOG_FILE, STATE_FILE, claim, clearState, isAlive, readState, running, waitForHolder, writeState } from "./state.js";
@@ -262,13 +262,13 @@ async function stop(dataDir: string): Promise<number> {
   return 0;
 }
 
-const fromEnvMessage = (provider: ProviderId) =>
-  `${PROVIDER_ENV[provider]} is set in this environment, and it takes precedence over a saved key. Change or unset it instead.`;
+const fromEnvMessage = (provider: ProviderId, env: NodeJS.ProcessEnv) =>
+  `${providerEnvSource(provider, env) ?? PROVIDER_ENV[provider]} is set in this environment, and it takes precedence over a saved key. Change or unset it instead.`;
 
 async function authSet(provider: ProviderId, check: boolean, config: Config, env: NodeJS.ProcessEnv): Promise<number> {
   const credentials = createCredentialStore({ dataDir: config.dataDir, env });
-  if (env[PROVIDER_ENV[provider]]?.trim()) {
-    err(fromEnvMessage(provider));
+  if (providerEnvSource(provider, env)) {
+    err(fromEnvMessage(provider, env));
     return 1;
   }
   let input: string;
@@ -300,7 +300,7 @@ async function authSet(provider: ProviderId, check: boolean, config: Config, env
 function authStatus(config: Config, env: NodeJS.ProcessEnv): number {
   for (const view of createCredentialStore({ dataDir: config.dataDir, env }).views()) {
     const hint = view.hint ? `, ends in ${view.hint}` : "";
-    const status = view.source === "env" ? `from ${PROVIDER_ENV[view.id]}${hint}` : view.source === "saved" ? `saved${hint}` : "not set";
+    const status = view.source === "env" ? `from ${view.envVar ?? PROVIDER_ENV[view.id]}${hint}` : view.source === "saved" ? `saved${hint}` : "not set";
     out(`${view.label.padEnd(11)} ${status}`);
   }
   const chatgpt = createChatGptSession({ store: chatGptFileStore(config.dataDir) }).view();
@@ -364,7 +364,7 @@ function printToken(dataDir: string): number {
 function authRemove(provider: ProviderId, config: Config, env: NodeJS.ProcessEnv): number {
   const removed = createCredentialStore({ dataDir: config.dataDir, env }).remove(provider);
   if (removed === "env") {
-    err(fromEnvMessage(provider));
+    err(fromEnvMessage(provider, env));
     return 1;
   }
   out(removed ? `Removed the saved ${PROVIDER_LABELS[provider]} key.` : `No ${PROVIDER_LABELS[provider]} key was saved.`);
