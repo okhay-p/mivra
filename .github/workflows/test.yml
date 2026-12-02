@@ -44,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: ["@mivra/protocol", "@mivra/server", "@mivra/web", "@okhay-p/mivra"]
+        package: ["@mivra/protocol", "@mivra/server", "@mivra/web", "@okhay-p/mivra", "@mivra/evals"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

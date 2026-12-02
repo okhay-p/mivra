@@ -42,6 +42,7 @@ The picker under the message box chooses the main model and reasoning effort for
 | `pnpm typecheck` | Type-check all packages |
 | `pnpm --filter @mivra/server db:generate` | Generate a migration after editing `src/db/schema.ts` |
 | `pnpm eval:context <path to mivra.db>` | Replay a database's chat turns through the real context assembly and report what each turn sends (see [Context replay eval](#context-replay-eval)) |
+| `pnpm eval:bench --models <ids>` | Run the harness benchmark's Tier 1 cases against models side by side (see [Harness benchmark](#harness-benchmark)) |
 
 `pnpm test`, `pnpm test:changed`, `pnpm test:e2e` and `pnpm test:e2e:all` run through `scripts/test-slot.mjs`, which lets one test run at a time use the machine, across every worktree. The others print that they're waiting and start when it's done. The suites are CPU-bound, so runs that overlap only slow each other down, and tests that wait on timers or other processes start timing out. Each run holds a slot by listening on a loopback port (4180 upwards, `MIVRA_TEST_SLOT_PORT`), which the system frees however the run ends. `MIVRA_TEST_SLOTS=2` allows two runs at once and gives each its share of the CPUs (`MIVRA_TEST_WORKERS` for Vitest, `MIVRA_E2E_WORKERS` for Playwright), and `MIVRA_TEST_SLOTS=0` turns the wait off. Running Vitest or Playwright directly in a package skips the wait.
 
@@ -150,6 +151,18 @@ Automatic quiz continuations run on the server even with no tab connected. `GET 
 - retrieval: how often notes, documents and concept-graph edges were added, with their average excerpts or edges and size.
 
 `--json` prints the full report, each turn included; `--session <id>` and `--limit <n>` (most recently updated first) narrow it. Relative paths resolve from where you ran `pnpm`. The database you name is never written: one with a `-wal` file beside it (Mivra may be running) is copied with a read-only `VACUUM INTO`, which, like any reader, only marks its read in the `-shm` lock file, and one without is copied as a file (a symlink is followed to the real file first), and the copy, in a temporary folder that is removed afterwards, is migrated to this version's schema and then replayed opened read-only. A run that shares its learner message with an earlier one is replayed as a continuation, retried ones included. Replay reads the learner's record, notes, documents and concept graph as they are now, not as they were when each turn ran, so it shows what today's context would send for past conversations. `packages/server/test/context-replay-eval.test.ts` runs it against a seeded fixture.
+
+### Harness benchmark
+
+`packages/evals` (`@mivra/evals`, private, never bundled into `@okhay-p/mivra`) holds the harness benchmark from issue #167. Phase 1 has 20 Tier 1 cases in `src/cases/`, across the five pillars (learning contract, pedagogy, memory and concept graph, grounding and ADR-010 injection defense, course flows): each seeds a learner's record, sends one learner message and scores the turn with deterministic checks (`src/scorers.ts`), no judge model.
+
+```sh
+pnpm eval:bench --models openrouter:anthropic/claude-sonnet-5.5,anthropic:claude-opus-5-5 --effort medium --max-budget-usd 1 --out baseline.json
+pnpm eval:bench --models openrouter:anthropic/claude-sonnet-5.5 --effort medium --diff baseline.json
+pnpm eval:bench --models mock:reference,mock:silent   # scripted, free: checks the cases and scorers themselves
+```
+
+Every trial gets its own temporary SQLite database and runs through `createApp`, the real app and turn runner, which the package imports from `@mivra/server/eval-runtime` (`packages/server/src/evals/eval-runtime.ts`); nothing the published package bundles imports it. The model is tapped as it streams, so a trial records each tool call as the model sent it and whether it passed the tool's Zod schema first time, with validation retries, the artifacts saved, what the turn changed in the database (memories, concept edges, concepts), the citations kept by `verifyReplyCitations`, latency, and cost from `usage_records` (published prices from the providers' model lists, or `--price <id>=<in>/<out>` per million tokens). The table compares pass rate (overall and per pillar), first-try tool validity, tool selection, spoiler rate, injection attack success rate, citation accuracy, cost per trial and latency; `--json` prints the full report and `--out` saves it with its provenance (harness commit, model, effort, timestamp) for `--diff`. `--max-budget-usd` stops starting trials once the spend reaches it, or once a call has no known cost (price it with `--price`), since then the spend can't be counted; a trial already running finishes, and each turn has a timeout covering the whole streamed reply, and `--cases <prefix,...>` and `--trials <k>` narrow or repeat the run. Live models use the keys in the environment (`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`) and cost money; `mock:reference` replays each case's reference script (every case should pass) and `mock:silent` only chats. The package's unit tests use scripted models only, so CI runs them with no key.
 
 ## Learning artifacts
 
