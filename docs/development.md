@@ -43,6 +43,7 @@ The picker under the message box chooses the main model and reasoning effort for
 | `pnpm --filter @mivra/server db:generate` | Generate a migration after editing `src/db/schema.ts` |
 | `pnpm eval:context <path to mivra.db>` | Replay a database's chat turns through the real context assembly and report what each turn sends (see [Context replay eval](#context-replay-eval)) |
 | `pnpm eval:bench --models <ids>` | Run the harness benchmark's Tier 1 cases (or `--tier 2` simulated-learner scenarios) against models side by side (see [Harness benchmark](#harness-benchmark)) |
+| `pnpm eval:extract-cases <path to mivra.db>` | List failure candidates in a private snapshot of a database and draft anonymized benchmark cases from them (see [Scorecards and real-database calibration](#scorecards-and-real-database-calibration)) |
 
 `pnpm test`, `pnpm test:changed`, `pnpm test:e2e` and `pnpm test:e2e:all` run through `scripts/test-slot.mjs`, which lets one test run at a time use the machine, across every worktree. The others print that they're waiting and start when it's done. The suites are CPU-bound, so runs that overlap only slow each other down, and tests that wait on timers or other processes start timing out. Each run holds a slot by listening on a loopback port (4180 upwards, `MIVRA_TEST_SLOT_PORT`), which the system frees however the run ends. `MIVRA_TEST_SLOTS=2` allows two runs at once and gives each its share of the CPUs (`MIVRA_TEST_WORKERS` for Vitest, `MIVRA_E2E_WORKERS` for Playwright), and `MIVRA_TEST_SLOTS=0` turns the wait off. Running Vitest or Playwright directly in a package skips the wait.
 
@@ -179,6 +180,18 @@ pnpm eval:bench --tier all --models mock:reference --list
 ```
 
 `--sim-model` picks who writes the learner's messages: `mock:scripted` (the default) sends the script's text as written, `mock:sim-echo` does the same through the model code path, and a live model writes each message in character from the persona and the step's intent. A simulator message that's empty, too long, out of character or written as the tutor is a protocol error: it's retried once, and a second one (or a failed simulator call) marks the trial `invalid`, which counts in no rate and is reported apart from tutor failures. Simulator calls are priced like the judge's and count toward `--max-budget-usd`; the budget is checked before every tutor turn and simulator call, so a trial can stop part-way (it's then `skipped`, with its spend counted). Each tutor turn has `--turn-timeout-ms` (default 300000) and each trial `--trial-timeout-ms` (default 1800000); a run that overruns is stopped (a lesson by deleting its course, which stops its generation) and the database is closed only once nothing is running. With `--trials <k>`, the table adds pass^1 and pass^k (tau-bench's C(c, k) / C(n, k) per case, averaged over cases with k trials that counted), turn latency p50/p95, cost per learner session (tutor plus simulator) and the simulator's cost and protocol errors; `--diff` compares them too. A simulated trial's transcript keeps every turn, the learner's answers and the session breaks (never the hidden misconception), so its rubric can be judged and re-judged with `--rejudge` like Tier 1's.
+
+#### Scorecards and real-database calibration
+
+Phase 4 (issue #171) adds two tools. `--html <file>` writes an HTML scorecard next to the table: the model matrix (each comparable row's best value marked) and a per-case drill-down with every model's trials side by side. Each trial shows its checks, judge evidence, tool calls with schema errors, database diff, Tier 2 turns and simulator errors, and full transcript. Cases a model failed start open. The page is one file with no scripts and no external requests, and its CSP forbids both. Every string from a run is escaped, since replies and documents are untrusted (ADR-010). `--from <run.json>` shows a saved report (table, `--json`, `--html`, `--diff`) without running anything. `--html` also works with `--rejudge`.
+
+`pnpm eval:extract-cases <path to mivra.db>` (`src/extract-cases.ts`) lists turns that look like recurring failures: failed or cancelled runs, tool calls the server rejected, replies that gave a check's answer away, and wrong answers. `--scaffold <file.ts>` drafts anonymized `BenchmarkCase`s from them for a human to finish. Like `eval:context`, it reads the database only through `snapshotDatabase` into a temporary folder, removed afterwards, so the file you name is never opened for writing. See [packages/evals/README.md](../packages/evals/README.md#mining-real-failures) for the review workflow.
+
+```sh
+pnpm eval:bench --models mock:reference,mock:silent --out run.json --html scorecard.html
+pnpm eval:bench --from run.json --html scorecard.html --diff baseline.json
+pnpm eval:extract-cases ~/.mivra/mivra.db --scaffold calibration-cases.ts
+```
 
 ## Learning artifacts
 
