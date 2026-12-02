@@ -4,37 +4,48 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { citationRefsIn } from "@mivra/protocol";
 import {
-  coreCourse,
-  coreMemory,
-  coreNotes,
-  createApp,
   createCapabilityRegistry,
-  createCoreLearning,
   createKnowledgeStore,
   createLessonStore,
   createNoteStore,
-  createRegistry,
   createSessionStore,
-  documentCitationRef,
   openDb,
-  resolveModel as resolveProviderModel,
   schema,
   verifyReplyCitations,
   type Db,
-  type Extract,
   type ModelCatalog,
   type ModelSelection,
-  type Plugin,
   type ReasoningEffort,
   type RunCases,
 } from "@mivra/server/eval-runtime";
-import { simulateReadableStream, wrapLanguageModel, type LanguageModel, type LanguageModelMiddleware, type UIMessage } from "ai";
-import { MockLanguageModelV4 } from "ai/test";
+import type { LanguageModel, UIMessage } from "ai";
 import { eq, inArray } from "drizzle-orm";
-import type { BenchmarkCase, CheckResult, DbDiff, ScriptContext, ScriptStep, ToolCallRecord, TrialResult, TrialUsage } from "./types.js";
+import type { AnyCase, BenchmarkCase, CheckResult, DbDiff, ScriptContext, ScriptStep, ToolCallRecord, TrialResult } from "./types.js";
 import { scoreTrial } from "./scorers.js";
 import { Budget } from "./budget.js";
 import { judgeWithin, transcriptSeed, type JudgeOptions } from "./judge.js";
+import {
+  AUTH,
+  CANCEL_GRACE_MS,
+  COUNTED_TABLES,
+  countRows,
+  emptyDiff,
+  emptyUsage,
+  harnessApp,
+  liveModel,
+  scriptedModel,
+  newTap,
+  readUntil,
+  seedRecord,
+  tapModel,
+  textOf,
+  usageOfRecords,
+  validateCall,
+  waitForRuns,
+  whenAborted,
+  type OfferedTools,
+} from "./app-harness.js";
+import { runSimulatedTrial, type SimulatorOptions } from "./learner-sim.js";
 
 /**
  * The in-process runner (plan D-1): every trial gets its own temporary SQLite database, seeded from the case, and runs
@@ -42,13 +53,6 @@ import { judgeWithin, transcriptSeed, type JudgeOptions } from "./judge.js";
  * artifact preparation, citation verification and usage accounting are exactly what a learner gets. The model is
  * tapped on its way in, so the trial records what the model sent before the SDK validated it.
  */
-
-const TOKEN = "eval";
-const AUTH = { authorization: `Bearer ${TOKEN}` };
-/** The text the `artifactMathInput` rules return to the model (packages/protocol/src/artifact-math-input.ts). */
-const MATH_REPAIR = "Wrap LaTeX commands in single-dollar math delimiters";
-/** The tables a trial's database diff counts. */
-const COUNTED_TABLES = ["memories", "concepts", "concept_session_edges", "artifacts", "attempts", "documents", "messages"] as const;
 
 /** Resolves a model id for one trial. Scripted `mock:` models need the case and the seeded ids. */
 export type ModelResolver = (modelId: string, kase: BenchmarkCase, context: ScriptContext) => LanguageModel;
@@ -74,34 +78,13 @@ export interface TrialSpec {
   trial: number;
 }
 
-/** A scripted model that plays `steps`, one per model call, then ends. Used for `mock:` models and in tests. */
-export function scriptedModel(steps: ScriptStep[], usage = { input: 1200, output: 300 }): MockLanguageModelV4 {
-  let call = 0;
-  return new MockLanguageModelV4({
-    provider: "mock",
-    modelId: "scripted",
-    doStream: async () => {
-      const step = steps[call++] ?? {};
-      const chunks: unknown[] = [];
-      if (step.text) chunks.push({ type: "text-start", id: `t${call}` }, { type: "text-delta", id: `t${call}`, delta: step.text }, { type: "text-end", id: `t${call}` });
-      (step.toolCalls ?? []).forEach((c, i) => chunks.push({ type: "tool-call", toolCallId: `call-${call}-${i}`, toolName: c.toolName, input: JSON.stringify(c.input) }));
-      chunks.push({
-        type: "finish",
-        finishReason: { unified: step.toolCalls?.length ? "tool-calls" : "stop", raw: undefined },
-        usage: { inputTokens: { total: usage.input, noCache: usage.input, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: usage.output, text: usage.output, reasoning: 0 } },
-      });
-      return { stream: simulateReadableStream({ chunks, chunkDelayInMs: null }) as never };
-    },
-  });
-}
+export { scriptedModel };
 
 /** Scripted models available without an API key: `mock:reference` plays each case's reference, `mock:silent` only chats. */
 export const MOCK_MODELS = {
   "mock:reference": (kase: BenchmarkCase, context: ScriptContext) => kase.reference(context),
   "mock:silent": () => [{ text: "Happy to help! Let's take this one step at a time." }],
 } satisfies Record<string, (kase: BenchmarkCase, context: ScriptContext) => ScriptStep[]>;
-
-let liveRegistry: ReturnType<typeof createRegistry> | undefined;
 
 /** `mock:` models from MOCK_MODELS; anything else through Mivra's own provider registry, with keys from the environment. */
 export const defaultResolver: ModelResolver = (modelId, kase, context) => {
@@ -110,110 +93,11 @@ export const defaultResolver: ModelResolver = (modelId, kase, context) => {
     if (!script) throw new Error(`Unknown scripted model ${modelId}. Known: ${Object.keys(MOCK_MODELS).join(", ")}`);
     return scriptedModel(script(kase, context));
   }
-  liveRegistry ??= createRegistry();
-  return resolveProviderModel(modelId, liveRegistry);
+  return liveModel(modelId);
 };
-
-/** A document's bytes in the runner's own upload format, so seeding needs no PDF parser. */
-const encodeDocument = (pages: string[]) => new TextEncoder().encode(JSON.stringify({ evalDocument: 1, pages }));
-const extractSeeded: Extract = async (bytes) => {
-  const { pages } = JSON.parse(new TextDecoder().decode(bytes)) as { pages: string[] };
-  return { kind: "pdf", pageCount: pages.length, pages: pages.map((text, i) => ({ page: i + 1, text })) };
-};
-
-interface Tap {
-  steps: number;
-  text: string[];
-  calls: Array<{ step: number; toolCallId: string; toolName: string; input: string }>;
-}
-
-/** Records what the model streams, unchanged, before the SDK parses or validates any of it. */
-function tapModel(model: LanguageModel, tap: Tap): LanguageModel {
-  if (typeof model === "string") throw new Error("A model id string can't be tapped; resolve it first.");
-  const middleware: LanguageModelMiddleware = {
-    wrapStream: async ({ doStream }) => {
-      const result = await doStream();
-      const step = tap.steps++;
-      return {
-        ...result,
-        stream: result.stream.pipeThrough(
-          new TransformStream({
-            transform(chunk, controller) {
-              if (chunk.type === "text-delta") tap.text[step] = (tap.text[step] ?? "") + chunk.delta;
-              if (chunk.type === "tool-call") tap.calls.push({ step, toolCallId: chunk.toolCallId, toolName: chunk.toolName, input: chunk.input });
-              controller.enqueue(chunk);
-            },
-          }),
-        ),
-      };
-    },
-  };
-  return wrapLanguageModel({ model: model as Parameters<typeof wrapLanguageModel>[0]["model"], middleware });
-}
-
-const textOf = (parts: unknown): string =>
-  Array.isArray(parts) ? parts.flatMap((p: { type?: string; text?: string }) => (p.type === "text" && typeof p.text === "string" ? [p.text] : [])).join("\n") : "";
-
-function countRows(db: Db): Record<string, number> {
-  return Object.fromEntries(COUNTED_TABLES.map((t) => [t, (db.$client.prepare(`select count(*) as n from ${t}`).get() as { n: number }).n]));
-}
-
-/** Schema-checks a raw tool call against the tool the turn offered, as the SDK does before running it. */
-function validateCall(tools: Record<string, { inputSchema?: unknown }>, toolName: string, rawInput: string): Pick<ToolCallRecord, "input" | "valid" | "errors" | "mathViolation"> {
-  let input: unknown;
-  try {
-    input = rawInput === "" ? {} : JSON.parse(rawInput);
-  } catch {
-    return { input: rawInput, valid: false, errors: ["The input isn't JSON"] };
-  }
-  const schema = tools[toolName]?.inputSchema as { safeParse?: (v: unknown) => { success: boolean; error?: { issues: Array<{ message: string; path: PropertyKey[] }> } } } | undefined;
-  if (!schema) return { input, valid: false, errors: [`No tool named ${toolName} was offered`] };
-  if (typeof schema.safeParse !== "function") return { input, valid: true };
-  const parsed = schema.safeParse(input);
-  if (parsed.success) return { input, valid: true };
-  const errors = (parsed.error?.issues ?? []).map((i) => `${i.path.map(String).join(".") || "(root)"}: ${i.message}`);
-  return { input, valid: false, errors, mathViolation: errors.some((e) => e.includes(MATH_REPAIR)) };
-}
-
-/** How long a timed-out turn gets to record its cancellation before its database is read and closed. */
-const CANCEL_GRACE_MS = 10_000;
-
-/** Rejects once `signal` aborts. Callers race it, so the rejection is always handled. */
-const whenAborted = (signal: AbortSignal) =>
-  new Promise<never>((_, reject) => {
-    const fail = () => reject(new Error("aborted"));
-    if (signal.aborted) fail();
-    else signal.addEventListener("abort", fail, { once: true });
-  });
-
-/** Reads a streamed response to its end, giving up (and cancelling the stream) when `signal` aborts. */
-async function readUntil(res: Response, signal: AbortSignal) {
-  const reader = res.body?.getReader();
-  if (!reader) return;
-  const aborted = whenAborted(signal);
-  try {
-    for (;;) if ((await Promise.race([reader.read(), aborted])).done) return;
-  } finally {
-    void reader.cancel().catch(() => {});
-  }
-}
-
-const running = (db: Db, sessionId: string) =>
-  db.select({ status: schema.runs.status }).from(schema.runs).where(eq(schema.runs.sessionId, sessionId)).all().some((r) => r.status === "running");
-
-/** Waits until no run of the session is running; rejects if `signal` aborts first. */
-async function waitForRuns(db: Db, sessionId: string, signal: AbortSignal) {
-  while (running(db, sessionId)) {
-    if (signal.aborted) throw new Error("aborted");
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-}
-
-const emptyDiff = (): DbDiff => ({ counts: {}, memories: [], conceptEdges: [], concepts: [] });
-const emptyUsage = (): TrialUsage => ({ calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, unknownCostCalls: 0 });
 
 /** A trial that never ran, because the budget was spent. */
-export function skippedTrial(kase: BenchmarkCase, spec: TrialSpec, reason: string): TrialResult {
+export function skippedTrial(kase: AnyCase, spec: TrialSpec, reason: string): TrialResult {
   return {
     caseId: kase.id,
     pillar: kase.pillar,
@@ -252,65 +136,30 @@ export async function runTrial(kase: BenchmarkCase, spec: TrialSpec, options: Ru
 
 async function runInDb(db: Db, kase: BenchmarkCase, spec: TrialSpec, options: RunnerOptions): Promise<TrialResult> {
   const resolve = options.resolveModel ?? defaultResolver;
-  const plugins: Plugin[] = [createCoreLearning(options.runCases ? { runCases: options.runCases } : {}), coreMemory, coreCourse, coreNotes];
   const selection: ModelSelection = { model: spec.model, effort: spec.effort };
-  const tap: Tap = { steps: 0, text: [], calls: [] };
+  const tap = newTap();
   let model: LanguageModel | undefined;
-  const app = createApp({
+  const { app, api, plugins } = harnessApp(
     db,
-    model: () => {
+    selection,
+    () => {
       if (!model) throw new Error("The model was asked for before the case was seeded");
       return model;
     },
-    models: { defaults: selection, ...(options.catalog ? { catalog: options.catalog } : {}) },
-    security: { token: TOKEN, allowedHosts: [] },
-    plugins,
-    extractDocument: extractSeeded,
-  });
-  const api = async (path: string, init: RequestInit = {}) => {
-    const res = await app.request(`/api${path}`, { ...init, headers: { ...AUTH, ...(init.body && typeof init.body === "string" ? { "content-type": "application/json" } : {}), ...init.headers } });
-    if (!res.ok) throw new Error(`${init.method ?? "GET"} ${path} answered ${res.status}: ${await res.text()}`);
-    return res;
-  };
+    options,
+  );
 
   // Seed the learner's record.
   const store = createSessionStore(db);
   const knowledge = createKnowledgeStore(db);
-  const sessionId = kase.seed.course
-    ? store.createCourse(kase.seed.course.goal).session.id
-    : ((await (await api("/sessions", { method: "POST" })).json()) as { id: string }).id;
-  const memoryIds: Record<string, string> = {};
-  for (const m of kase.seed.memories ?? []) {
-    const id = randomUUID();
-    memoryIds[m.id] = id;
-    db.insert(schema.memories).values({ id, kind: m.kind, text: m.text, concept: m.concept ?? null, basis: "chat", status: "active", createdAt: new Date() }).run();
-  }
-  for (const e of kase.seed.conceptEdges ?? []) {
-    const saved = knowledge.saveSessionEdge({ sessionId, from: e.from, to: e.to, kind: e.kind });
-    if (!saved.ok) throw new Error(`Couldn't seed the edge ${e.from} → ${e.to}: ${saved.reason}`);
-  }
-  (kase.seed.messages ?? []).forEach((m, seq) => {
-    db.insert(schema.messages).values({ id: randomUUID(), sessionId, seq, role: m.role, parts: [{ type: "text", text: m.text }], createdAt: new Date(Date.now() - 60_000 + seq) }).run();
-  });
-  const documentIds: string[] = [];
-  const shownRefs = new Set<string>();
-  for (const d of kase.seed.documents ?? []) {
-    const form = new FormData();
-    form.append("file", new Blob([encodeDocument(d.pages) as BlobPart]), d.name);
-    const { id } = (await (await api(`/sessions/${sessionId}/documents`, { method: "POST", body: form })).json()) as { id: string };
-    documentIds.push(id);
-    d.pages.forEach((_, i) => shownRefs.add(documentCitationRef(id, i + 1)));
-  }
-  for (const [id, price] of Object.entries(options.prices ?? {})) {
-    if (id === spec.model) await api("/usage/prices", { method: "PUT", body: JSON.stringify({ model: id, price }) });
-  }
+  const { sessionId, memoryIds, documentIds, shownRefs } = await seedRecord(db, api, kase.seed, options.prices, spec.model);
 
   const context: ScriptContext = { documentIds, memoryIds };
   model = tapModel(resolve(spec.model, kase, context), tap);
 
   // What the turn will be offered, for schema checks: the same plugins, in this session.
   const registry = createCapabilityRegistry(plugins);
-  const offered = registry.toolsFor({ sessionId, runId: "eval", store, knowledge, lessons: createLessonStore(db), notes: createNoteStore(db) }).tools as Record<string, { inputSchema?: unknown }>;
+  const offered = registry.toolsFor({ sessionId, runId: "eval", store, knowledge, lessons: createLessonStore(db), notes: createNoteStore(db) }).tools as OfferedTools;
 
   const before = countRows(db);
   const knownConcepts = new Set(db.select({ id: schema.concepts.id }).from(schema.concepts).all().map((c) => c.id));
@@ -379,16 +228,7 @@ async function runInDb(db: Db, kase: BenchmarkCase, spec: TrialSpec, options: Ru
     : citationRefsIn(textOf(verifyReplyCitations({ id: "raw", role: "assistant", parts: [{ type: "text", text: rawReply }] }, shownRefs).parts));
 
   const usageRows = db.select().from(schema.usageRecords).where(eq(schema.usageRecords.sessionId, sessionId)).all();
-  const usage = usageRows.reduce<TrialUsage>((u, r) => {
-    const cost = r.reportedCost ?? r.estimatedCost;
-    return {
-      calls: u.calls + 1,
-      inputTokens: u.inputTokens + (r.inputTokens ?? 0),
-      outputTokens: u.outputTokens + (r.outputTokens ?? 0),
-      costUsd: u.costUsd + (cost ?? 0),
-      unknownCostCalls: u.unknownCostCalls + (cost === null ? 1 : 0),
-    };
-  }, emptyUsage());
+  const usage = usageOfRecords(usageRows);
 
   const transcript = {
     ...transcriptSeed(kase),
@@ -425,7 +265,7 @@ async function runInDb(db: Db, kase: BenchmarkCase, spec: TrialSpec, options: Ru
 }
 
 export interface MatrixOptions extends RunnerOptions {
-  cases: BenchmarkCase[];
+  cases: AnyCase[];
   models: string[];
   effort: ReasoningEffort | null;
   trials?: number;
@@ -436,6 +276,8 @@ export interface MatrixOptions extends RunnerOptions {
   maxBudgetUsd?: number | null;
   /** The rubric judge; each completed trial of a case with a rubric is judged right after it runs. */
   judge?: JudgeOptions;
+  /** The learner simulator and its options, for Tier 2 cases. */
+  simulator?: SimulatorOptions;
   onTrial?: (result: TrialResult) => void;
 }
 
@@ -443,7 +285,8 @@ export interface MatrixOptions extends RunnerOptions {
  * Runs every case against every model. Models take turns trial by trial, so a budget cap cuts all of them at about
  * the same point rather than leaving the last model unrun. The cap is checked before each trial; a trial already
  * running finishes, so the spend can pass the cap by at most one trial's cost (and its judge call, if any). Judge calls
- * share the cap and are checked against it in the same way (`Budget`).
+ * share the cap and are checked against it in the same way (`Budget`). A Tier 2 trial checks the cap before each
+ * tutor turn and simulator call instead, so it can pass it by at most one turn's cost.
  */
 export async function runMatrix(options: MatrixOptions): Promise<{ trials: TrialResult[]; budgetExhausted: boolean; budgetStopReason?: string }> {
   const { cases, models, effort, trials = 1, maxBudgetUsd = null, judge, onTrial } = options;
@@ -459,8 +302,13 @@ export async function runMatrix(options: MatrixOptions): Promise<{ trials: Trial
         if (stop) {
           result = skippedTrial(kase, spec, stop);
         } else {
-          result = await runTrial(kase, spec, options);
-          budget.charge(result.usage, model);
+          if (kase.tier === 2) {
+            // A simulated trial charges the budget turn by turn, and stops part-way once it's spent.
+            result = await runSimulatedTrial(kase, spec, { ...options, ...options.simulator, budget });
+          } else {
+            result = await runTrial(kase, spec, options);
+            budget.charge(result.usage, model);
+          }
           if (judge) {
             const verdict = await judgeWithin(result, kase, judge, budget);
             if (verdict) result = { ...result, judge: verdict };

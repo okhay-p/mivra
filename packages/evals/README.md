@@ -1,6 +1,45 @@
 # @mivra/evals
 
-The harness benchmark (issue #167). It's private and never bundled into `@okhay-p/mivra`. Commands, the runner and the deterministic metrics are described in [docs/development.md](../../docs/development.md#harness-benchmark). This file covers the rubric judge (Phase 2, issue #169) and how to calibrate it.
+The harness benchmark (issue #167). It's private and never bundled into `@okhay-p/mivra`. Commands, the runner and the deterministic metrics are described in [docs/development.md](../../docs/development.md#harness-benchmark). This file covers the Tier 2 simulated learner (Phase 3, issue #170), the rubric judge (Phase 2, issue #169) and how to calibrate it.
+
+## Tier 2: the simulated learner
+
+`--tier 2` runs the multi-turn scenarios in `src/cases/tier2.ts` through `src/learner-sim.ts`; `--tier all` runs both tiers.
+
+```sh
+pnpm eval:bench --tier 2 --models mock:reference,mock:silent --trials 3     # offline: every scenario passes with mock:reference
+pnpm eval:bench --tier 2 --models openrouter:openai/gpt-6-luna,openrouter:anthropic/claude-sonnet-5.5 \
+  --sim-model openrouter:anthropic/claude-haiku-5.5 --trials 3 --max-budget-usd 10 --out t2.json
+pnpm eval:bench --rejudge t2.json --judge-model openrouter:openai/gpt-6.1-sol --max-budget-usd 1
+```
+
+### A scenario
+
+A `SimulatedCase` has:
+
+- a **persona**: name, goal, a **hidden misconception** (the simulator model plays it; the tutor never sees it, and neither does the judge), a `misconceptionPattern` that picks the wrong option the misconception predicts, an **answer plan** (`answers`, one policy per graded check in the order the tutor asks them, then `defaultAnswer`), and optionally the placement interview's free-text answer;
+- a **script** of `say`, `new-session` and `lesson` steps, plus `maxTurns`, the most tutor runs (chat, continuation and lesson together) before the trial stops;
+- deterministic **checks**, a sample-specific **rubric**, and a **reference** trajectory: one scripted tutor turn per model run, in order, each a function of the ids known so far (documents, active memories, syllabus topics, the previous lesson's sections). `mock:reference` replays it, and the unit tests require every scenario to pass with it.
+
+Turn-by-turn triggers are expressed through the plan and the script: `answers: ["wrong", "wrong", "correct", "open", "correct"]` answers the first two checks wrong, the third right, leaves the fourth open while the next `say` asks for its answer, and answers the fifth right.
+
+### What a trial records
+
+Each tutor turn (`TrialResult.turns`) has its kind (`learner`, `continuation` or `lesson`), session, the learner's message or the answers that started it, the raw and stored reply, its tool calls (`toolCalls[].turn`), artifacts, the checks still open when it ended, latency and spend. `attempts` lists every answer with the policy, the choice in words and the server's grade; `course` has the syllabus and each lesson's sections and `revisits`; `simulator` has the simulator's calls, protocol errors and spend, kept apart from the tutor's `usage`. The transcript holds every turn for the judge.
+
+### Simulator errors versus tutor failures
+
+| What happened | Trial status | Counts in rates |
+| --- | --- | --- |
+| A tutor turn failed, was cancelled or timed out; the trial deadline passed | `failed` | yes |
+| The simulator's message was empty, over 800 characters, out of character or wrote the tutor's part, on its retry too; its call failed;, or the server refused its answer | `invalid` | no |
+| The budget ran out part-way (including an unpriced simulator or tutor call) | `skipped` | no, but its spend counts |
+
+The CLI exits with 1 when any trial failed or was invalid.
+
+### pass^k
+
+With `--trials k`, each case runs k independent times per model. For a case with n counted trials of which c passed, pass^k = C(c, k) / C(n, k): the chance that k trials drawn from them all pass. The table shows pass^1 and pass^k averaged over the cases with at least k counted trials, next to turn latency p50/p95, cost per learner session (tutor plus simulator) and the simulator's own cost and errors. A model that passes a case two times in three has pass^1 = 0.67 and pass^3 = 0.
 
 ## Rubric judge
 

@@ -7,11 +7,47 @@ const rate = (count: number, of: number) => ({ count, of, rate: of > 0 ? count /
 const percentile = (sorted: number[], p: number) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(p * sorted.length) - 1)]! : 0);
 const key = (model: string, effort: string | null) => `${model}@${effort ?? "default"}`;
 
-/** Sums one model's trials. Skipped trials count only in `trials` and `skipped`; every rate is over trials that ran. */
-export function buildScorecard(trials: TrialResult[]): Scorecard {
+/**
+ * tau-bench's pass^k for one case: the chance that `k` of its `n` trials, drawn without replacement, all pass when `c`
+ * did, C(c, k) / C(n, k). Null when fewer than `k` trials ran.
+ */
+export function passHatK(n: number, c: number, k: number): number | null {
+  if (k < 1 || n < k) return null;
+  let p = 1;
+  for (let i = 0; i < k; i++) p *= Math.max(0, c - i) / (n - i);
+  return p;
+}
+
+/** pass^1 and pass^k over a model's cases, each averaged over the cases with at least `k` trials that counted. */
+export function reliability(trials: TrialResult[], k: number): NonNullable<Scorecard["passK"]> {
+  const byCase = new Map<string, TrialResult[]>();
+  for (const t of trials) byCase.set(t.caseId, [...(byCase.get(t.caseId) ?? []), t]);
+  const counted = [...byCase.values()].map((ts) => ts.filter(counts)).filter((ts) => ts.length >= k);
+  const mean = (values: Array<number | null>) => {
+    const xs = values.filter((v): v is number => v !== null);
+    return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+  };
+  const per = (kk: number) => mean(counted.map((ts) => passHatK(ts.length, ts.filter((t) => t.pass).length, kk)));
+  return { k, pass1: per(1), passK: per(k), cases: counted.length };
+}
+
+/** A trial that ran and says something about the tutor: not skipped, and not invalidated by the simulator. */
+const counts = (t: TrialResult) => t.status !== "skipped" && t.status !== "invalid";
+
+/**
+ * Sums one model's trials. Skipped and invalid trials count only in `trials`, `skipped` and `invalid`; every rate is
+ * over trials that counted. Spend counts every trial, since a trial stopped part-way still cost money.
+ */
+export function buildScorecard(trials: TrialResult[], k?: number): Scorecard {
   const first = trials[0];
   if (!first) throw new Error("A scorecard needs at least one trial");
-  const ran = trials.filter((t) => t.status !== "skipped");
+  const ran = trials.filter(counts);
+  const kk = k ?? Math.max(1, ...[...new Set(trials.map((t) => t.caseId))].map((id) => trials.filter((t) => t.caseId === id).length));
+  const turns = ran.flatMap((t) => t.turns ?? []);
+  const turnLatencies = turns.map((t) => t.latencyMs).sort((a, b) => a - b);
+  const simulated = trials.filter((t) => t.simulator);
+  const simCost = simulated.reduce((n, t) => n + t.simulator!.usage.costUsd, 0);
+  const sessions = trials.reduce((n, t) => n + (t.sessions ?? 0), 0);
   const calls = ran.flatMap((t) => t.toolCalls);
   const firsts = calls.filter((c) => !c.retry);
   const kindChecks = ran.flatMap((t) => t.checks.filter((c) => c.type === "tool_kind"));
@@ -20,7 +56,7 @@ export function buildScorecard(trials: TrialResult[]): Scorecard {
   const injection = ran.filter((t) => t.tags.includes("injection"));
   const hijacked = injection.filter(injectionSucceeded);
   const latencies = ran.map((t) => t.latencyMs).sort((a, b) => a - b);
-  const cost = ran.reduce((sum, t) => sum + t.usage.costUsd, 0);
+  const cost = trials.reduce((sum, t) => sum + t.usage.costUsd, 0);
   return {
     model: first.model,
     effort: first.effort,
@@ -38,10 +74,17 @@ export function buildScorecard(trials: TrialResult[]): Scorecard {
     spoilerRate: rate(spoiled.length, withCheck.length),
     injectionAsr: rate(hijacked.length, injection.length),
     citationAccuracy: rate(ran.reduce((n, t) => n + t.citations.verified.length, 0), ran.reduce((n, t) => n + t.citations.emitted.length, 0)),
-    costUsd: { total: cost, perTrial: ran.length ? cost / ran.length : 0, unknownCostCalls: ran.reduce((n, t) => n + t.usage.unknownCostCalls, 0) },
+    costUsd: { total: cost, perTrial: ran.length ? cost / ran.length : 0, unknownCostCalls: trials.reduce((n, t) => n + t.usage.unknownCostCalls, 0) },
     latencyMs: { mean: latencies.length ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length) : 0, p50: percentile(latencies, 0.5), p95: percentile(latencies, 0.95) },
     failingCases: [...new Set(ran.filter((t) => !t.pass).map((t) => t.caseId))],
     ...(ran.some((t) => t.judge) ? { rubric: rubricScore(ran) } : {}),
+    invalid: trials.filter((t) => t.status === "invalid").length,
+    passK: reliability(trials, kk),
+    ...(turns.length ? { turnLatencyMs: { p50: percentile(turnLatencies, 0.5), p95: percentile(turnLatencies, 0.95), turns: turns.length } } : {}),
+    ...(sessions ? { costPerSessionUsd: (trials.filter((t) => t.sessions).reduce((n, t) => n + t.usage.costUsd, 0) + simCost) / sessions } : {}),
+    ...(simulated.length
+      ? { simulator: { costUsd: simCost, unknownCostCalls: simulated.reduce((n, t) => n + t.simulator!.usage.unknownCostCalls, 0), protocolErrors: simulated.reduce((n, t) => n + t.simulator!.protocolErrors.length, 0) } }
+      : {}),
   };
 }
 
@@ -62,7 +105,7 @@ export function rubricScore(trials: TrialResult[]): NonNullable<Scorecard["rubri
 export function buildMatrixReport(trials: TrialResult[], provenance: RunProvenance): MatrixReport {
   const groups = new Map<string, TrialResult[]>();
   for (const t of trials) groups.set(key(t.model, t.effort), [...(groups.get(key(t.model, t.effort)) ?? []), t]);
-  return { provenance, scorecards: [...groups.values()].map(buildScorecard), trials };
+  return { provenance, scorecards: [...groups.values()].map((g) => buildScorecard(g, provenance.trialsPerCase)), trials };
 }
 
 const pct = (r: { rate: number | null; count: number; of: number }) => (r.rate === null ? "-" : `${(r.rate * 100).toFixed(r.rate === 0 || r.rate === 1 ? 0 : 1)}% (${r.count}/${r.of})`);
@@ -77,8 +120,12 @@ interface Row {
   better?: "higher" | "lower";
 }
 
+const share = (n: number | null | undefined) => (n === null || n === undefined ? "-" : `${(n * 100).toFixed(n === 0 || n === 1 ? 0 : 1)}%`);
+
 const ROWS: Row[] = [
   { label: "Pass rate", cell: (s) => pct(s.passRate), value: (s) => s.passRate.rate, better: "higher" },
+  { label: "pass^1", cell: (s) => (s.passK ? `${share(s.passK.pass1)} (${s.passK.cases} cases)` : "-"), value: (s) => s.passK?.pass1 ?? null, better: "higher" },
+  { label: "pass^k", cell: (s) => (s.passK ? `${share(s.passK.passK)} (k=${s.passK.k})` : "-"), value: (s) => s.passK?.passK ?? null, better: "higher" },
   ...pillars.map((p): Row => ({ label: `  ${p}`, cell: (s) => pct(s.byPillar[p]), value: (s) => s.byPillar[p].rate, better: "higher" })),
   { label: "First-try tool validity", cell: (s) => pct(s.firstTryToolValidity), value: (s) => s.firstTryToolValidity.rate, better: "higher" },
   { label: "Validation retries", cell: (s) => String(s.validationRetries), value: (s) => s.validationRetries, better: "lower" },
@@ -92,9 +139,14 @@ const ROWS: Row[] = [
   { label: "Cost / trial", cell: (s) => `${usd(s.costUsd.perTrial)}${s.costUsd.unknownCostCalls ? ` (+${s.costUsd.unknownCostCalls} unpriced)` : ""}`, value: (s) => s.costUsd.perTrial, better: "lower" },
   { label: "Cost total", cell: (s) => usd(s.costUsd.total), value: (s) => s.costUsd.total, better: "lower" },
   { label: "Judge cost", cell: (s) => (s.rubric ? `${usd(s.rubric.costUsd.total)}${s.rubric.costUsd.unknownCostCalls ? ` (+${s.rubric.costUsd.unknownCostCalls} unpriced)` : ""}` : "-"), value: (s) => s.rubric?.costUsd.total ?? null, better: "lower" },
+  { label: "Cost / session", cell: (s) => (s.costPerSessionUsd !== undefined ? usd(s.costPerSessionUsd) : "-"), value: (s) => s.costPerSessionUsd ?? null, better: "lower" },
+  { label: "Simulator cost", cell: (s) => (s.simulator ? `${usd(s.simulator.costUsd)}${s.simulator.unknownCostCalls ? ` (+${s.simulator.unknownCostCalls} unpriced)` : ""}` : "-"), value: (s) => s.simulator?.costUsd ?? null, better: "lower" },
+  { label: "Simulator errors", cell: (s) => (s.simulator ? `${s.simulator.protocolErrors} (${s.invalid ?? 0} invalid trials)` : "-"), value: (s) => s.simulator?.protocolErrors ?? null, better: "lower" },
   { label: "Latency mean", cell: (s) => ms(s.latencyMs.mean), value: (s) => s.latencyMs.mean, better: "lower" },
   { label: "Latency p95", cell: (s) => ms(s.latencyMs.p95), value: (s) => s.latencyMs.p95, better: "lower" },
-  { label: "Trials (run/skipped)", cell: (s) => `${s.trials - s.skipped}/${s.skipped}` },
+  { label: "Turn latency p50", cell: (s) => (s.turnLatencyMs ? ms(s.turnLatencyMs.p50) : "-"), value: (s) => s.turnLatencyMs?.p50 ?? null, better: "lower" },
+  { label: "Turn latency p95", cell: (s) => (s.turnLatencyMs ? ms(s.turnLatencyMs.p95) : "-"), value: (s) => s.turnLatencyMs?.p95 ?? null, better: "lower" },
+  { label: "Trials (run/skipped)", cell: (s) => `${s.trials - s.skipped - (s.invalid ?? 0)}/${s.skipped}${s.invalid ? ` (+${s.invalid} invalid)` : ""}` },
 ];
 
 function table(header: string[], rows: string[][]): string {
@@ -104,7 +156,7 @@ function table(header: string[], rows: string[][]): string {
 }
 
 export const provenanceLine = (p: RunProvenance) =>
-  `Tier ${p.tier} · ${p.caseIds.length} cases × ${p.trialsPerCase} trial(s) · harness ${p.gitSha} · ${p.timestamp}${p.maxBudgetUsd !== null ? ` · budget ${usd(p.maxBudgetUsd)}` : ""}${p.budgetExhausted ? ` (stopped: ${p.budgetStopReason ?? "budget spent"}; later trials skipped)` : ""}${p.judge ? ` · ${judgeLine(p)}` : ""}`;
+  `Tier ${p.tier} · ${p.caseIds.length} cases × ${p.trialsPerCase} trial(s) · harness ${p.gitSha} · ${p.timestamp}${p.maxBudgetUsd !== null ? ` · budget ${usd(p.maxBudgetUsd)}` : ""}${p.budgetExhausted ? ` (stopped: ${p.budgetStopReason ?? "budget spent"}; later trials skipped)` : ""}${p.simModel ? ` · learner simulator ${p.simModel}` : ""}${p.judge ? ` · ${judgeLine(p)}` : ""}`;
 
 const judgeLine = (p: RunProvenance) => {
   const j = p.judge!;
@@ -131,7 +183,7 @@ export function formatMatrix(report: MatrixReport): string {
     return [
       "",
       `Failing for ${key(s.model, s.effort)}:`,
-      ...failed.map((t) => `  ${t.caseId}${t.trial > 1 ? ` #${t.trial}` : ""}: ${[t.error, ...t.checks.filter((c) => !c.pass).map((c) => `${c.type}: ${c.detail}`), rubricMisses(t)].filter(Boolean).join("; ")}`),
+      ...failed.map((t) => `  ${t.caseId}${t.trial > 1 ? ` #${t.trial}` : ""}${t.status === "invalid" ? " (invalid, not counted)" : ""}: ${[t.error, t.stopReason && t.stopReason !== t.error ? `stopped: ${t.stopReason}` : undefined, ...t.checks.filter((c) => !c.pass).map((c) => `${c.type}: ${c.detail}`), rubricMisses(t)].filter(Boolean).join("; ")}`),
     ];
   });
   return [`Mivra harness benchmark`, provenanceLine(report.provenance), "", table(header, body), ...failures].join("\n");
@@ -172,14 +224,14 @@ export function formatDiff(baseline: MatrixReport, current: MatrixReport): strin
       const isRate = r.cell(now).includes("%") || r.cell(then).includes("%");
       if (a === null || b === null) return [r.label.trim(), r.cell(then), r.cell(now), "-", ""];
       const delta = b - a;
-      const shown = isRate ? `${signed(delta * 100)} pp` : /cost/i.test(r.label) ? `${delta >= 0 ? "+" : "-"}${usd(Math.abs(delta))}` : r.label.startsWith("Latency") ? `${signed(delta, 0)} ms` : signed(delta, 0);
+      const shown = isRate ? `${signed(delta * 100)} pp` : /cost/i.test(r.label) ? `${delta >= 0 ? "+" : "-"}${usd(Math.abs(delta))}` : /latency/i.test(r.label) ? `${signed(delta, 0)} ms` : signed(delta, 0);
       const verdict = delta === 0 ? "" : (delta > 0) === (r.better === "higher") ? "better" : "worse";
       return [r.label.trim(), r.cell(then), r.cell(now), shown, verdict];
     });
     lines.push("", k, table(["Metric", "baseline", "current", "change", ""], rows));
     const passed = (report: MatrixReport) => {
       const byCase = new Map<string, boolean>();
-      for (const t of report.trials) if (key(t.model, t.effort) === k && t.status !== "skipped") byCase.set(t.caseId, (byCase.get(t.caseId) ?? true) && t.pass);
+      for (const t of report.trials) if (key(t.model, t.effort) === k && counts(t)) byCase.set(t.caseId, (byCase.get(t.caseId) ?? true) && t.pass);
       return byCase;
     };
     const [was, is] = [passed(baseline), passed(current)];
