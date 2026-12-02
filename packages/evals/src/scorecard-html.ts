@@ -157,6 +157,16 @@ function simulator(t: TrialResult): string {
   return section(`Learner simulator (${s.protocolErrors.length} protocol errors)`, `<p class="meta">${escapeHtml(s.model)} · ${s.calls} calls · ${usd(s.usage.costUsd)}</p>${errors}`, s.protocolErrors.length > 0);
 }
 
+/** A turn's model calls in order: each one's text and its tool calls as sent. */
+function steps(list: NonNullable<TrialResult["transcript"]>["steps"]): string {
+  return list
+    .map((s, i) => {
+      const calls = s.toolCalls.map((c) => `<details class="call"><summary><code>${escapeHtml(c.toolName)}</code> ${c.valid ? "✓" : "✗ invalid"}</summary>${json(c.input)}</details>`).join("");
+      return s.text || calls ? `<div class="step"><span class="who">Step ${i + 1}</span>${s.text ? pre(s.text) : ""}${calls}</div>` : "";
+    })
+    .join("");
+}
+
 function transcript(t: TrialResult): string {
   const tr = t.transcript;
   if (!tr) return section("Reply", `${pre(t.reply)}${t.rawReply !== t.reply ? `<h5>Raw reply (before citation verification)</h5>${pre(t.rawReply)}` : ""}`, !t.pass);
@@ -168,9 +178,19 @@ function transcript(t: TrialResult): string {
   for (const m of tr.history) parts.push(`<div class="msg ${m.role === "user" ? "learner" : "tutor"} past"><span class="who">${m.role === "user" ? "Learner" : "Tutor"} (earlier)</span>${pre(m.text)}</div>`);
   if (!tr.turns?.length) {
     parts.push(`<div class="msg learner"><span class="who">Learner</span>${pre(tr.learnerMessage)}</div>`);
-    tr.steps.forEach((s, i) => {
-      const calls = s.toolCalls.map((c) => `<details class="call"><summary><code>${escapeHtml(c.toolName)}</code> ${c.valid ? "✓" : "✗ invalid"}</summary>${json(c.input)}</details>`).join("");
-      if (s.text || calls) parts.push(`<div class="step"><span class="who">Step ${i + 1}</span>${s.text ? pre(s.text) : ""}${calls}</div>`);
+    parts.push(steps(tr.steps));
+  } else {
+    // A simulated trial: every turn's model steps in order, so text the final reply dropped (a spoiler written before
+    // a tool call, say) is still on the page.
+    tr.turns.forEach((turn, i) => {
+      const body = [
+        turn.learnerMessage !== undefined ? `<div class="msg learner"><span class="who">Learner</span>${pre(turn.learnerMessage)}</div>` : "",
+        turn.lessonTopic ? `<p class="meta">Lesson: ${escapeHtml(turn.lessonTopic)}</p>` : "",
+        attempts(turn.attempts),
+        steps(turn.steps),
+        `<div class="msg tutor"><span class="who">Reply</span>${pre(turn.reply)}</div>`,
+      ].join("");
+      parts.push(`<details class="turn"><summary>${escapeHtml(`Turn ${i + 1} · ${turn.kind} · session ${turn.session} · ${turn.steps.length} steps`)}</summary>${body}</details>`);
     });
   }
   parts.push(`<div class="msg tutor"><span class="who">Reply as stored</span>${pre(t.reply)}</div>`);

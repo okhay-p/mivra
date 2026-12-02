@@ -339,11 +339,15 @@ export function draftCases(candidates: FailureCandidate[]): CaseDraft[] {
  */
 export function scaffoldModule(report: ExtractReport, now = new Date()): string {
   const drafts = draftCases(report.candidates);
-  // Every string in the module comes from JSON.stringify; `*/` is broken up so evidence can't end a comment early.
-  const comment = (text: string) => text.replace(/\*\//g, "*\\/").replace(/\r?\n/g, " ");
+  // Every string in the module comes from JSON.stringify. Evidence goes in `//` comments, so every JavaScript line
+  // terminator (LF, CR, U+2028, U+2029) and other control character is flattened to a space: none can end the comment
+  // and start code. `*/` is broken up too, in case the comment is ever moved into a block.
+  const comment = (text: string) => text.replace(/[\r\n\u2028\u2029\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\*\//g, "*\\/");
   const body = drafts.map((d, i) => {
     const c = report.candidates[i]!;
-    const json = JSON.stringify(d, null, 2).replace(/\n/g, "\n    ");
+    // JSON.stringify leaves U+2028 and U+2029 raw inside strings: legal there, but escaped so no line terminator but
+    // the module's own newlines is left anywhere in the file.
+    const json = JSON.stringify(d, null, 2).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029").replace(/\n/g, "\n    ");
     const evidence = [`${c.kind} in ${c.session} on ${c.date}: ${c.summary}`, ...(c.detail ? [`Evidence: ${c.detail}`] : [])].map((l) => `  // ${comment(l)}`).join("\n");
     return `${evidence}\n  {\n    ...(${json} as Omit<BenchmarkCase, "reference">),\n    reference: () => [{ text: "TODO: the ideal tutor turn" }],\n  },`;
   });

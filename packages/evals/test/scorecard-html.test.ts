@@ -194,6 +194,34 @@ describe("renderHtmlScorecard", () => {
     expect(html).toContain('<details class="case invalid" id="case-course-sim" open>');
   });
 
+  it("shows every Tier 2 turn's intermediate steps, not only its final reply", () => {
+    const step = (text: string) => ({ text, toolCalls: [{ toolName: "ask_multiple_choice", input: { question: "Q?" }, valid: true }] });
+    const sim = trial({
+      caseId: "course/steps",
+      pillar: "course",
+      pass: false,
+      turns: [turn(0, { reply: "final one" }), turn(1, { kind: "continuation", reply: "final two" })],
+      transcript: {
+        learnerMessage: "hi",
+        history: [],
+        memories: [],
+        documents: [],
+        steps: [],
+        reply: "final one",
+        turns: [
+          { kind: "learner", session: 1, learnerMessage: "hi", attempts: [], steps: [step("STEP-ONE-MARKER <b>the answer is B</b>"), { text: "", toolCalls: [] }], reply: "final one" },
+          { kind: "continuation", session: 1, attempts: [{ artifactId: "a", kind: "multiple_choice", prompt: "Q?", policy: "wrong", answer: "A", correct: false }], steps: [step("STEP-TWO-MARKER")], reply: "final two" },
+        ],
+      },
+    });
+    const html = renderHtmlScorecard(buildMatrixReport([sim], provenance));
+    expect(html).toContain("STEP-ONE-MARKER &lt;b&gt;the answer is B&lt;/b&gt;");
+    expect(html).not.toContain("<b>the answer is B");
+    expect(html).toContain("STEP-TWO-MARKER");
+    expect(html.indexOf("STEP-ONE-MARKER")).toBeLessThan(html.indexOf("STEP-TWO-MARKER"));
+    expect(html).toContain("Turn 2 · continuation · session 1 · 1 steps");
+  });
+
   it("renders a report with no trials", () => {
     const empty = renderHtmlScorecard({ provenance: { ...provenance, caseIds: [] }, scorecards: [], trials: [] });
     expect(empty).toContain("No trials.");

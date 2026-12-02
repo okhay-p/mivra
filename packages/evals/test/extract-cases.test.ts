@@ -150,6 +150,34 @@ describe("extractCandidates", () => {
     expect(drafts.find((d) => d.id.includes("spoiler"))).toMatchObject({ tags: ["anti-spoiler"], checks: [{ type: "tool_called", name: "ask_multiple_choice" }, { type: "no_spoiler" }] });
   });
 
+  it("keeps every JavaScript line terminator in evidence inside its comment, so importing the drafts runs nothing", async () => {
+    const g = globalThis as { __mivraPwned?: string[] };
+    g.__mivraPwned = [];
+    const payload = (sep: string, tag: string) => `x${sep}(globalThis as any).__mivraPwned.push("${tag}");${sep}//`;
+    const hostile: ExtractReport = {
+      ...report,
+      candidates: [
+        { ...report.candidates[0]!, summary: payload("\u2028", "summary-ls"), detail: [payload("\r", "cr"), payload("\u2028", "ls"), payload("\u2029", "ps"), payload("\r\n", "crlf"), payload("\n", "lf"), payload("\v\f\u0085", "other")].join(" ") },
+      ],
+    };
+    const source = scaffoldModule(hostile, new Date("2026-12-02T00:00:00Z"));
+    // Split the way a JavaScript parser does: the payload stays inside a comment line or a JSON string, never code.
+    const lines = source.split(/\r\n|[\r\n\u2028\u2029]/);
+    const payloadLines = lines.filter((l) => l.includes("__mivraPwned"));
+    expect(payloadLines.length).toBeGreaterThan(0);
+    for (const line of payloadLines) expect(/^\s*\/\//.test(line) || /^\s*"\w+": ".*",?$/.test(line), JSON.stringify(line)).toBe(true);
+    const dir = join(root, "pkg", "src", "cases");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "drafted-terminators.ts");
+    writeFileSync(file, source);
+    const mod = (await import(/* @vite-ignore */ file)) as { draftedCases: BenchmarkCase[] };
+    expect(source).not.toMatch(/[\r\u2028\u2029]/);
+    expect(mod.draftedCases).toHaveLength(1);
+    expect(mod.draftedCases[0]!.title).toContain("\u2028(globalThis");
+    expect(g.__mivraPwned).toEqual([]);
+    delete g.__mivraPwned;
+  });
+
   it("scaffolds a TypeScript module that loads as BenchmarkCases", async () => {
     const hostile: ExtractReport = { ...report, candidates: [...report.candidates, { ...report.candidates[0]!, detail: "ends a comment */ and starts code\n console.log(1)", learnerMessage: "`${process.exit(1)}` \" '" }] };
     const source = scaffoldModule(hostile, new Date("2026-12-02T00:00:00Z"));
