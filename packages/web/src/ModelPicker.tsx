@@ -57,7 +57,7 @@ export function shortModelName(id: string, models: CatalogModel[] = []): string 
   return id.replace(/^[a-z][a-z0-9-]*:/, "");
 }
 
-const PROVIDERS: Record<string, string> = { openrouter: "OpenRouter", anthropic: "Anthropic", openai: "OpenAI", chatgpt: "ChatGPT" };
+const PROVIDERS: Record<string, string> = { openrouter: "OpenRouter", anthropic: "Anthropic", openai: "OpenAI", google: "Google", chatgpt: "ChatGPT" };
 
 /** "anthropic:claude-sonnet-5-5" → "Anthropic"; a custom provider's model → the name the learner gave it. */
 export function providerLabel(id: string, names: ProviderNames = []): string {

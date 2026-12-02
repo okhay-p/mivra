@@ -1,4 +1,5 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
+import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { createProviderRegistry, type LanguageModel, type streamText } from "ai";
@@ -22,10 +23,14 @@ export interface ModelSelection {
 }
 
 export interface RegistryOptions {
-  /** Each defaults to its environment variable: OPENROUTER_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY. */
+  /**
+   * Each defaults to its environment variable: OPENROUTER_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, and for Google
+   * GEMINI_API_KEY, else GOOGLE_GENERATIVE_AI_API_KEY.
+   */
   openrouterApiKey?: string;
   anthropicApiKey?: string;
   openaiApiKey?: string;
+  googleApiKey?: string;
   /** A fresh access token for the learner's ChatGPT sign-in (ADR-015). Without it, `chatgpt:` models fail. */
   chatgptToken?: () => Promise<string>;
   /** Override fetch, for tests. */
@@ -50,7 +55,12 @@ export function createRegistry(options: RegistryOptions = {}) {
 
   const anthropic = createAnthropic({ apiKey: options.anthropicApiKey, fetch: options.fetch });
   const openai = createOpenAI({ apiKey: options.openaiApiKey, fetch: options.fetch });
-  return createProviderRegistry({ anthropic, openai, openrouter, chatgpt: chatgptProvider(options) });
+  // The SDK only reads GOOGLE_GENERATIVE_AI_API_KEY itself; Google's own docs name GEMINI_API_KEY, so that comes first.
+  const google = createGoogleGenerativeAI({
+    apiKey: options.googleApiKey ?? (process.env.GEMINI_API_KEY?.trim() || undefined),
+    fetch: options.fetch,
+  });
+  return createProviderRegistry({ anthropic, openai, google, openrouter, chatgpt: chatgptProvider(options) });
 }
 
 /**
@@ -79,10 +89,10 @@ function chatgptProvider({ chatgptToken, fetch: fetchImpl = fetch }: RegistryOpt
 
 const defaultRegistry = createRegistry();
 
-type ModelId = `anthropic:${string}` | `openai:${string}` | `openrouter:${string}` | `chatgpt:${string}`;
+type ModelId = `anthropic:${string}` | `openai:${string}` | `google:${string}` | `openrouter:${string}` | `chatgpt:${string}`;
 
 /**
- * Resolves a "<provider>:<model-id>" string, e.g. "anthropic:claude-sonnet-5-5" or
+ * Resolves a "<provider>:<model-id>" string, e.g. "anthropic:claude-sonnet-5-5", "google:gemini-4-neon" or
  * "openrouter:anthropic/claude-sonnet-5.5". Only the first ":" separates the provider, so
  * OpenRouter ids such as "openrouter:meta-llama/llama-3.3-70b-instruct:free" work.
  */
@@ -106,6 +116,14 @@ export function callOptionsFor(selection: ModelSelection): { reasoning?: Reasoni
   if (!selection.effort) return {};
   // OpenRouter takes effort in its own request field; the AI SDK's `reasoning` option doesn't reach it.
   if (selection.model.startsWith("openrouter:")) return { providerOptions: { openrouter: { reasoning: { effort: selection.effort } } } };
+  // Gemini: the SDK maps the level onto each model's own thinking setting: a thinkingLevel from Gemini 3 on ("none" is
+  // the model's lowest, "xhigh" and "max" are "high"), a share of the thinking budget before (where "none" is 0).
+  // Gemini returns its thoughts only when asked; they carry the thought signatures a later step replays (turn-runner.ts).
+  if (selection.model.startsWith("google:")) {
+    return selection.effort === "none"
+      ? { reasoning: "none" }
+      : { reasoning: selection.effort, providerOptions: { google: { thinkingConfig: { includeThoughts: true } } } };
+  }
   // Anthropic and OpenAI map the AI SDK's level onto their own settings (Anthropic's effort and adaptive thinking,
   // OpenAI's reasoningEffort).
   return { reasoning: selection.effort };

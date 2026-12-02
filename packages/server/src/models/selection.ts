@@ -16,6 +16,8 @@ export const SUGGESTED_MODELS = [
   "anthropic:claude-opus-5-5",
   "openai:gpt-6-luna",
   "openai:gpt-6.1-sol",
+  "google:gemini-4-neon",
+  "google:gemini-3.8-flash",
   "openrouter:openai/gpt-6-luna",
   "openrouter:anthropic/claude-sonnet-5.5",
   "openrouter:anthropic/claude-opus-5.5",
@@ -42,6 +44,7 @@ export function defaultSelectionFor(keys: ProviderKeys, chatgpt = false): ModelS
   if (keys.openrouter) return DEFAULT_SELECTION;
   if (keys.openai) return { model: "openai:gpt-6-luna", effort: "high" };
   if (keys.anthropic) return { model: "anthropic:claude-sonnet-5-5", effort: "high" };
+  if (keys.google) return { model: "google:gemini-4-neon", effort: "high" };
   return DEFAULT_SELECTION;
 }
 

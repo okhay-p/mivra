@@ -481,7 +481,7 @@ export const usageRecords = sqliteTable(
     runId: text("run_id"),
     /** The call's position within its run (or test), from 0. Each tool-call step, and each retry, is its own call. */
     seq: integer("seq").notNull(),
-    /** "openrouter", "anthropic", "openai", "chatgpt" or "custom:<provider id>". */
+    /** "openrouter", "anthropic", "openai", "google", "chatgpt" or "custom:<provider id>". */
     provider: text("provider").notNull(),
     providerLabel: text("provider_label").notNull(),
     model: text("model").notNull(),

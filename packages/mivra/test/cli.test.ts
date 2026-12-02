@@ -72,6 +72,20 @@ describe.concurrent("mivra", () => {
     expect((await run(dir, ["auth", "logout", "chatgpt"])).stdout).toContain("Not signed in to ChatGPT.");
   });
 
+  it("saves, lists and removes a Google key, and names the variable that overrides it", async ({ expect }) => {
+    const dir = dataDir();
+    expect((await run(dir, ["auth", "set", "google", "--no-check"], { input: "AIzaSy-test-0123456789abcdWXYZ\n" })).code).toBe(0);
+    expect(JSON.parse(readFileSync(join(dir, "credentials.json"), "utf8")).keys).toEqual({ google: "AIzaSy-test-0123456789abcdWXYZ" });
+    expect((await run(dir, ["auth", "status"])).stdout).toMatch(/Google\s+saved, ends in WXYZ/);
+    const fromEnv = await run(dir, ["auth", "status"], { env: { GOOGLE_GENERATIVE_AI_API_KEY: "sdk-var-key-abcd" } });
+    expect(fromEnv.stdout).toMatch(/Google\s+from GOOGLE_GENERATIVE_AI_API_KEY, ends in abcd/);
+    const blocked = await run(dir, ["auth", "remove", "google"], { env: { GEMINI_API_KEY: "gemini-env-key-1234" } });
+    expect(blocked.code).toBe(1);
+    expect(blocked.stderr).toContain("GEMINI_API_KEY is set");
+    expect((await run(dir, ["auth", "remove", "google"])).stdout).toContain("Removed the saved Google key.");
+    expect((await run(dir, ["auth", "status"])).stdout).toMatch(/Google\s+not set/);
+  });
+
   it("won't save a key the environment overrides, or text that isn't a key", async ({ expect }) => {
     const dir = dataDir();
     const env = await run(dir, ["auth", "set", "openai"], { input: "sk-anything-123456\n", env: { OPENAI_API_KEY: "sk-env-key-123456" } });

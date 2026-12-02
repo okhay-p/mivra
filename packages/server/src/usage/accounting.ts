@@ -92,6 +92,7 @@ export const BUILT_IN_PROVIDERS: Record<string, string> = {
   openrouter: "OpenRouter",
   anthropic: "Anthropic",
   openai: "OpenAI",
+  google: "Google",
   chatgpt: "ChatGPT plan",
 };
 

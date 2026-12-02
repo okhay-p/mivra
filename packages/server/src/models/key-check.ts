@@ -14,6 +14,8 @@ function probe(provider: ProviderId, key: string, baseUrl: string | undefined): 
       return { url: `${base("https://api.anthropic.com/v1")}/models?limit=1`, headers: { "x-api-key": key, "anthropic-version": "2023-06-01" } };
     case "openai":
       return { url: `${base("https://api.openai.com/v1")}/models`, headers: { authorization: `Bearer ${key}` } };
+    case "google":
+      return { url: `${base("https://generativelanguage.googleapis.com/v1beta")}/models?pageSize=1`, headers: { "x-goog-api-key": key } };
   }
 }
 
@@ -33,6 +35,7 @@ export async function checkProviderKey(
   // The body isn't needed; release the connection.
   await response.body?.cancel().catch(() => {});
   if (response.ok) return { ok: true };
-  if (response.status === 401 || response.status === 403) return { ok: false, reason: "rejected", message: "The provider rejected this key." };
+  // Google answers a key it doesn't know with 400 API_KEY_INVALID rather than 401.
+  if (response.status === 401 || response.status === 403 || (provider === "google" && response.status === 400)) return { ok: false, reason: "rejected", message: "The provider rejected this key." };
   return { ok: false, reason: "unreachable", message: `The provider answered ${response.status}. Try again later.` };
 }

@@ -7,18 +7,19 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 type ChatGpt = NonNullable<ProviderKeysView["chatgpt"]>;
 const signedOut: ChatGpt = { signedIn: false, email: null, name: null, pending: false, previous: null, notice: null, welcome: false };
 const view = (
-  over: Partial<Record<"openrouter" | "anthropic" | "openai", { source: "env" | "saved"; hint: string | null }>> = {},
+  over: Partial<Record<"openrouter" | "anthropic" | "openai" | "google", { source: "env" | "saved"; hint: string | null; envVar?: string }>> = {},
   canEdit = true,
   chatgpt: Partial<ChatGpt> | null = {},
 ): ProviderKeysView => ({
   canEdit,
   custom: [],
   chatgpt: chatgpt && { ...signedOut, ...chatgpt },
-  providers: (["openrouter", "anthropic", "openai"] as const).map((id) => ({
+  providers: (["openrouter", "anthropic", "openai", "google"] as const).map((id) => ({
     id,
-    label: { openrouter: "OpenRouter", anthropic: "Anthropic", openai: "OpenAI" }[id],
+    label: { openrouter: "OpenRouter", anthropic: "Anthropic", openai: "OpenAI", google: "Google" }[id],
     source: over[id]?.source ?? null,
     hint: over[id]?.hint ?? null,
+    ...(over[id]?.envVar ? { envVar: over[id].envVar } : {}),
   })),
 });
 const openPanel = (props: { firstRun?: boolean } = {}, ...responses: Response[]) => {
@@ -33,7 +34,7 @@ describe("ProvidersPanel", () => {
     openPanel({ firstRun: true }, json(view()));
     expect(await screen.findByText(/needs a model provider before it can teach: sign in with ChatGPT/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Continue with ChatGPT" })).toBeTruthy();
-    expect(screen.getAllByPlaceholderText("Paste your API key")).toHaveLength(3);
+    expect(screen.getAllByPlaceholderText("Paste your API key")).toHaveLength(4);
   });
 
   it("saves a key, then checks it with the provider", async () => {
@@ -63,6 +64,22 @@ describe("ProvidersPanel", () => {
     expect(await screen.findByText("Set by OPENAI_API_KEY · ends in 1234. Change it there.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
     expect(screen.queryByLabelText("OpenAI API key")).toBeNull();
+  });
+
+  it("saves and checks a Google key", async () => {
+    const fetch = openPanel({}, json(view()), json(view({ google: { source: "saved", hint: "WXYZ" } })), json({ ok: true }));
+    fireEvent.change(await screen.findByLabelText("Google API key"), { target: { value: "AIzaSy-secretWXYZ" } });
+    expect(screen.getByText(/Gemini models, directly\./)).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: "Save" })[3]!);
+    expect(await screen.findByText("The key works.")).toBeTruthy();
+    expect(String(fetch.mock.calls[1]![0])).toContain("/api/settings/providers/google");
+    expect(String(fetch.mock.calls[2]![0])).toContain("/api/settings/providers/google/check");
+  });
+
+  it("names the variable a Google key comes from", async () => {
+    openPanel({}, json(view({ google: { source: "env", hint: "abcd", envVar: "GOOGLE_GENERATIVE_AI_API_KEY" } })));
+    expect(await screen.findByText("Set by GOOGLE_GENERATIVE_AI_API_KEY · ends in abcd. Change it there.")).toBeTruthy();
+    expect(screen.queryByLabelText("Google API key")).toBeNull();
   });
 
   it("is read-only from another machine", async () => {

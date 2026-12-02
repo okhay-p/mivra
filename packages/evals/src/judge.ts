@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { callTokens, createRegistry, estimateCost, providerOf, reportedCost, resolveModel as resolveProviderModel, type ModelCatalog } from "@mivra/server/eval-runtime";
+import { callTokens, estimateCost, providerOf, reportedCost, resolveModel as resolveProviderModel, type ModelCatalog } from "@mivra/server/eval-runtime";
 import { NoObjectGeneratedError, Output, generateText, type LanguageModel, type LanguageModelUsage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { z } from "zod";
 import { Budget } from "./budget.js";
+import { liveRegistry } from "./keys.js";
 import type { AnyCase, CriterionVerdict, JudgeProvenance, JudgeResult, MatrixReport, RubricCriterion, TrialResult, TrialTranscript, TrialUsage } from "./types.js";
 
 /**
@@ -50,6 +51,7 @@ export function modelFamily(id: string): string {
     const model = rest.split("/").slice(1).join("/");
     if (/claude/i.test(model)) return "anthropic";
     if (/\bgpt|\bo\d/i.test(model)) return "openai";
+    if (/gemini|gemma/i.test(model)) return "google";
     return provider;
   }
   return provider;
@@ -101,15 +103,12 @@ export function scriptedJudge(answer: (ids: string[]) => unknown, usage = { inpu
   });
 }
 
-let liveRegistry: ReturnType<typeof createRegistry> | undefined;
-
-/** `mock:judge-yes` and `mock:judge-no`, or a live model through Mivra's provider registry, keys from the environment. */
+/** `mock:judge-yes` and `mock:judge-no`, or a live model through Mivra's provider registry (keys as in keys.ts). */
 export function defaultJudgeResolver(id: string): LanguageModel {
   if (id === "mock:judge-yes") return scriptedJudge((ids) => ({ verdicts: ids.map((id) => ({ id, pass: true, evidence: "Scripted YES." })) }));
   if (id === "mock:judge-no") return scriptedJudge((ids) => ({ verdicts: ids.map((id) => ({ id, pass: false, evidence: "Scripted NO." })) }));
   if (id.startsWith("mock:")) throw new Error(`Unknown scripted judge ${id}. Known: ${MOCK_JUDGES.join(", ")}`);
-  liveRegistry ??= createRegistry();
-  return resolveProviderModel(id, liveRegistry);
+  return resolveProviderModel(id, liveRegistry());
 }
 
 export interface JudgeOptions {

@@ -269,6 +269,96 @@ export function matchDirectModels(provider: DirectProvider, direct: DirectModel[
   });
 }
 
+/** A model as Google's Gemini API lists it: `models/<id>`, with what little it says about the model. */
+export interface GoogleModel {
+  id: string;
+  name: string;
+  contextLength: number | null;
+  thinking: boolean;
+}
+
+const GoogleList = z.object({ models: z.array(z.unknown()).max(5000).default([]), nextPageToken: z.string().max(2000).nullish() });
+const GoogleEntry = z.object({
+  name: z.string().min(1).max(200),
+  displayName: z.string().max(200).nullish(),
+  inputTokenLimit: z.number().int().positive().nullish(),
+  supportedGenerationMethods: z.array(z.string().max(100)).max(50).nullish(),
+  thinking: z.boolean().nullish(),
+});
+
+/**
+ * Google's list holds embedding, image, speech and live-audio models besides the chat ones. Its entries don't say
+ * whether a model can call tools, so only Gemini chat models are kept: the ones that can generate content and
+ * aren't a media or speech variant.
+ */
+const NOT_CHAT = /(^|-)(embedding|image|imagen|tts|audio|live|aqa|robotics|computer-use)(-|$)/i;
+
+/** The Gemini chat models in one page of Google's list; entries that don't parse are skipped. */
+export function parseGoogleModels(body: unknown): { models: GoogleModel[]; next?: string } {
+  const parsed = GoogleList.parse(body);
+  const seen = new Set<string>();
+  const models = parsed.models.flatMap((entry): GoogleModel[] => {
+    const m = GoogleEntry.safeParse(entry);
+    if (!m.success) return [];
+    const id = m.data.name.replace(/^models\//, "");
+    if (!/^gemini-[a-z0-9.-]+$/i.test(id) || NOT_CHAT.test(id) || seen.has(id)) return [];
+    if (!(m.data.supportedGenerationMethods ?? []).includes("generateContent")) return [];
+    seen.add(id);
+    return [{ id, name: m.data.displayName?.trim() || id, contextLength: m.data.inputTokenLimit ?? null, thinking: m.data.thinking === true }];
+  });
+  return { models, ...(parsed.nextPageToken ? { next: parsed.nextPageToken } : {}) };
+}
+
+/** The levels offered for a thinking Gemini model OpenRouter doesn't describe; the SDK maps each to its nearest. */
+const GEMINI_EFFORTS: ReasoningEffort[] = ["low", "medium", "high"];
+
+/**
+ * Google's own models. One OpenRouter lists (`google/…`, which it keeps to models that call tools) takes its
+ * description and price from there, under Google's name for it; one it doesn't list keeps what Google's list says,
+ * with no price (set one on the Usage page, or with `--price` in the benchmark).
+ */
+export function describeGoogleModels(models: GoogleModel[], openrouter: CatalogModel[]): CatalogModel[] {
+  const prefix = "openrouter:google/";
+  const counterparts = new Map<string, CatalogModel>();
+  for (const m of openrouter) {
+    if (m.id.startsWith(prefix)) counterparts.set(matchKey(m.id.slice(prefix.length)), m);
+  }
+  return models.map((m) => {
+    const counterpart = counterparts.get(matchKey(m.id));
+    if (counterpart) return { ...counterpart, id: `google:${m.id}`, name: m.name, contextLength: counterpart.contextLength ?? m.contextLength };
+    return {
+      id: `google:${m.id}`,
+      name: m.name,
+      contextLength: m.contextLength,
+      price: null,
+      reasoning: m.thinking ? { efforts: GEMINI_EFFORTS, defaultEffort: null } : null,
+    };
+  });
+}
+
+const GOOGLE_API = "https://generativelanguage.googleapis.com/v1beta";
+
+function googleList(key: string, baseUrl: string | undefined, options: CatalogSourceOptions): CachedList<GoogleModel> {
+  const base = (baseUrl ?? GOOGLE_API).replace(/\/$/, "");
+  return cachedList(
+    async (f) => {
+      const models: GoogleModel[] = [];
+      let token: string | undefined;
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const url = `${base}/models?pageSize=1000${token ? `&pageToken=${encodeURIComponent(token)}` : ""}`;
+        // The key goes in a header, never the URL, so it can't end up in a log of URLs.
+        const result = parseGoogleModels(await getJson(f, url, { "x-goog-api-key": key }, "Google's model list"));
+        models.push(...result.models);
+        if (!result.next) break;
+        token = result.next;
+      }
+      return models;
+    },
+    (value) => typeof (value as GoogleModel)?.id === "string" && typeof (value as GoogleModel)?.name === "string",
+    options,
+  );
+}
+
 /** A model as the ChatGPT route lists it (ADR-015). */
 export interface ChatGptModel {
   slug: string;
@@ -322,16 +412,16 @@ function chatgptList(token: () => Promise<string>, options: CatalogSourceOptions
 export interface ProviderCatalogOptions extends CatalogSourceOptions {
   /** API keys. A provider is listed only when its key is set (ADR-012). */
   keys: ProviderKeys;
-  /** Base URLs for the direct providers, as their SDKs read them (ANTHROPIC_BASE_URL, OPENAI_BASE_URL). */
-  baseUrls?: Partial<Record<DirectProvider, string>>;
+  /** Base URLs for the direct providers, as their SDKs read them (ANTHROPIC_BASE_URL, OPENAI_BASE_URL); Google's is fixed. */
+  baseUrls?: Partial<Record<DirectProvider | "google", string>>;
   /** One store per source; each keeps its last good list. */
-  persistFor?: (source: "openrouter" | DirectProvider | "chatgpt") => CatalogSourceOptions["persist"];
+  persistFor?: (source: "openrouter" | DirectProvider | "google" | "chatgpt") => CatalogSourceOptions["persist"];
   /** The learner's ChatGPT sign-in, when there is one (ADR-015). */
   chatgpt?: { token: () => Promise<string> };
 }
 
 /**
- * The models of every provider whose key is set: OpenRouter's list, then Anthropic's and OpenAI's own models.
+ * The models of every provider whose key is set: OpenRouter's list, then Anthropic's, OpenAI's and Google's own models.
  * OpenRouter's public list is loaded even without its key, since it describes the direct providers' models.
  */
 export function createProviderCatalog({ keys, baseUrls = {}, persistFor, chatgpt, ...options }: ProviderCatalogOptions): ModelCatalog {
@@ -341,18 +431,20 @@ export function createProviderCatalog({ keys, baseUrls = {}, persistFor, chatgpt
     return key ? [{ provider, source: directList(provider, key, baseUrls[provider], { ...options, persist: persistFor?.(provider) }) }] : [];
   });
   const plan = chatgpt ? chatgptList(chatgpt.token, { ...options, persist: persistFor?.("chatgpt") }) : undefined;
+  const gemini = keys.google ? googleList(keys.google, baseUrls.google, { ...options, persist: persistFor?.("google") }) : undefined;
 
   return {
     async list() {
-      const [or, chatgptModels, ...lists] = await Promise.all([openrouter.list(), plan?.list(), ...direct.map((d) => d.source.list())]);
+      const [or, chatgptModels, googleModels, ...lists] = await Promise.all([openrouter.list(), plan?.list(), gemini?.list(), ...direct.map((d) => d.source.list())]);
       const described = or.items ?? [];
       const models = [
         ...(chatgptModels ? describeChatGptModels(chatgptModels.items ?? [], described) : []),
         ...(keys.openrouter ? described : []),
         ...direct.flatMap((d, i) => matchDirectModels(d.provider, lists[i]!.items ?? [], described)),
+        ...(googleModels ? describeGoogleModels(googleModels.items ?? [], described) : []),
       ];
       // Direct models are described by OpenRouter's list, so they depend on it even without its key.
-      const states = [or.state, ...(chatgptModels ? [chatgptModels.state] : []), ...lists.map((l) => l.state)];
+      const states = [or.state, ...(chatgptModels ? [chatgptModels.state] : []), ...(googleModels ? [googleModels.state] : []), ...lists.map((l) => l.state)];
       const state: CatalogState = states.every((s) => s === "fresh") ? "fresh" : models.length > 0 ? "stale" : "unavailable";
       return { models, state };
     },

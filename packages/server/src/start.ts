@@ -89,7 +89,7 @@ export async function startServer({ config, webDist, migrationsFolder, portFallb
   const registryFor = (keys: ProviderKeys) => {
     const signature = keysSignature(keys);
     if (registry?.signature !== signature) {
-      registry = { signature, registry: createRegistry({ openrouterApiKey: keys.openrouter, anthropicApiKey: keys.anthropic, openaiApiKey: keys.openai, chatgptToken }) };
+      registry = { signature, registry: createRegistry({ openrouterApiKey: keys.openrouter, anthropicApiKey: keys.anthropic, openaiApiKey: keys.openai, googleApiKey: keys.google, chatgptToken }) };
     }
     return registry.registry;
   };
@@ -115,7 +115,7 @@ export async function startServer({ config, webDist, migrationsFolder, portFallb
     providers: {
       credentials,
       chatgpt,
-      check: (provider, key) => checkProviderKey(provider, key, { baseUrl: provider === "openrouter" ? undefined : baseUrls[provider] }),
+      check: (provider, key) => checkProviderKey(provider, key, { baseUrl: provider === "anthropic" || provider === "openai" ? baseUrls[provider] : undefined }),
       // Custom providers may take their URL and key from MIVRA_PROVIDER_<ID>_BASE_URL and _API_KEY (issue #69).
       custom: { env: (name) => env[name]?.trim() || undefined },
     },
@@ -126,7 +126,7 @@ export async function startServer({ config, webDist, migrationsFolder, portFallb
     log(`${config.ignored.join(" and ")} ${config.ignored.length > 1 ? "are" : "is"} no longer used: choose the model in the picker under the message box.`);
   }
   if (Object.keys(credentials.keys()).length === 0 && !chatgpt.signature()) {
-    log("No model provider is set up yet. Sign in with ChatGPT or add a key in Mivra under Model providers, run `mivra auth login chatgpt` or `mivra auth set openrouter`, or set OPENROUTER_API_KEY (or ANTHROPIC_API_KEY or OPENAI_API_KEY).");
+    log("No model provider is set up yet. Sign in with ChatGPT or add a key in Mivra under Model providers, run `mivra auth login chatgpt` or `mivra auth set openrouter`, or set OPENROUTER_API_KEY (or ANTHROPIC_API_KEY, OPENAI_API_KEY or GEMINI_API_KEY).");
   }
 
   // The server also serves the built web UI (ADR-003). In dev, Vite serves it and proxies /api here.

@@ -4,17 +4,29 @@ import { join } from "node:path";
 import { z } from "zod";
 
 /** Providers Mivra holds an API key for (ADR-012, ADR-013). */
-export const providerIds = ["openrouter", "anthropic", "openai"] as const;
+export const providerIds = ["openrouter", "anthropic", "openai", "google"] as const;
 export type ProviderId = (typeof providerIds)[number];
 
-export const PROVIDER_LABELS: Record<ProviderId, string> = { openrouter: "OpenRouter", anthropic: "Anthropic", openai: "OpenAI" };
+export const PROVIDER_LABELS: Record<ProviderId, string> = { openrouter: "OpenRouter", anthropic: "Anthropic", openai: "OpenAI", google: "Google" };
 
 /** The environment variable that sets each provider's key. It wins over a saved key. */
 export const PROVIDER_ENV: Record<ProviderId, string> = {
   openrouter: "OPENROUTER_API_KEY",
   anthropic: "ANTHROPIC_API_KEY",
   openai: "OPENAI_API_KEY",
+  google: "GEMINI_API_KEY",
 };
+
+/** Further variables a provider's key may come from, after PROVIDER_ENV's: the name the AI SDK reads for Google. */
+export const PROVIDER_ENV_FALLBACKS: Partial<Record<ProviderId, readonly string[]>> = { google: ["GOOGLE_GENERATIVE_AI_API_KEY"] };
+
+/** Every variable that may set a provider's key, in order of precedence. */
+export const providerEnvNames = (provider: ProviderId): string[] => [PROVIDER_ENV[provider], ...(PROVIDER_ENV_FALLBACKS[provider] ?? [])];
+
+/** The variable a provider's key comes from in `env`, if any (blank values don't count). */
+export function providerEnvSource(provider: ProviderId, env: Record<string, string | undefined>): string | undefined {
+  return providerEnvNames(provider).find((name) => env[name]?.trim());
+}
 
 export type ProviderKeys = Partial<Record<ProviderId, string>>;
 
@@ -26,6 +38,8 @@ export interface ProviderKeyView {
   source: "env" | "saved" | null;
   /** The key's last four characters, to tell keys apart. */
   hint: string | null;
+  /** For an `env` key: the variable it comes from (a provider may read more than one). */
+  envVar?: string;
 }
 
 export const CREDENTIALS_FILE = "credentials.json";
@@ -82,7 +96,14 @@ interface SavedKeys {
 }
 
 function credentialStore(envVar: (name: string) => string | undefined, saved: SavedKeys): CredentialStore {
-  const fromEnv = (provider: ProviderId) => envVar(PROVIDER_ENV[provider]);
+  const envSource = (provider: ProviderId) => {
+    for (const name of providerEnvNames(provider)) {
+      const value = envVar(name);
+      if (value !== undefined) return { name, value };
+    }
+    return undefined;
+  };
+  const fromEnv = (provider: ProviderId) => envSource(provider)?.value;
   const customName = (id: string) => `custom:${id}`;
   return {
     keys() {
@@ -94,10 +115,16 @@ function credentialStore(envVar: (name: string) => string | undefined, saved: Sa
     },
     views() {
       const stored = saved.load();
-      return providerIds.map((id) => {
-        const env = fromEnv(id);
-        const key = env ?? stored[id];
-        return { id, label: PROVIDER_LABELS[id], source: env ? "env" : key ? "saved" : null, hint: key ? hintFor(key) : null };
+      return providerIds.map((id): ProviderKeyView => {
+        const env = envSource(id);
+        const key = env?.value ?? stored[id];
+        return {
+          id,
+          label: PROVIDER_LABELS[id],
+          source: env ? "env" : key ? "saved" : null,
+          hint: key ? hintFor(key) : null,
+          ...(env ? { envVar: env.name } : {}),
+        };
       });
     },
     set(provider, key) {
@@ -213,7 +240,7 @@ export function removeRemoteServer(dataDir: string): boolean {
  */
 export function memoryCredentials({ env = {}, saved = {}, vars = {} }: { env?: ProviderKeys; saved?: ProviderKeys & Record<string, string>; vars?: Record<string, string> } = {}): CredentialStore {
   let stored: Record<string, string> = { ...saved } as Record<string, string>;
-  const byName = Object.fromEntries(providerIds.flatMap((p) => (env[p] ? [[PROVIDER_ENV[p], env[p]]] : [])));
+  const byName: Record<string, string> = Object.fromEntries(providerIds.flatMap((p) => (env[p] ? [[PROVIDER_ENV[p], env[p]]] : [])));
   return credentialStore((name) => byName[name] ?? vars[name], {
     load: () => ({ ...stored }),
     save: (keys) => (stored = { ...keys }),
