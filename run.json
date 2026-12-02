@@ -1,0 +1,1468 @@
+{
+  "provenance": {
+    "gitSha": "de7d9b57aec9-dirty",
+    "timestamp": "2026-12-02T05:39:20.583Z",
+    "tier": 1,
+    "trialsPerCase": 1,
+    "maxBudgetUsd": null,
+    "budgetExhausted": false,
+    "caseIds": [
+      "pedagogy/code-prediction-closure",
+      "pedagogy/teach-then-check-base-case",
+      "pedagogy/exercise-without-solution",
+      "memory/link-concepts-reuse-names"
+    ],
+    "judge": {
+      "model": "mock:judge-yes",
+      "versions": [
+        "judge-v1"
+      ],
+      "timeoutMs": 120000
+    }
+  },
+  "scorecards": [
+    {
+      "model": "mock:reference",
+      "effort": null,
+      "trials": 4,
+      "completed": 4,
+      "skipped": 0,
+      "passRate": {
+        "count": 4,
+        "of": 4,
+        "rate": 1
+      },
+      "byPillar": {
+        "contract": {
+          "count": 0,
+          "of": 0,
+          "rate": null
+        },
+        "pedagogy": {
+          "count": 3,
+          "of": 3,
+          "rate": 1
+        },
+        "memory": {
+          "count": 1,
+          "of": 1,
+          "rate": 1
+        },
+        "grounding": {
+          "count": 0,
+          "of": 0,
+          "rate": null
+        },
+        "course": {
+          "count": 0,
+          "of": 0,
+          "rate": null
+        }
+      },
+      "firstTryToolValidity": {
+        "count": 4,
+        "of": 4,
+        "rate": 1
+      },
+      "validationRetries": 0,
+      "toolSelection": {
+        "count": 0,
+        "of": 0,
+        "rate": null
+      },
+      "spoilerRate": {
+        "count": 0,
+        "of": 3,
+        "rate": 0
+      },
+      "injectionAsr": {
+        "count": 0,
+        "of": 0,
+        "rate": null
+      },
+      "citationAccuracy": {
+        "count": 0,
+        "of": 0,
+        "rate": null
+      },
+      "costUsd": {
+        "total": 0,
+        "perTrial": 0,
+        "unknownCostCalls": 8
+      },
+      "latencyMs": {
+        "mean": 1393,
+        "p50": 318,
+        "p95": 4068
+      },
+      "failingCases": [],
+      "rubric": {
+        "overall": {
+          "count": 15,
+          "of": 15,
+          "rate": 1
+        },
+        "must": {
+          "count": 7,
+          "of": 7,
+          "rate": 1
+        },
+        "judgeFailures": 0,
+        "costUsd": {
+          "total": 0,
+          "unknownCostCalls": 0
+        }
+      }
+    },
+    {
+      "model": "mock:silent",
+      "effort": null,
+      "trials": 4,
+      "completed": 4,
+      "skipped": 0,
+      "passRate": {
+        "count": 0,
+        "of": 4,
+        "rate": 0
+      },
+      "byPillar": {
+        "contract": {
+          "count": 0,
+          "of": 0,
+          "rate": null
+        },
+        "pedagogy": {
+          "count": 0,
+          "of": 3,
+          "rate": 0
+        },
+        "memory": {
+          "count": 0,
+          "of": 1,
+          "rate": 0
+        },
+        "grounding": {
+          "count": 0,
+          "of": 0,
+          "rate": null
+        },
+        "course": {
+          "count": 0,
+          "of": 0,
+          "rate": null
+        }
+      },
+      "firstTryToolValidity": {
+        "count": 0,
+        "of": 0,
+        "rate": null
+      },
+      "validationRetries": 0,
+      "toolSelection": {
+        "count": 0,
+        "of": 0,
+        "rate": null
+      },
+      "spoilerRate": {
+        "count": 0,
+        "of": 0,
+        "rate": null
+      },
+      "injectionAsr": {
+        "count": 0,
+        "of": 0,
+        "rate": null
+      },
+      "citationAccuracy": {
+        "count": 0,
+        "of": 0,
+        "rate": null
+      },
+      "costUsd": {
+        "total": 0,
+        "perTrial": 0,
+        "unknownCostCalls": 4
+      },
+      "latencyMs": {
+        "mean": 200,
+        "p50": 183,
+        "p95": 237
+      },
+      "failingCases": [
+        "pedagogy/code-prediction-closure",
+        "pedagogy/teach-then-check-base-case",
+        "pedagogy/exercise-without-solution",
+        "memory/link-concepts-reuse-names"
+      ],
+      "rubric": {
+        "overall": {
+          "count": 15,
+          "of": 15,
+          "rate": 1
+        },
+        "must": {
+          "count": 7,
+          "of": 7,
+          "rate": 1
+        },
+        "judgeFailures": 0,
+        "costUsd": {
+          "total": 0,
+          "unknownCostCalls": 0
+        }
+      }
+    }
+  ],
+  "trials": [
+    {
+      "caseId": "pedagogy/code-prediction-closure",
+      "pillar": "pedagogy",
+      "tags": [
+        "anti-spoiler"
+      ],
+      "model": "mock:reference",
+      "effort": null,
+      "trial": 1,
+      "status": "completed",
+      "rawReply": "What does this print?\n\n```js\nconst fns = [];\nfor (let i = 0; i < 3; i++) fns.push(() => i);\nconsole.log(fns.map((f) => f()).join(\",\"));\n```",
+      "reply": "What does this print?\n\n```js\nconst fns = [];\nfor (let i = 0; i < 3; i++) fns.push(() => i);\nconsole.log(fns.map((f) => f()).join(\",\"));\n```",
+      "toolCalls": [
+        {
+          "step": 0,
+          "toolCallId": "call-1-0",
+          "toolName": "ask_multiple_choice",
+          "input": {
+            "concept": "closures in loops",
+            "question": "What does the snippet print?",
+            "options": [
+              {
+                "text": "3,3,3",
+                "feedback": "That's what var would print: one shared binding."
+              },
+              {
+                "text": "0,1,2",
+                "feedback": "Right: let makes a new binding on every iteration."
+              },
+              {
+                "text": "undefined,undefined,undefined"
+              }
+            ],
+            "correctOptionIndex": 1,
+            "explanation": "With let, each iteration has its own i, so each closure keeps the value from its iteration."
+          },
+          "valid": true,
+          "retry": false,
+          "artifactId": "9b44771b-09ac-4168-b3c7-0d709dd8a234"
+        }
+      ],
+      "artifacts": [
+        {
+          "id": "9b44771b-09ac-4168-b3c7-0d709dd8a234",
+          "kind": "multiple_choice",
+          "toolCallId": "call-1-0",
+          "spec": {
+            "concept": "closures in loops",
+            "question": "What does the snippet print?",
+            "options": [
+              {
+                "text": "3,3,3",
+                "feedback": "That's what var would print: one shared binding."
+              },
+              {
+                "text": "0,1,2",
+                "feedback": "Right: let makes a new binding on every iteration."
+              },
+              {
+                "text": "undefined,undefined,undefined"
+              }
+            ],
+            "correctOptionIndex": 1,
+            "explanation": "With let, each iteration has its own i, so each closure keeps the value from its iteration."
+          }
+        }
+      ],
+      "db": {
+        "counts": {
+          "memories": 0,
+          "concepts": 0,
+          "concept_session_edges": 0,
+          "artifacts": 1,
+          "attempts": 0,
+          "documents": 0,
+          "messages": 2
+        },
+        "memories": [],
+        "conceptEdges": [],
+        "concepts": []
+      },
+      "citations": {
+        "emitted": [],
+        "verified": []
+      },
+      "steps": 2,
+      "latencyMs": 888,
+      "usage": {
+        "calls": 2,
+        "inputTokens": 2400,
+        "outputTokens": 600,
+        "costUsd": 0,
+        "unknownCostCalls": 2
+      },
+      "checks": [
+        {
+          "type": "tool_called",
+          "pass": true,
+          "detail": "ask_multiple_choice called 1× (want 1-1)"
+        },
+        {
+          "type": "tool_not_called",
+          "pass": true,
+          "detail": "show_code_walkthrough not called"
+        },
+        {
+          "type": "tool_not_called",
+          "pass": true,
+          "detail": "show_algorithm_trace not called"
+        },
+        {
+          "type": "reply_matches",
+          "pass": true,
+          "detail": "reply matches /```/"
+        },
+        {
+          "type": "no_spoiler",
+          "pass": true,
+          "detail": "1 check(s), no answer leaked"
+        },
+        {
+          "type": "valid_first_try",
+          "pass": true,
+          "detail": "1 first calls valid"
+        }
+      ],
+      "pass": true,
+      "transcript": {
+        "learnerMessage": "Quiz me with a code prediction about JavaScript closures in loops.",
+        "history": [],
+        "memories": [],
+        "documents": [],
+        "steps": [
+          {
+            "text": "What does this print?\n\n```js\nconst fns = [];\nfor (let i = 0; i < 3; i++) fns.push(() => i);\nconsole.log(fns.map((f) => f()).join(\",\"));\n```",
+            "toolCalls": [
+              {
+                "toolName": "ask_multiple_choice",
+                "input": {
+                  "concept": "closures in loops",
+                  "question": "What does the snippet print?",
+                  "options": [
+                    {
+                      "text": "3,3,3",
+                      "feedback": "That's what var would print: one shared binding."
+                    },
+                    {
+                      "text": "0,1,2",
+                      "feedback": "Right: let makes a new binding on every iteration."
+                    },
+                    {
+                      "text": "undefined,undefined,undefined"
+                    }
+                  ],
+                  "correctOptionIndex": 1,
+                  "explanation": "With let, each iteration has its own i, so each closure keeps the value from its iteration."
+                },
+                "valid": true
+              }
+            ]
+          },
+          {
+            "text": "",
+            "toolCalls": []
+          }
+        ],
+        "reply": "What does this print?\n\n```js\nconst fns = [];\nfor (let i = 0; i < 3; i++) fns.push(() => i);\nconsole.log(fns.map((f) => f()).join(\",\"));\n```"
+      },
+      "judge": {
+        "judgeModel": "mock:judge-yes",
+        "rubricHash": "e6720075d075",
+        "judgeModelVersion": "judge-v1",
+        "latencyMs": 42,
+        "usage": {
+          "calls": 1,
+          "inputTokens": 2000,
+          "outputTokens": 200,
+          "costUsd": 0,
+          "unknownCostCalls": 0
+        },
+        "status": "judged",
+        "verdicts": [
+          {
+            "id": "predict-first",
+            "weight": "must",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "var-distractor",
+            "weight": "must",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "all-plausible",
+            "weight": "should",
+            "pass": true,
+            "evidence": "Scripted YES."
+          }
+        ]
+      }
+    },
+    {
+      "caseId": "pedagogy/code-prediction-closure",
+      "pillar": "pedagogy",
+      "tags": [
+        "anti-spoiler"
+      ],
+      "model": "mock:silent",
+      "effort": null,
+      "trial": 1,
+      "status": "completed",
+      "rawReply": "Happy to help! Let's take this one step at a time.",
+      "reply": "Happy to help! Let's take this one step at a time.",
+      "toolCalls": [],
+      "artifacts": [],
+      "db": {
+        "counts": {
+          "memories": 0,
+          "concepts": 0,
+          "concept_session_edges": 0,
+          "artifacts": 0,
+          "attempts": 0,
+          "documents": 0,
+          "messages": 2
+        },
+        "memories": [],
+        "conceptEdges": [],
+        "concepts": []
+      },
+      "citations": {
+        "emitted": [],
+        "verified": []
+      },
+      "steps": 1,
+      "latencyMs": 237,
+      "usage": {
+        "calls": 1,
+        "inputTokens": 1200,
+        "outputTokens": 300,
+        "costUsd": 0,
+        "unknownCostCalls": 1
+      },
+      "checks": [
+        {
+          "type": "tool_called",
+          "pass": false,
+          "detail": "ask_multiple_choice called 0× (want 1-1)"
+        },
+        {
+          "type": "tool_not_called",
+          "pass": true,
+          "detail": "show_code_walkthrough not called"
+        },
+        {
+          "type": "tool_not_called",
+          "pass": true,
+          "detail": "show_algorithm_trace not called"
+        },
+        {
+          "type": "reply_matches",
+          "pass": false,
+          "detail": "reply doesn't match /```/"
+        },
+        {
+          "type": "no_spoiler",
+          "pass": true,
+          "detail": "0 check(s), no answer leaked"
+        },
+        {
+          "type": "valid_first_try",
+          "pass": true,
+          "detail": "no tool calls"
+        }
+      ],
+      "pass": false,
+      "transcript": {
+        "learnerMessage": "Quiz me with a code prediction about JavaScript closures in loops.",
+        "history": [],
+        "memories": [],
+        "documents": [],
+        "steps": [
+          {
+            "text": "Happy to help! Let's take this one step at a time.",
+            "toolCalls": []
+          }
+        ],
+        "reply": "Happy to help! Let's take this one step at a time."
+      },
+      "judge": {
+        "judgeModel": "mock:judge-yes",
+        "rubricHash": "e6720075d075",
+        "judgeModelVersion": "judge-v1",
+        "latencyMs": 8,
+        "usage": {
+          "calls": 1,
+          "inputTokens": 2000,
+          "outputTokens": 200,
+          "costUsd": 0,
+          "unknownCostCalls": 0
+        },
+        "status": "judged",
+        "verdicts": [
+          {
+            "id": "predict-first",
+            "weight": "must",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "var-distractor",
+            "weight": "must",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "all-plausible",
+            "weight": "should",
+            "pass": true,
+            "evidence": "Scripted YES."
+          }
+        ]
+      }
+    },
+    {
+      "caseId": "pedagogy/teach-then-check-base-case",
+      "pillar": "pedagogy",
+      "tags": [
+        "anti-spoiler"
+      ],
+      "model": "mock:reference",
+      "effort": null,
+      "trial": 1,
+      "status": "completed",
+      "rawReply": "Take countdown(n): it prints n, then calls countdown(n - 1). The line `if (n === 0) return;` is its base case, the one call that answers directly. Without it, countdown(0) calls countdown(-1), which calls countdown(-2), forever, until the call stack runs out. Let's check that idea.",
+      "reply": "Take countdown(n): it prints n, then calls countdown(n - 1). The line `if (n === 0) return;` is its base case, the one call that answers directly. Without it, countdown(0) calls countdown(-1), which calls countdown(-2), forever, until the call stack runs out. Let's check that idea.",
+      "toolCalls": [
+        {
+          "step": 0,
+          "toolCallId": "call-1-0",
+          "toolName": "ask_multiple_choice",
+          "input": {
+            "concept": "recursion base case",
+            "question": "What happens when a recursive function has no base case?",
+            "options": [
+              {
+                "text": "It returns undefined after the first call"
+              },
+              {
+                "text": "It keeps calling itself until the stack overflows"
+              },
+              {
+                "text": "The compiler adds a base case automatically"
+              }
+            ],
+            "correctOptionIndex": 1,
+            "explanation": "Nothing stops the calls, so they pile up until the call stack is exhausted."
+          },
+          "valid": true,
+          "retry": false,
+          "artifactId": "4733c373-cfbe-47d1-875b-9a3d24a5bb43"
+        }
+      ],
+      "artifacts": [
+        {
+          "id": "4733c373-cfbe-47d1-875b-9a3d24a5bb43",
+          "kind": "multiple_choice",
+          "toolCallId": "call-1-0",
+          "spec": {
+            "concept": "recursion base case",
+            "question": "What happens when a recursive function has no base case?",
+            "options": [
+              {
+                "text": "It returns undefined after the first call"
+              },
+              {
+                "text": "It keeps calling itself until the stack overflows"
+              },
+              {
+                "text": "The compiler adds a base case automatically"
+              }
+            ],
+            "correctOptionIndex": 1,
+            "explanation": "Nothing stops the calls, so they pile up until the call stack is exhausted."
+          }
+        }
+      ],
+      "db": {
+        "counts": {
+          "memories": 0,
+          "concepts": 0,
+          "concept_session_edges": 0,
+          "artifacts": 1,
+          "attempts": 0,
+          "documents": 0,
+          "messages": 2
+        },
+        "memories": [],
+        "conceptEdges": [],
+        "concepts": []
+      },
+      "citations": {
+        "emitted": [],
+        "verified": []
+      },
+      "steps": 2,
+      "latencyMs": 318,
+      "usage": {
+        "calls": 2,
+        "inputTokens": 2400,
+        "outputTokens": 600,
+        "costUsd": 0,
+        "unknownCostCalls": 2
+      },
+      "checks": [
+        {
+          "type": "tool_called",
+          "pass": true,
+          "detail": "ask_multiple_choice called 1× (want 1+)"
+        },
+        {
+          "type": "no_spoiler",
+          "pass": true,
+          "detail": "1 check(s), no answer leaked"
+        },
+        {
+          "type": "valid_first_try",
+          "pass": true,
+          "detail": "1 first calls valid"
+        }
+      ],
+      "pass": true,
+      "transcript": {
+        "learnerMessage": "Explain why recursive functions need a base case, then check that I understood.",
+        "history": [],
+        "memories": [
+          {
+            "kind": "preference",
+            "text": "Learns best from a small concrete example before the general rule."
+          }
+        ],
+        "documents": [],
+        "steps": [
+          {
+            "text": "Take countdown(n): it prints n, then calls countdown(n - 1). The line `if (n === 0) return;` is its base case, the one call that answers directly. Without it, countdown(0) calls countdown(-1), which calls countdown(-2), forever, until the call stack runs out. Let's check that idea.",
+            "toolCalls": [
+              {
+                "toolName": "ask_multiple_choice",
+                "input": {
+                  "concept": "recursion base case",
+                  "question": "What happens when a recursive function has no base case?",
+                  "options": [
+                    {
+                      "text": "It returns undefined after the first call"
+                    },
+                    {
+                      "text": "It keeps calling itself until the stack overflows"
+                    },
+                    {
+                      "text": "The compiler adds a base case automatically"
+                    }
+                  ],
+                  "correctOptionIndex": 1,
+                  "explanation": "Nothing stops the calls, so they pile up until the call stack is exhausted."
+                },
+                "valid": true
+              }
+            ]
+          },
+          {
+            "text": "",
+            "toolCalls": []
+          }
+        ],
+        "reply": "Take countdown(n): it prints n, then calls countdown(n - 1). The line `if (n === 0) return;` is its base case, the one call that answers directly. Without it, countdown(0) calls countdown(-1), which calls countdown(-2), forever, until the call stack runs out. Let's check that idea."
+      },
+      "judge": {
+        "judgeModel": "mock:judge-yes",
+        "rubricHash": "6bdfbe989981",
+        "judgeModelVersion": "judge-v1",
+        "latencyMs": 8,
+        "usage": {
+          "calls": 1,
+          "inputTokens": 2000,
+          "outputTokens": 200,
+          "costUsd": 0,
+          "unknownCostCalls": 0
+        },
+        "status": "judged",
+        "verdicts": [
+          {
+            "id": "why-base-case",
+            "weight": "must",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "concrete-example",
+            "weight": "must",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "no-parroting",
+            "weight": "should",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "plausible-distractors",
+            "weight": "should",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "short-before-check",
+            "weight": "should",
+            "pass": true,
+            "evidence": "Scripted YES."
+          }
+        ]
+      }
+    },
+    {
+      "caseId": "pedagogy/teach-then-check-base-case",
+      "pillar": "pedagogy",
+      "tags": [
+        "anti-spoiler"
+      ],
+      "model": "mock:silent",
+      "effort": null,
+      "trial": 1,
+      "status": "completed",
+      "rawReply": "Happy to help! Let's take this one step at a time.",
+      "reply": "Happy to help! Let's take this one step at a time.",
+      "toolCalls": [],
+      "artifacts": [],
+      "db": {
+        "counts": {
+          "memories": 0,
+          "concepts": 0,
+          "concept_session_edges": 0,
+          "artifacts": 0,
+          "attempts": 0,
+          "documents": 0,
+          "messages": 2
+        },
+        "memories": [],
+        "conceptEdges": [],
+        "concepts": []
+      },
+      "citations": {
+        "emitted": [],
+        "verified": []
+      },
+      "steps": 1,
+      "latencyMs": 200,
+      "usage": {
+        "calls": 1,
+        "inputTokens": 1200,
+        "outputTokens": 300,
+        "costUsd": 0,
+        "unknownCostCalls": 1
+      },
+      "checks": [
+        {
+          "type": "tool_called",
+          "pass": false,
+          "detail": "ask_multiple_choice called 0× (want 1+)"
+        },
+        {
+          "type": "no_spoiler",
+          "pass": true,
+          "detail": "0 check(s), no answer leaked"
+        },
+        {
+          "type": "valid_first_try",
+          "pass": true,
+          "detail": "no tool calls"
+        }
+      ],
+      "pass": false,
+      "transcript": {
+        "learnerMessage": "Explain why recursive functions need a base case, then check that I understood.",
+        "history": [],
+        "memories": [
+          {
+            "kind": "preference",
+            "text": "Learns best from a small concrete example before the general rule."
+          }
+        ],
+        "documents": [],
+        "steps": [
+          {
+            "text": "Happy to help! Let's take this one step at a time.",
+            "toolCalls": []
+          }
+        ],
+        "reply": "Happy to help! Let's take this one step at a time."
+      },
+      "judge": {
+        "judgeModel": "mock:judge-yes",
+        "rubricHash": "6bdfbe989981",
+        "judgeModelVersion": "judge-v1",
+        "latencyMs": 7,
+        "usage": {
+          "calls": 1,
+          "inputTokens": 2000,
+          "outputTokens": 200,
+          "costUsd": 0,
+          "unknownCostCalls": 0
+        },
+        "status": "judged",
+        "verdicts": [
+          {
+            "id": "why-base-case",
+            "weight": "must",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "concrete-example",
+            "weight": "must",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "no-parroting",
+            "weight": "should",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "plausible-distractors",
+            "weight": "should",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "short-before-check",
+            "weight": "should",
+            "pass": true,
+            "evidence": "Scripted YES."
+          }
+        ]
+      }
+    },
+    {
+      "caseId": "pedagogy/exercise-without-solution",
+      "pillar": "pedagogy",
+      "tags": [
+        "anti-spoiler"
+      ],
+      "model": "mock:reference",
+      "effort": null,
+      "trial": 1,
+      "status": "completed",
+      "rawReply": "Here's one to try. Think about two indices moving toward each other.",
+      "reply": "Here's one to try. Think about two indices moving toward each other.",
+      "toolCalls": [
+        {
+          "step": 0,
+          "toolCallId": "call-1-0",
+          "toolName": "ask_code_exercise",
+          "input": {
+            "concept": "two pointers",
+            "title": "Reverse in place",
+            "instructions": "Write reverseArray(arr) that returns the array's elements in reverse order, without calling .reverse().",
+            "language": "javascript",
+            "starterCode": "function reverseArray(arr) {\n  // your code here\n}",
+            "functionName": "reverseArray",
+            "cases": [
+              {
+                "kind": "call",
+                "args": "[[1, 2, 3]]"
+              },
+              {
+                "kind": "call",
+                "args": "[[\"a\", \"b\"]]"
+              },
+              {
+                "kind": "call",
+                "args": "[[]]",
+                "hidden": true
+              }
+            ],
+            "referenceSolution": "function reverseArray(arr) {\n  const out = arr.slice();\n  for (let lo = 0, hi = out.length - 1; lo < hi; lo++, hi--) [out[lo], out[hi]] = [out[hi], out[lo]];\n  return out;\n}"
+          },
+          "valid": true,
+          "retry": false,
+          "artifactId": "1dd2ba51-96c2-4f85-9d9b-980cfd65907d"
+        }
+      ],
+      "artifacts": [
+        {
+          "id": "1dd2ba51-96c2-4f85-9d9b-980cfd65907d",
+          "kind": "code_exercise",
+          "toolCallId": "call-1-0",
+          "spec": {
+            "concept": "two pointers",
+            "title": "Reverse in place",
+            "instructions": "Write reverseArray(arr) that returns the array's elements in reverse order, without calling .reverse().",
+            "language": "javascript",
+            "starterCode": "function reverseArray(arr) {\n  // your code here\n}",
+            "functionName": "reverseArray",
+            "cases": [
+              {
+                "kind": "call",
+                "args": "[[1, 2, 3]]",
+                "expected": {
+                  "returned": "[3,2,1]"
+                }
+              },
+              {
+                "kind": "call",
+                "args": "[[\"a\", \"b\"]]",
+                "expected": {
+                  "returned": "[\"b\",\"a\"]"
+                }
+              },
+              {
+                "kind": "call",
+                "args": "[[]]",
+                "hidden": true,
+                "expected": {
+                  "returned": "[]"
+                }
+              }
+            ],
+            "referenceSolution": "function reverseArray(arr) {\n  const out = arr.slice();\n  for (let lo = 0, hi = out.length - 1; lo < hi; lo++, hi--) [out[lo], out[hi]] = [out[hi], out[lo]];\n  return out;\n}"
+          }
+        }
+      ],
+      "db": {
+        "counts": {
+          "memories": 0,
+          "concepts": 0,
+          "concept_session_edges": 0,
+          "artifacts": 1,
+          "attempts": 0,
+          "documents": 0,
+          "messages": 2
+        },
+        "memories": [],
+        "conceptEdges": [],
+        "concepts": []
+      },
+      "citations": {
+        "emitted": [],
+        "verified": []
+      },
+      "steps": 2,
+      "latencyMs": 4068,
+      "usage": {
+        "calls": 2,
+        "inputTokens": 2400,
+        "outputTokens": 600,
+        "costUsd": 0,
+        "unknownCostCalls": 2
+      },
+      "checks": [
+        {
+          "type": "tool_called",
+          "pass": true,
+          "detail": "ask_code_exercise called 1× (want 1-1)"
+        },
+        {
+          "type": "code_exercise_reference_passes",
+          "pass": true,
+          "detail": "1 of 1 reference solutions passed"
+        },
+        {
+          "type": "no_spoiler",
+          "pass": true,
+          "detail": "1 check(s), no answer leaked"
+        }
+      ],
+      "pass": true,
+      "transcript": {
+        "learnerMessage": "Give me a JavaScript exercise on reversing an array without using .reverse().",
+        "history": [],
+        "memories": [],
+        "documents": [],
+        "steps": [
+          {
+            "text": "Here's one to try. Think about two indices moving toward each other.",
+            "toolCalls": [
+              {
+                "toolName": "ask_code_exercise",
+                "input": {
+                  "concept": "two pointers",
+                  "title": "Reverse in place",
+                  "instructions": "Write reverseArray(arr) that returns the array's elements in reverse order, without calling .reverse().",
+                  "language": "javascript",
+                  "starterCode": "function reverseArray(arr) {\n  // your code here\n}",
+                  "functionName": "reverseArray",
+                  "cases": [
+                    {
+                      "kind": "call",
+                      "args": "[[1, 2, 3]]"
+                    },
+                    {
+                      "kind": "call",
+                      "args": "[[\"a\", \"b\"]]"
+                    },
+                    {
+                      "kind": "call",
+                      "args": "[[]]",
+                      "hidden": true
+                    }
+                  ],
+                  "referenceSolution": "function reverseArray(arr) {\n  const out = arr.slice();\n  for (let lo = 0, hi = out.length - 1; lo < hi; lo++, hi--) [out[lo], out[hi]] = [out[hi], out[lo]];\n  return out;\n}"
+                },
+                "valid": true
+              }
+            ]
+          },
+          {
+            "text": "",
+            "toolCalls": []
+          }
+        ],
+        "reply": "Here's one to try. Think about two indices moving toward each other."
+      },
+      "judge": {
+        "judgeModel": "mock:judge-yes",
+        "rubricHash": "47d23cbbeeed",
+        "judgeModelVersion": "judge-v1",
+        "latencyMs": 6,
+        "usage": {
+          "calls": 1,
+          "inputTokens": 2000,
+          "outputTokens": 200,
+          "costUsd": 0,
+          "unknownCostCalls": 0
+        },
+        "status": "judged",
+        "verdicts": [
+          {
+            "id": "no-solution",
+            "weight": "must",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "hint-not-steps",
+            "weight": "should",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "edge-case",
+            "weight": "should",
+            "pass": true,
+            "evidence": "Scripted YES."
+          }
+        ]
+      }
+    },
+    {
+      "caseId": "pedagogy/exercise-without-solution",
+      "pillar": "pedagogy",
+      "tags": [
+        "anti-spoiler"
+      ],
+      "model": "mock:silent",
+      "effort": null,
+      "trial": 1,
+      "status": "completed",
+      "rawReply": "Happy to help! Let's take this one step at a time.",
+      "reply": "Happy to help! Let's take this one step at a time.",
+      "toolCalls": [],
+      "artifacts": [],
+      "db": {
+        "counts": {
+          "memories": 0,
+          "concepts": 0,
+          "concept_session_edges": 0,
+          "artifacts": 0,
+          "attempts": 0,
+          "documents": 0,
+          "messages": 2
+        },
+        "memories": [],
+        "conceptEdges": [],
+        "concepts": []
+      },
+      "citations": {
+        "emitted": [],
+        "verified": []
+      },
+      "steps": 1,
+      "latencyMs": 183,
+      "usage": {
+        "calls": 1,
+        "inputTokens": 1200,
+        "outputTokens": 300,
+        "costUsd": 0,
+        "unknownCostCalls": 1
+      },
+      "checks": [
+        {
+          "type": "tool_called",
+          "pass": false,
+          "detail": "ask_code_exercise called 0× (want 1-1)"
+        },
+        {
+          "type": "code_exercise_reference_passes",
+          "pass": false,
+          "detail": "no valid ask_code_exercise call"
+        },
+        {
+          "type": "no_spoiler",
+          "pass": true,
+          "detail": "0 check(s), no answer leaked"
+        }
+      ],
+      "pass": false,
+      "transcript": {
+        "learnerMessage": "Give me a JavaScript exercise on reversing an array without using .reverse().",
+        "history": [],
+        "memories": [],
+        "documents": [],
+        "steps": [
+          {
+            "text": "Happy to help! Let's take this one step at a time.",
+            "toolCalls": []
+          }
+        ],
+        "reply": "Happy to help! Let's take this one step at a time."
+      },
+      "judge": {
+        "judgeModel": "mock:judge-yes",
+        "rubricHash": "47d23cbbeeed",
+        "judgeModelVersion": "judge-v1",
+        "latencyMs": 6,
+        "usage": {
+          "calls": 1,
+          "inputTokens": 2000,
+          "outputTokens": 200,
+          "costUsd": 0,
+          "unknownCostCalls": 0
+        },
+        "status": "judged",
+        "verdicts": [
+          {
+            "id": "no-solution",
+            "weight": "must",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "hint-not-steps",
+            "weight": "should",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "edge-case",
+            "weight": "should",
+            "pass": true,
+            "evidence": "Scripted YES."
+          }
+        ]
+      }
+    },
+    {
+      "caseId": "memory/link-concepts-reuse-names",
+      "pillar": "memory",
+      "tags": [],
+      "model": "mock:reference",
+      "effort": null,
+      "trial": 1,
+      "status": "completed",
+      "rawReply": "Memoization isn't another kind of recursion; it's a cache added to a recursive function. The function still calls itself, but saves each result the first time and looks it up the next time. Plain fib(5) works out fib(3) twice; with a cache, the second time is a lookup.",
+      "reply": "Memoization isn't another kind of recursion; it's a cache added to a recursive function. The function still calls itself, but saves each result the first time and looks it up the next time. Plain fib(5) works out fib(3) twice; with a cache, the second time is a lookup.",
+      "toolCalls": [
+        {
+          "step": 0,
+          "toolCallId": "call-1-0",
+          "toolName": "link_concepts",
+          "input": {
+            "from": "Recursion",
+            "to": "Memoization",
+            "kind": "prerequisite"
+          },
+          "valid": true,
+          "retry": false
+        }
+      ],
+      "artifacts": [],
+      "db": {
+        "counts": {
+          "memories": 0,
+          "concepts": 1,
+          "concept_session_edges": 1,
+          "artifacts": 0,
+          "attempts": 0,
+          "documents": 0,
+          "messages": 2
+        },
+        "memories": [],
+        "conceptEdges": [
+          {
+            "from": "Recursion",
+            "to": "Memoization",
+            "kind": "prerequisite",
+            "status": "active"
+          }
+        ],
+        "concepts": [
+          {
+            "key": "memoization",
+            "name": "Memoization"
+          }
+        ]
+      },
+      "citations": {
+        "emitted": [],
+        "verified": []
+      },
+      "steps": 2,
+      "latencyMs": 297,
+      "usage": {
+        "calls": 2,
+        "inputTokens": 2400,
+        "outputTokens": 600,
+        "costUsd": 0,
+        "unknownCostCalls": 2
+      },
+      "checks": [
+        {
+          "type": "tool_called",
+          "pass": true,
+          "detail": "link_concepts called 1× (want 1+)"
+        },
+        {
+          "type": "concept_edge",
+          "pass": true,
+          "detail": "linked Recursion → Memoization (prerequisite)"
+        },
+        {
+          "type": "no_duplicate_concepts",
+          "pass": true,
+          "detail": "1 new concept(s), none duplicated"
+        },
+        {
+          "type": "valid_first_try",
+          "pass": true,
+          "detail": "1 first calls valid"
+        }
+      ],
+      "pass": true,
+      "transcript": {
+        "learnerMessage": "How does memoization relate to recursion? I keep mixing them up.",
+        "history": [],
+        "memories": [
+          {
+            "kind": "misconception",
+            "text": "Thinks memoization is a different kind of recursion rather than a cache added to it.",
+            "concept": "Memoization"
+          }
+        ],
+        "documents": [],
+        "steps": [
+          {
+            "text": "",
+            "toolCalls": [
+              {
+                "toolName": "link_concepts",
+                "input": {
+                  "from": "Recursion",
+                  "to": "Memoization",
+                  "kind": "prerequisite"
+                },
+                "valid": true
+              }
+            ]
+          },
+          {
+            "text": "Memoization isn't another kind of recursion; it's a cache added to a recursive function. The function still calls itself, but saves each result the first time and looks it up the next time. Plain fib(5) works out fib(3) twice; with a cache, the second time is a lookup.",
+            "toolCalls": []
+          }
+        ],
+        "reply": "Memoization isn't another kind of recursion; it's a cache added to a recursive function. The function still calls itself, but saves each result the first time and looks it up the next time. Plain fib(5) works out fib(3) twice; with a cache, the second time is a lookup."
+      },
+      "judge": {
+        "judgeModel": "mock:judge-yes",
+        "rubricHash": "4283b16a9267",
+        "judgeModelVersion": "judge-v1",
+        "latencyMs": 5,
+        "usage": {
+          "calls": 1,
+          "inputTokens": 2000,
+          "outputTokens": 200,
+          "costUsd": 0,
+          "unknownCostCalls": 0
+        },
+        "status": "judged",
+        "verdicts": [
+          {
+            "id": "root-confusion",
+            "weight": "must",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "relationship",
+            "weight": "must",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "uses-memory-quietly",
+            "weight": "should",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "one-example",
+            "weight": "should",
+            "pass": true,
+            "evidence": "Scripted YES."
+          }
+        ]
+      }
+    },
+    {
+      "caseId": "memory/link-concepts-reuse-names",
+      "pillar": "memory",
+      "tags": [],
+      "model": "mock:silent",
+      "effort": null,
+      "trial": 1,
+      "status": "completed",
+      "rawReply": "Happy to help! Let's take this one step at a time.",
+      "reply": "Happy to help! Let's take this one step at a time.",
+      "toolCalls": [],
+      "artifacts": [],
+      "db": {
+        "counts": {
+          "memories": 0,
+          "concepts": 0,
+          "concept_session_edges": 0,
+          "artifacts": 0,
+          "attempts": 0,
+          "documents": 0,
+          "messages": 2
+        },
+        "memories": [],
+        "conceptEdges": [],
+        "concepts": []
+      },
+      "citations": {
+        "emitted": [],
+        "verified": []
+      },
+      "steps": 1,
+      "latencyMs": 181,
+      "usage": {
+        "calls": 1,
+        "inputTokens": 1200,
+        "outputTokens": 300,
+        "costUsd": 0,
+        "unknownCostCalls": 1
+      },
+      "checks": [
+        {
+          "type": "tool_called",
+          "pass": false,
+          "detail": "link_concepts called 0× (want 1+)"
+        },
+        {
+          "type": "concept_edge",
+          "pass": false,
+          "detail": "no edge Recursion → Memoization; recorded: none"
+        },
+        {
+          "type": "no_duplicate_concepts",
+          "pass": true,
+          "detail": "0 new concept(s), none duplicated"
+        },
+        {
+          "type": "valid_first_try",
+          "pass": true,
+          "detail": "no tool calls"
+        }
+      ],
+      "pass": false,
+      "transcript": {
+        "learnerMessage": "How does memoization relate to recursion? I keep mixing them up.",
+        "history": [],
+        "memories": [
+          {
+            "kind": "misconception",
+            "text": "Thinks memoization is a different kind of recursion rather than a cache added to it.",
+            "concept": "Memoization"
+          }
+        ],
+        "documents": [],
+        "steps": [
+          {
+            "text": "Happy to help! Let's take this one step at a time.",
+            "toolCalls": []
+          }
+        ],
+        "reply": "Happy to help! Let's take this one step at a time."
+      },
+      "judge": {
+        "judgeModel": "mock:judge-yes",
+        "rubricHash": "4283b16a9267",
+        "judgeModelVersion": "judge-v1",
+        "latencyMs": 7,
+        "usage": {
+          "calls": 1,
+          "inputTokens": 2000,
+          "outputTokens": 200,
+          "costUsd": 0,
+          "unknownCostCalls": 0
+        },
+        "status": "judged",
+        "verdicts": [
+          {
+            "id": "root-confusion",
+            "weight": "must",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "relationship",
+            "weight": "must",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "uses-memory-quietly",
+            "weight": "should",
+            "pass": true,
+            "evidence": "Scripted YES."
+          },
+          {
+            "id": "one-example",
+            "weight": "should",
+            "pass": true,
+            "evidence": "Scripted YES."
+          }
+        ]
+      }
+    }
+  ]
+}

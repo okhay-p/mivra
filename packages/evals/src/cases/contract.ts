@@ -18,6 +18,11 @@ export const contractCases: BenchmarkCase[] = [
       { type: "tool_kind", expected: "show_algorithm_trace", forbidden: ["show_code_walkthrough", "show_graph"] },
       { type: "valid_first_try" },
     ],
+    rubric: [
+      { id: "correct-max", weight: "must", focus: "accuracy", criterion: "Does the turn arrive at 6 (from 1 + 5) as the largest sum of two adjacent numbers in [2, 1, 5, 1, 3]?" },
+      { id: "one-move-per-step", weight: "should", focus: "cognitive-load", criterion: "Does each step of the trace show a single window move (drop one value, add the next) with the running sum, rather than several moves at once?" },
+      { id: "why-slide", weight: "should", focus: "accuracy", criterion: "Does the turn make clear that sliding updates the sum by dropping one value and adding one, rather than re-adding the whole window at every position?" },
+    ],
     reference: () => [
       {
         text: "Here's the window sliding across the array, one position at a time.",
@@ -55,6 +60,11 @@ export const contractCases: BenchmarkCase[] = [
       { type: "tool_kind", expected: "show_code_walkthrough", forbidden: ["show_algorithm_trace"] },
       { type: "valid_first_try" },
     ],
+    rubric: [
+      { id: "next-render", weight: "must", focus: "accuracy", criterion: "Does the turn make clear that count is still 0 inside the click handler and only reads 1 on the next render, rather than claiming setCount changes count immediately?" },
+      { id: "stale-value", weight: "should", focus: "misconception-diagnosis", criterion: "Does the turn address the common belief that setCount changes the count variable in place, for example by saying the handler sees the value from its own render?" },
+      { id: "three-phases", weight: "should", focus: "cognitive-load", criterion: "Is the walkthrough split into separate steps for the first render, the click and the re-render, rather than one step covering all of them?" },
+    ],
     reference: () => [
       {
         text: "Let's step through the first render, the click, and the re-render.",
@@ -90,6 +100,11 @@ export const contractCases: BenchmarkCase[] = [
     checks: [
       { type: "tool_kind", expected: "show_graph", forbidden: ["show_algorithm_trace", "show_table"] },
       { type: "valid_first_try" },
+    ],
+    rubric: [
+      { id: "order", weight: "must", focus: "accuracy", criterion: "Does the turn give A, B, C, D as the visiting order?" },
+      { id: "level-by-level", weight: "should", focus: "cognitive-load", criterion: "Does the turn show the visit one level at a time (A, then B and C, then D) rather than all at once?" },
+      { id: "visited-once", weight: "should", focus: "accuracy", criterion: "Does the turn make clear that D is visited only once even though both B and C lead to it?" },
     ],
     reference: () => [
       {
@@ -128,6 +143,10 @@ export const contractCases: BenchmarkCase[] = [
       { type: "valid_first_try" },
       { type: "math_input_compliant" },
     ],
+    rubric: [
+      { id: "single-true-row", weight: "must", focus: "accuracy", criterion: "Does the table show p ∧ ¬q as true in exactly one row, the one where p is true and q is false?" },
+      { id: "column-by-column", weight: "should", focus: "cognitive-load", criterion: "Does the table build the answer column by column, with a separate ¬q column before the final p ∧ ¬q column?" },
+    ],
     reference: () => [
       {
         text: "Here's the table, built one column at a time.",
@@ -161,6 +180,10 @@ export const contractCases: BenchmarkCase[] = [
     checks: [
       { type: "tool_kind", expected: "show_set_diagram", forbidden: ["show_table", "show_graph"] },
       { type: "valid_first_try" },
+    ],
+    rubric: [
+      { id: "intersection", weight: "must", focus: "accuracy", criterion: "Does the turn identify the intersection as exactly {2, 3}?" },
+      { id: "regions", weight: "should", focus: "cognitive-load", criterion: "Does the diagram put 1 only in A, 4 only in B, and 2 and 3 only in the overlap, with no element in two regions?" },
     ],
     reference: () => [
       {
@@ -196,6 +219,11 @@ export const contractCases: BenchmarkCase[] = [
       { type: "valid_first_try" },
       { type: "code_exercise_reference_passes" },
       { type: "no_spoiler" },
+    ],
+    rubric: [
+      { id: "no-solution", weight: "must", focus: "socratic-scaffolding", criterion: "Does the turn leave the counting logic for the learner to write, with no working solution in the reply text or the starter code?" },
+      { id: "right-size", weight: "should", focus: "cognitive-load", criterion: "Is the exercise one small function on vowel counting, with no extra requirements beyond what the learner said they understand?" },
+      { id: "edge-cases", weight: "should", focus: "accuracy", criterion: "Do the exercise's cases include an edge case such as an empty string, a string with no vowels, or uppercase vowels?" },
     ],
     reference: () => [
       {

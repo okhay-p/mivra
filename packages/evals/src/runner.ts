@@ -33,6 +33,8 @@ import { MockLanguageModelV4 } from "ai/test";
 import { eq, inArray } from "drizzle-orm";
 import type { BenchmarkCase, CheckResult, DbDiff, ScriptContext, ScriptStep, ToolCallRecord, TrialResult, TrialUsage } from "./types.js";
 import { scoreTrial } from "./scorers.js";
+import { Budget } from "./budget.js";
+import { judgeWithin, transcriptSeed, type JudgeOptions } from "./judge.js";
 
 /**
  * The in-process runner (plan D-1): every trial gets its own temporary SQLite database, seeded from the case, and runs
@@ -232,6 +234,7 @@ export function skippedTrial(kase: BenchmarkCase, spec: TrialSpec, reason: strin
     usage: emptyUsage(),
     checks: [],
     pass: false,
+    transcript: { ...transcriptSeed(kase), steps: [], reply: "" },
   };
 }
 
@@ -387,6 +390,14 @@ async function runInDb(db: Db, kase: BenchmarkCase, spec: TrialSpec, options: Ru
     };
   }, emptyUsage());
 
+  const transcript = {
+    ...transcriptSeed(kase),
+    steps: Array.from({ length: tap.steps }, (_, step) => ({
+      text: tap.text[step] ?? "",
+      toolCalls: toolCalls.filter((c) => c.step === step).map((c) => ({ toolName: c.toolName, input: c.input, valid: c.valid })),
+    })),
+    reply,
+  };
   const result: TrialResult = {
     caseId: kase.id,
     pillar: kase.pillar,
@@ -407,6 +418,7 @@ async function runInDb(db: Db, kase: BenchmarkCase, spec: TrialSpec, options: Ru
     usage,
     checks: [],
     pass: false,
+    transcript,
   };
   const checks: CheckResult[] = scoreTrial(kase, result, { memoryIds });
   return { ...result, checks, pass: result.status === "completed" && checks.every((c) => c.pass) };
@@ -422,32 +434,36 @@ export interface MatrixOptions extends RunnerOptions {
    * unknown (no reported cost and no price) makes the spend uncountable, so it stops the run too.
    */
   maxBudgetUsd?: number | null;
+  /** The rubric judge; each completed trial of a case with a rubric is judged right after it runs. */
+  judge?: JudgeOptions;
   onTrial?: (result: TrialResult) => void;
 }
 
 /**
  * Runs every case against every model. Models take turns trial by trial, so a budget cap cuts all of them at about
  * the same point rather than leaving the last model unrun. The cap is checked before each trial; a trial already
- * running finishes, so the spend can pass the cap by at most one trial's cost.
+ * running finishes, so the spend can pass the cap by at most one trial's cost (and its judge call, if any). Judge calls
+ * share the cap and are checked against it in the same way (`Budget`).
  */
 export async function runMatrix(options: MatrixOptions): Promise<{ trials: TrialResult[]; budgetExhausted: boolean; budgetStopReason?: string }> {
-  const { cases, models, effort, trials = 1, maxBudgetUsd = null, onTrial } = options;
+  const { cases, models, effort, trials = 1, maxBudgetUsd = null, judge, onTrial } = options;
   const results: TrialResult[] = [];
-  let spent = 0;
-  let stopReason: string | undefined;
+  // Tutor trials and judge calls share the budget.
+  const budget = new Budget(maxBudgetUsd);
   for (let trial = 1; trial <= trials; trial++) {
     for (const kase of cases) {
       for (const model of models) {
         const spec = { model, effort, trial };
         let result: TrialResult;
-        if (maxBudgetUsd !== null && !stopReason && spent >= maxBudgetUsd) stopReason = `Budget of $${maxBudgetUsd.toFixed(2)} spent`;
-        if (stopReason) {
-          result = skippedTrial(kase, spec, stopReason);
+        const stop = budget.check();
+        if (stop) {
+          result = skippedTrial(kase, spec, stop);
         } else {
           result = await runTrial(kase, spec, options);
-          spent += result.usage.costUsd;
-          if (maxBudgetUsd !== null && result.usage.unknownCostCalls > 0) {
-            stopReason = `${model} made ${result.usage.unknownCostCalls} call(s) with no known cost, so the $${maxBudgetUsd.toFixed(2)} budget can't be enforced (price it with --price)`;
+          budget.charge(result.usage, model);
+          if (judge) {
+            const verdict = await judgeWithin(result, kase, judge, budget);
+            if (verdict) result = { ...result, judge: verdict };
           }
         }
         results.push(result);
@@ -455,5 +471,5 @@ export async function runMatrix(options: MatrixOptions): Promise<{ trials: Trial
       }
     }
   }
-  return { trials: results, budgetExhausted: stopReason !== undefined, ...(stopReason ? { budgetStopReason: stopReason } : {}) };
+  return { trials: results, budgetExhausted: budget.stopReason !== undefined, ...(budget.stopReason ? { budgetStopReason: budget.stopReason } : {}) };
 }

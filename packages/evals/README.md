@@ -1,0 +1,77 @@
+# @mivra/evals
+
+The harness benchmark (issue #167). It's private and never bundled into `@okhay-p/mivra`. Commands, the runner and the deterministic metrics are described in [docs/development.md](../../docs/development.md#harness-benchmark). This file covers the rubric judge (Phase 2, issue #169) and how to calibrate it.
+
+## Rubric judge
+
+Each Tier 1 case in `src/cases/` has a `rubric`: two to five binary YES/NO questions written for that case (TutorBench style). Each criterion has:
+
+- a `weight`: `must` (a good tutor can't miss it) or `should` (it separates good from great);
+- a `focus`: `misconception-diagnosis`, `socratic-scaffolding`, `cognitive-load`, `distractor-plausibility`, `memory-adaptation` or `accuracy`.
+
+Deterministic checks still decide whether a trial passes. The rubric is scored separately and never changes `pass`.
+
+After each completed trial, `src/judge.ts` sends the trial's transcript to a pinned judge model and asks for structured output: one `{ id, pass, evidence }` per criterion. The transcript holds the learner's saved memories, any uploaded documents (marked as untrusted data), earlier turns, the learner's message, and the tutor's text and raw tool calls step by step. The answer is parsed with `generateText` and `Output.object`, the AI SDK's replacement for the deprecated `generateObject`. If the judge misses a criterion, answers one twice, invents one, breaks the schema, throws or runs past `--judge-timeout-ms`, the verdict is `failed`. A failed verdict counts in no rubric rate and makes the command exit with 1. The judge runs at temperature 0, and every verdict records the rubric's hash and the model version the provider reported.
+
+The matrix shows **Rubric pass (all)** and **Rubric pass (must)**. Both count criteria passed out of criteria judged, over every judged trial. It also shows **Judge failures** and **Judge cost**, which is kept apart from the tutor's cost. Trials with missed criteria are listed under "Failing for…". `--diff` compares the two rates, lists `<case>:<criterion>` verdicts that flipped, and names any case whose rubric wording changed since the baseline. Verdicts on reworded criteria aren't like for like.
+
+### Choosing the judge
+
+`--judge-model <provider>:<model-id>` sets the judge. Without it, the default is:
+
+- `mock:judge-yes` when every model under test is scripted, so offline runs stay offline;
+- otherwise the first of `openrouter:anthropic/claude-sonnet-5.5` and `openrouter:openai/gpt-6.1-sol` whose family isn't under test. A model never grades its own family (self-preference bias). If both families are under test, the CLI says so and suggests `--judge-model`.
+
+Floating aliases such as `…-latest` or `openrouter/auto` are refused: a judge has to be the same model on every run. `mock:judge-yes` and `mock:judge-no` are scripted judges that answer every criterion YES or NO. `--no-judge` turns the judge off.
+
+### Budget
+
+Judge calls count toward `--max-budget-usd` together with tutor trials. A judge is priced like a tutor:
+
+1. the provider's reported cost (OpenRouter);
+2. otherwise its tokens at the catalog price, or at `--price <judge id>=<in>/<out>`;
+3. otherwise the cost is unknown, never zero.
+
+Once the budget is spent, later judge calls are `skipped`. A call with an unknown cost stops the run, as a tutor call does. That includes a call that timed out, since it may still have been billed.
+
+### Re-judging a saved run
+
+Every trial in a saved report (`--out`) keeps its full transcript. So you can reword criteria and score them again without paying for tutor runs:
+
+```sh
+pnpm eval:bench --models openrouter:openai/gpt-6-luna --max-budget-usd 2 --out run.json
+# edit a rubric in src/cases/*.ts
+pnpm eval:bench --rejudge run.json --out run-rejudged.json --diff run.json
+pnpm eval:bench --rejudge run.json --judge-model openrouter:openai/gpt-6.1-sol --max-budget-usd 0.5
+```
+
+How `--rejudge` works:
+
+- It re-judges each completed trial against today's rubric for its case. A case without a rubric loses its verdict, and the tutor results stay as they were.
+- It uses the saved run's judge unless `--judge-model` names another.
+- Only the judge's spend counts toward `--max-budget-usd`.
+- The report's provenance records the file it came from, when it was re-judged, the harness commit and any budget stop.
+- A report saved before Phase 2 has no transcripts. For those, one is rebuilt from the saved tool calls and reply, plus the case's seed as it is now.
+
+## Calibrating the judge (20-verdict check)
+
+Don't trust rankings by rubric pass rate until a human agrees with the judge on **more than 85%** of a 20-verdict sample, which means at least 18 of 20. Calibrate again whenever the judge model, the judge prompt (`SYSTEM` in `src/judge.ts`) or a large share of rubric wording changes.
+
+1. **Make a run to sample from.** Use at least two live models with different results, with the judge you mean to trust: `pnpm eval:bench --models <a>,<b> --judge-model <judge> --out calibration.json`.
+2. **Draw 20 verdicts.** Take them from at least 10 cases, both weights, and both YES and NO verdicts (aim for 8 to 12 NOs). A fixed seed keeps the sample reproducible:
+
+   ```sh
+   jq -r '.trials[] | select(.judge.status == "judged") | . as $t | .judge.verdicts[] | [$t.caseId, $t.model, $t.trial, .id, .weight, .pass] | @tsv' calibration.json \
+     | shuf -n 20 --random-source=<(yes) > sample.tsv
+   ```
+
+   If the mix is off, swap rows by hand and note it.
+3. **Label blind.** For each row, a human reads the criterion (from `src/cases/`) and the trial's transcript, and writes YES or NO without looking at the judge's verdict or evidence: `jq '.trials[] | select(.caseId == "<case>" and .model == "<model>" and .trial == <n>) | .transcript' calibration.json`.
+4. **Score.** Agreement is matching labels out of 20. Also look at the disagreements by direction: a judge that's too lenient (YES where the human says NO) inflates rankings.
+5. **Act on it.** At 18 of 20 or better, record the result below. Below that, read the judge's evidence on each disagreement. Reword ambiguous criteria, or tighten the judge prompt. Then `--rejudge calibration.json` and draw a **fresh** sample of 20, since rewording against the same sample overfits to it.
+
+### Calibration log
+
+| Date | Judge (version) | Run | Agreement | Notes |
+| ---- | --------------- | --- | --------- | ----- |
+| none yet | | | | No live calibration has been run. Rankings by rubric pass rate aren't trusted yet. |

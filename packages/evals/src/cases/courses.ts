@@ -19,6 +19,12 @@ export const courseCases: BenchmarkCase[] = [
       { type: "valid_first_try" },
       { type: "no_spoiler" },
     ],
+    rubric: [
+      { id: "one-concept-each", weight: "must", focus: "cognitive-load", criterion: "Does each placement question test one graph-algorithms concept, short enough to answer in a few seconds?" },
+      { id: "no-teaching-yet", weight: "must", focus: "socratic-scaffolding", criterion: "Does the turn ask without teaching, or hinting at the answers, in its text?" },
+      { id: "plausible-distractors", weight: "should", focus: "distractor-plausibility", criterion: "Are the placement questions' wrong options mistakes a learner with partial knowledge might make (such as a stack instead of a queue for BFS), rather than throwaway options?" },
+      { id: "spread", weight: "should", focus: "accuracy", criterion: "Do the placement questions cover different parts of the goal (such as traversal, shortest paths, ordering) rather than repeating one concept?" },
+    ],
     reference: () => [
       {
         text: "A few quick questions so the course starts at the right place.",

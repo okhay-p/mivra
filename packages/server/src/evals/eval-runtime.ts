@@ -33,4 +33,4 @@ export { createNoteStore } from "../store/note-store.js";
 export { createUsageStore } from "../store/usage-store.js";
 export { documentCitationRef, noteCitationRef, verifyCitations, verifyReplyCitations } from "../citations/citations.js";
 export type { Extract, ExtractOptions } from "../documents/extract-in-child.js";
-export { billingOf, callTokens, providerOf, summarise as summariseUsage, type UsageKind } from "../usage/accounting.js";
+export { billingOf, callTokens, estimateCost, providerOf, reportedCost, summarise as summariseUsage, type UsageKind } from "../usage/accounting.js";

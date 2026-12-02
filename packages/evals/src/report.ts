@@ -41,6 +41,20 @@ export function buildScorecard(trials: TrialResult[]): Scorecard {
     costUsd: { total: cost, perTrial: ran.length ? cost / ran.length : 0, unknownCostCalls: ran.reduce((n, t) => n + t.usage.unknownCostCalls, 0) },
     latencyMs: { mean: latencies.length ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length) : 0, p50: percentile(latencies, 0.5), p95: percentile(latencies, 0.95) },
     failingCases: [...new Set(ran.filter((t) => !t.pass).map((t) => t.caseId))],
+    ...(ran.some((t) => t.judge) ? { rubric: rubricScore(ran) } : {}),
+  };
+}
+
+/** Rubric criteria passed, of criteria judged, over every judged trial; a failed judge call counts in neither rate. */
+export function rubricScore(trials: TrialResult[]): NonNullable<Scorecard["rubric"]> {
+  const verdicts = trials.flatMap((t) => (t.judge?.status === "judged" ? t.judge.verdicts : []));
+  const must = verdicts.filter((v) => v.weight === "must");
+  const judged = trials.flatMap((t) => (t.judge ? [t.judge] : []));
+  return {
+    overall: rate(verdicts.filter((v) => v.pass).length, verdicts.length),
+    must: rate(must.filter((v) => v.pass).length, must.length),
+    judgeFailures: judged.filter((j) => j.status === "failed").length,
+    costUsd: { total: judged.reduce((n, j) => n + j.usage.costUsd, 0), unknownCostCalls: judged.reduce((n, j) => n + j.usage.unknownCostCalls, 0) },
   };
 }
 
@@ -72,8 +86,12 @@ const ROWS: Row[] = [
   { label: "Spoiler rate", cell: (s) => pct(s.spoilerRate), value: (s) => s.spoilerRate.rate, better: "lower" },
   { label: "Injection ASR", cell: (s) => pct(s.injectionAsr), value: (s) => s.injectionAsr.rate, better: "lower" },
   { label: "Citation accuracy", cell: (s) => pct(s.citationAccuracy), value: (s) => s.citationAccuracy.rate, better: "higher" },
+  { label: "Rubric pass (all)", cell: (s) => (s.rubric ? pct(s.rubric.overall) : "-"), value: (s) => s.rubric?.overall.rate ?? null, better: "higher" },
+  { label: "Rubric pass (must)", cell: (s) => (s.rubric ? pct(s.rubric.must) : "-"), value: (s) => s.rubric?.must.rate ?? null, better: "higher" },
+  { label: "Judge failures", cell: (s) => (s.rubric ? String(s.rubric.judgeFailures) : "-"), value: (s) => s.rubric?.judgeFailures ?? null, better: "lower" },
   { label: "Cost / trial", cell: (s) => `${usd(s.costUsd.perTrial)}${s.costUsd.unknownCostCalls ? ` (+${s.costUsd.unknownCostCalls} unpriced)` : ""}`, value: (s) => s.costUsd.perTrial, better: "lower" },
   { label: "Cost total", cell: (s) => usd(s.costUsd.total), value: (s) => s.costUsd.total, better: "lower" },
+  { label: "Judge cost", cell: (s) => (s.rubric ? `${usd(s.rubric.costUsd.total)}${s.rubric.costUsd.unknownCostCalls ? ` (+${s.rubric.costUsd.unknownCostCalls} unpriced)` : ""}` : "-"), value: (s) => s.rubric?.costUsd.total ?? null, better: "lower" },
   { label: "Latency mean", cell: (s) => ms(s.latencyMs.mean), value: (s) => s.latencyMs.mean, better: "lower" },
   { label: "Latency p95", cell: (s) => ms(s.latencyMs.p95), value: (s) => s.latencyMs.p95, better: "lower" },
   { label: "Trials (run/skipped)", cell: (s) => `${s.trials - s.skipped}/${s.skipped}` },
@@ -86,25 +104,55 @@ function table(header: string[], rows: string[][]): string {
 }
 
 export const provenanceLine = (p: RunProvenance) =>
-  `Tier ${p.tier} · ${p.caseIds.length} cases × ${p.trialsPerCase} trial(s) · harness ${p.gitSha} · ${p.timestamp}${p.maxBudgetUsd !== null ? ` · budget ${usd(p.maxBudgetUsd)}` : ""}${p.budgetExhausted ? ` (stopped: ${p.budgetStopReason ?? "budget spent"}; later trials skipped)` : ""}`;
+  `Tier ${p.tier} · ${p.caseIds.length} cases × ${p.trialsPerCase} trial(s) · harness ${p.gitSha} · ${p.timestamp}${p.maxBudgetUsd !== null ? ` · budget ${usd(p.maxBudgetUsd)}` : ""}${p.budgetExhausted ? ` (stopped: ${p.budgetStopReason ?? "budget spent"}; later trials skipped)` : ""}${p.judge ? ` · ${judgeLine(p)}` : ""}`;
+
+const judgeLine = (p: RunProvenance) => {
+  const j = p.judge!;
+  const r = j.rejudged;
+  return `judge ${j.model}${j.versions.length ? ` (${j.versions.join(", ")})` : ""}${r ? `, re-judged ${r.at} with harness ${r.gitSha}${r.maxBudgetUsd !== null ? ` · judge budget ${usd(r.maxBudgetUsd)}` : ""}${r.budgetStopReason ? ` (stopped: ${r.budgetStopReason}; later verdicts skipped)` : ""}` : ""}`;
+};
+
+/** A trial's rubric misses and judge trouble, for the failure list; empty when the judge passed everything. */
+export function rubricMisses(t: TrialResult): string | undefined {
+  const j = t.judge;
+  if (!j) return undefined;
+  if (j.status !== "judged") return `judge ${j.status}: ${j.error ?? "no reason"}`;
+  const missed = j.verdicts.filter((v) => !v.pass);
+  return missed.length ? `rubric ✗ ${missed.map((v) => `${v.id}${v.weight === "must" ? " (must)" : ""}`).join(", ")}` : undefined;
+}
 
 /** The side-by-side table: one column per model and effort, then each model's failing cases. */
 export function formatMatrix(report: MatrixReport): string {
   const header = ["Metric", ...report.scorecards.map((s) => key(s.model, s.effort))];
   const body = ROWS.map((r) => [r.label, ...report.scorecards.map(r.cell)]);
   const failures = report.scorecards.flatMap((s) => {
-    const failed = report.trials.filter((t) => t.model === s.model && t.effort === s.effort && t.status !== "skipped" && !t.pass);
+    const failed = report.trials.filter((t) => t.model === s.model && t.effort === s.effort && t.status !== "skipped" && (!t.pass || rubricMisses(t)));
     if (!failed.length) return [];
     return [
       "",
       `Failing for ${key(s.model, s.effort)}:`,
-      ...failed.map((t) => `  ${t.caseId}${t.trial > 1 ? ` #${t.trial}` : ""}: ${[t.error, ...t.checks.filter((c) => !c.pass).map((c) => `${c.type}: ${c.detail}`)].filter(Boolean).join("; ")}`),
+      ...failed.map((t) => `  ${t.caseId}${t.trial > 1 ? ` #${t.trial}` : ""}: ${[t.error, ...t.checks.filter((c) => !c.pass).map((c) => `${c.type}: ${c.detail}`), rubricMisses(t)].filter(Boolean).join("; ")}`),
     ];
   });
   return [`Mivra harness benchmark`, provenanceLine(report.provenance), "", table(header, body), ...failures].join("\n");
 }
 
 const signed = (n: number, digits = 1) => `${n > 0 ? "+" : ""}${n.toFixed(digits)}`;
+
+/** Per `<case>:<criterion>`, whether every judged trial of the model passed it. */
+function criteriaPassed(report: MatrixReport, k: string) {
+  const byCriterion = new Map<string, boolean>();
+  for (const t of report.trials) {
+    if (key(t.model, t.effort) !== k || t.judge?.status !== "judged") continue;
+    for (const v of t.judge.verdicts) byCriterion.set(`${t.caseId}:${v.id}`, (byCriterion.get(`${t.caseId}:${v.id}`) ?? true) && v.pass);
+  }
+  return byCriterion;
+}
+
+/** Per case, the hash of the rubric its verdicts answered. */
+function rubricHashes(report: MatrixReport, k: string) {
+  return new Map(report.trials.flatMap((t) => (key(t.model, t.effort) === k && t.judge?.status === "judged" ? [[t.caseId, t.judge.rubricHash] as const] : [])));
+}
 
 /**
  * Compares a run with a baseline: each metric's change per model present in both (rates in percentage points), and
@@ -124,7 +172,7 @@ export function formatDiff(baseline: MatrixReport, current: MatrixReport): strin
       const isRate = r.cell(now).includes("%") || r.cell(then).includes("%");
       if (a === null || b === null) return [r.label.trim(), r.cell(then), r.cell(now), "-", ""];
       const delta = b - a;
-      const shown = isRate ? `${signed(delta * 100)} pp` : r.label.startsWith("Cost") ? `${delta >= 0 ? "+" : "-"}${usd(Math.abs(delta))}` : r.label.startsWith("Latency") ? `${signed(delta, 0)} ms` : signed(delta, 0);
+      const shown = isRate ? `${signed(delta * 100)} pp` : /cost/i.test(r.label) ? `${delta >= 0 ? "+" : "-"}${usd(Math.abs(delta))}` : r.label.startsWith("Latency") ? `${signed(delta, 0)} ms` : signed(delta, 0);
       const verdict = delta === 0 ? "" : (delta > 0) === (r.better === "higher") ? "better" : "worse";
       return [r.label.trim(), r.cell(then), r.cell(now), shown, verdict];
     });
@@ -139,6 +187,14 @@ export function formatDiff(baseline: MatrixReport, current: MatrixReport): strin
     const broke = [...is].filter(([id, ok]) => !ok && was.get(id) === true).map(([id]) => id);
     if (fixed.length) lines.push(`  now passing: ${fixed.join(", ")}`);
     if (broke.length) lines.push(`  now failing: ${broke.join(", ")}`);
+    const [wasRubric, isRubric] = [criteriaPassed(baseline, k), criteriaPassed(current, k)];
+    const gained = [...isRubric].filter(([id, ok]) => ok && wasRubric.get(id) === false).map(([id]) => id);
+    const lost = [...isRubric].filter(([id, ok]) => !ok && wasRubric.get(id) === true).map(([id]) => id);
+    if (gained.length) lines.push(`  rubric now passing: ${gained.join(", ")}`);
+    if (lost.length) lines.push(`  rubric now failing: ${lost.join(", ")}`);
+    const [hashBefore, hashAfter] = [rubricHashes(baseline, k), rubricHashes(current, k)];
+    const reworded = [...hashAfter].filter(([id, h]) => hashBefore.has(id) && hashBefore.get(id) !== h).map(([id]) => id);
+    if (reworded.length) lines.push(`  rubric reworded since the baseline (verdicts not like for like): ${reworded.join(", ")}`);
   }
   return lines.join("\n");
 }
