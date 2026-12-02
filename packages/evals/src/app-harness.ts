@@ -76,6 +76,42 @@ export function tapModel(model: LanguageModel, tap: Tap): LanguageModel {
   return wrapLanguageModel({ model: model as Parameters<typeof wrapLanguageModel>[0]["model"], middleware });
 }
 
+/**
+ * Lets the harness stop a model call itself: once `signal` aborts, the call's abort signal fires and its stream errors
+ * at once, even if the model ignores its own signal. A run's stream then ends, so the code that owns it (a turn, or a
+ * lesson's background generation) finishes and records how it ended, with nothing deleted from under it.
+ */
+export function killableModel(model: LanguageModel, signal: AbortSignal): LanguageModel {
+  if (typeof model === "string") throw new Error("A model id string can't be wrapped; resolve it first.");
+  const middleware: LanguageModelMiddleware = {
+    transformParams: async ({ params }) => ({ ...params, abortSignal: params.abortSignal ? AbortSignal.any([params.abortSignal, signal]) : signal }),
+    wrapStream: async ({ doStream }) => {
+      signal.throwIfAborted();
+      const result = await Promise.race([doStream(), whenAborted(signal)]);
+      const reader = result.stream.getReader();
+      const killed = whenAborted(signal);
+      killed.catch(() => {});
+      return {
+        ...result,
+        stream: new ReadableStream({
+          async pull(controller) {
+            try {
+              const next = await Promise.race([reader.read(), killed]);
+              if (next.done) controller.close();
+              else controller.enqueue(next.value);
+            } catch (error) {
+              controller.error(error);
+              void reader.cancel(error).catch(() => {});
+            }
+          },
+          cancel: (reason) => reader.cancel(reason),
+        }),
+      };
+    },
+  };
+  return wrapLanguageModel({ model: model as Parameters<typeof wrapLanguageModel>[0]["model"], middleware });
+}
+
 export const textOf = (parts: unknown): string =>
   Array.isArray(parts) ? parts.flatMap((p: { type?: string; text?: string }) => (p.type === "text" && typeof p.text === "string" ? [p.text] : [])).join("\n") : "";
 

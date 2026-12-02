@@ -156,6 +156,13 @@ describe("Tier 2 scorecards", () => {
     expect(card.simulator).toEqual({ costUsd: expect.closeTo(0.3), unknownCostCalls: 0, protocolErrors: 2 });
   });
 
+  it("count invalid trials once, apart from skipped ones", () => {
+    const card = buildScorecard([sim({ trial: 1 }), sim({ trial: 2, status: "invalid", pass: false }), sim({ trial: 3, status: "skipped", pass: false })]);
+    expect(card).toMatchObject({ trials: 3, skipped: 1, invalid: 1, completed: 1 });
+    const provenance: RunProvenance = { gitSha: "abc", timestamp: "2026-12-02T00:00:00.000Z", tier: 2, trialsPerCase: 3, maxBudgetUsd: null, budgetExhausted: false, caseIds: ["test/case"] };
+    expect(formatMatrix(buildMatrixReport([sim({ trial: 1 }), sim({ trial: 2, status: "invalid", pass: false })], provenance))).toMatch(/Trials \(run\/skipped\)\s+1\/0 \(\+1 invalid\)/);
+  });
+
   it("show pass^1, pass^k and the simulator in the matrix and its diff", () => {
     const provenance: RunProvenance = { gitSha: "abc", timestamp: "2026-12-02T00:00:00.000Z", tier: 2, trialsPerCase: 2, maxBudgetUsd: null, budgetExhausted: false, caseIds: ["test/case"], simModel: "openrouter:x/sim" };
     const now = buildMatrixReport([sim({ trial: 1 }), sim({ trial: 2 })], provenance);

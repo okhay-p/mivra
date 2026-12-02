@@ -23,6 +23,7 @@ import {
   countRows,
   emptyUsage,
   harnessApp,
+  killableModel,
   liveModel,
   newTap,
   readUntil,
@@ -292,6 +293,13 @@ async function simulate(db: Db, kase: SimulatedCase, spec: TrialSpec, options: S
 
   // Each model run (chat, continuation or lesson) asks for the model once: that's one tutor turn's tap.
   const taps: Tap[] = [];
+  /** Aborted to stop whatever model call is still running (a turn or a lesson's generation) past a deadline. */
+  let kill = new AbortController();
+  /** Stops every running model call, then arms a fresh switch for later runs. */
+  const killRuns = () => {
+    kill.abort(new Error("Stopped by the harness's deadline"));
+    kill = new AbortController();
+  };
   const store = createSessionStore(db);
   const lessons = createLessonStore(db);
   const knowledge = createKnowledgeStore(db);
@@ -316,7 +324,7 @@ async function simulate(db: Db, kase: SimulatedCase, spec: TrialSpec, options: S
     () => {
       const tap = newTap();
       taps.push(tap);
-      return tapModel(resolveTutor(spec.model, kase, taps.length - 1, scriptContext()), tap);
+      return tapModel(killableModel(resolveTutor(spec.model, kase, taps.length - 1, scriptContext()), kill.signal), tap);
     },
     options,
   );
@@ -430,6 +438,10 @@ async function simulate(db: Db, kase: SimulatedCase, spec: TrialSpec, options: S
     return turn;
   };
 
+  /** Resolves once no run is running and no lesson is being generated; rejects if `signal` aborts first. */
+  const settled = (signal: AbortSignal) =>
+    waitUntil(() => !db.select({ id: schema.runs.id }).from(schema.runs).where(eq(schema.runs.status, "running")).get() && !db.select({ id: schema.lessons.id }).from(schema.lessons).where(eq(schema.lessons.status, "generating")).get(), signal);
+
   /** Waits for the session's runs, stopping a run that overruns its deadline and letting it record that. */
   const settle = async (session: string, signal: AbortSignal, stopId: () => string | undefined) => {
     try {
@@ -438,6 +450,7 @@ async function simulate(db: Db, kase: SimulatedCase, spec: TrialSpec, options: S
     } catch {
       const id = stopId();
       if (id) await tryApi(`/sessions/${session}/stop`, { method: "POST", body: JSON.stringify({ messageId: id }) });
+      killRuns();
       await waitForRuns(db, session, AbortSignal.timeout(CANCEL_GRACE_MS)).catch(() => {
         throw new Error(`A turn that timed out was still running ${CANCEL_GRACE_MS} ms after it was stopped`);
       });
@@ -543,12 +556,15 @@ async function simulate(db: Db, kase: SimulatedCase, spec: TrialSpec, options: S
     }
     const latency = Math.round(performance.now() - t0);
     if (turnError) {
-      // Generation runs in the background; deleting the course is what stops it before the database closes.
-      const course = snapshotCourse();
-      await tryApi(`/sessions/${firstSession}`, { method: "DELETE" });
-      await waitForRuns(db, undefined, AbortSignal.timeout(CANCEL_GRACE_MS)).catch(() => undefined);
-      courseSnapshot = course;
-      recordTurn("lesson", [], tapsFrom, offered, { attempts: [], lessonTopic: row.topicTitle }, latency, turnError, row.sessionId);
+      // Generation runs in the background with no stop route. Ending its model stream makes it finish on its own and
+      // record its run and usage; the lesson leaving "generating" is the generator's last write, so it has settled.
+      killRuns();
+      await settled(AbortSignal.timeout(CANCEL_GRACE_MS)).catch(() => {
+        throw new Error(`A lesson that timed out was still being written ${CANCEL_GRACE_MS} ms after it was stopped`);
+      });
+      // Its calls count, including any cut short with no known cost.
+      await api("/usage");
+      recordTurn("lesson", [...runIdsOf(row.sessionId)], tapsFrom, offered, { attempts: [], lessonTopic: row.topicTitle }, latency, turnError, row.sessionId);
       throw new TrialTimeout(turnError);
     }
     await api("/usage");
@@ -613,7 +629,6 @@ async function simulate(db: Db, kase: SimulatedCase, spec: TrialSpec, options: S
     throw new SimulatorError("unreachable");
   };
 
-  let courseSnapshot: TrialResult["course"] | undefined;
   const snapshotCourse = (): TrialResult["course"] | undefined => {
     if (!courseId) return undefined;
     const lessonRows = lessons.listLessons(courseId);
@@ -665,8 +680,15 @@ async function simulate(db: Db, kase: SimulatedCase, spec: TrialSpec, options: S
       error = e instanceof Error ? e.message : String(e);
     }
   }
-  // Nothing may still be writing when the database is read and closed.
-  await waitForRuns(db, undefined, AbortSignal.timeout(CANCEL_GRACE_MS)).catch(() => undefined);
+  // Nothing may still be writing when the database is read and closed: no run, and no lesson being generated.
+  if (!(await settled(AbortSignal.timeout(CANCEL_GRACE_MS)).then(() => true, () => false))) {
+    killRuns();
+    await settled(AbortSignal.timeout(CANCEL_GRACE_MS)).catch(() => {
+      if (!error) error = `A run was still going ${CANCEL_GRACE_MS} ms after it was stopped`;
+      if (status === "completed") status = "failed";
+    });
+  }
+  await tryApi("/usage");
   if (status === "completed" && error) status = "failed";
 
   const after = countRows(db);
@@ -678,7 +700,7 @@ async function simulate(db: Db, kase: SimulatedCase, spec: TrialSpec, options: S
     conceptEdges: db.select().from(schema.conceptSessionEdges).all().filter((e) => !knownEdges.has(e.id)).map((e) => ({ from: nameOf.get(e.fromId) ?? e.fromId, to: nameOf.get(e.toId) ?? e.toId, kind: e.kind, status: e.status })),
     concepts: conceptRows.filter((c) => !knownConcepts.has(c.id)).map((c) => ({ key: c.key, name: c.name })),
   };
-  const course = courseSnapshot ?? snapshotCourse();
+  const course = snapshotCourse();
   const artifactRows = db.select().from(schema.artifacts).all();
   const rawReply = turns.map((t) => t.rawReply).filter(Boolean).join("\n\n");
   const reply = turns.map((t) => t.reply).filter(Boolean).join("\n\n");

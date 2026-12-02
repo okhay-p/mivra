@@ -62,7 +62,7 @@ export function buildScorecard(trials: TrialResult[], k?: number): Scorecard {
     effort: first.effort,
     trials: trials.length,
     completed: ran.filter((t) => t.status === "completed").length,
-    skipped: trials.length - ran.length,
+    skipped: trials.filter((t) => t.status === "skipped").length,
     passRate: rate(ran.filter((t) => t.pass).length, ran.length),
     byPillar: Object.fromEntries(pillars.map((p) => {
       const of = ran.filter((t) => t.pillar === p);

@@ -257,6 +257,19 @@ describe("the simulator model", () => {
   });
 });
 
+describe("killableModel", () => {
+  it("ends a stream whose model ignores its abort signal", async () => {
+    const stuck = new MockLanguageModelV4({ provider: "mock", modelId: "stuck", doStream: async () => ({ stream: new ReadableStream({}) }) });
+    const kill = new AbortController();
+    const { killableModel } = await import("../src/app-harness.js");
+    const model = killableModel(stuck, kill.signal) as MockLanguageModelV4;
+    const { stream } = await model.doStream({ prompt: [] } as never);
+    const read = stream.getReader().read();
+    kill.abort(new Error("deadline"));
+    await expect(read).rejects.toThrow();
+  });
+});
+
 describe("budget and deadlines", () => {
   const twoTurns = simCase([[{ text: "Predict it.", toolCalls: [check()] }], [{ text: "Not quite." }], [{ text: "Because of var." }]]);
 
@@ -306,6 +319,52 @@ describe("budget and deadlines", () => {
     expect(whole.status).toBe("failed");
     expect(whole.error).toBe("The trial didn't finish within 200 ms");
     expect(existsSync(dir) && readdirSync(dir)).toEqual([]);
+  });
+});
+
+describe("a lesson that runs past its deadline", () => {
+  const syllabus = {
+    toolName: "write_syllabus",
+    input: {
+      title: "Closures",
+      topics: [{ title: "Closures in loops", summary: "How loop variables are captured.", reason: "Your goal.", requestedByLearner: false, concepts: ["closures"] }],
+      known: [],
+    },
+  };
+  const courseCase = simCase([[{ toolCalls: [syllabus] }, { text: "Your course is ready." }]], { script: [{ do: "say", text: "Let's start." }, { do: "lesson" }] }, { pillar: "course", seed: { course: { goal: "Learn closures" } } });
+  /** A lesson model that ignores its abort signal for 50 ms, as a slow provider might, then fails. */
+  const slowToStop = () =>
+    new MockLanguageModelV4({
+      provider: "mock",
+      modelId: "slow",
+      doStream: async ({ abortSignal }) => ({
+        stream: new ReadableStream({ start: (c) => abortSignal?.addEventListener("abort", () => setTimeout(() => c.error(new Error("aborted late")), 50), { once: true }) }),
+      }),
+    });
+
+  it("waits for the generator to settle before closing the database, and charges the lesson's calls", async () => {
+    const dir = mkdtempSync(join(tmpRoot, "lesson-deadline-"));
+    const budget = new Budget(10);
+    const result = await runSimulatedTrial(courseCase, spec, {
+      runCases,
+      tmpRoot: dir,
+      turnTimeoutMs: 2000,
+      budget,
+      prices: { "mock:test": { input: 1, output: 1 } },
+      resolveSimulatedModel: (_id, k, turn, context) => (turn === 0 ? scriptedModel(k.reference[0]!(context)) : slowToStop()),
+    });
+    expect(result.status).toBe("failed");
+    expect(result.error).toBe("The turn didn't finish within 2000 ms");
+    expect(result.turns!.map((t) => [t.kind, t.status])).toEqual([["learner", "completed"], ["lesson", "failed"]]);
+    // The generator finished on its own: its lesson and run were recorded, not deleted.
+    expect(result.course?.lessons).toMatchObject([{ topic: "Closures in loops", status: "failed" }]);
+    // The cut-short lesson call is charged as a call with no known cost, which stops the budget.
+    expect(result.turns![1]!.usage).toMatchObject({ calls: 1, unknownCostCalls: 1 });
+    expect(result.usage.calls).toBe(3);
+    expect(budget.stopReason).toMatch(/mock:test made 1 call\(s\) with no known cost/);
+    expect(readdirSync(dir)).toEqual([]);
+    // Nothing writes to the closed database afterwards (Vitest fails the run on an unhandled error).
+    await new Promise((resolve) => setTimeout(resolve, 200));
   });
 });
 
