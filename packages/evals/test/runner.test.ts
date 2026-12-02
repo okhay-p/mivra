@@ -116,6 +116,39 @@ describe("runTrial", () => {
     expect(failed.pass).toBe(false);
   });
 
+  it("times out a reply that stalls mid-stream, stops its run and records it before closing the database", async () => {
+    let aborted = false;
+    const stalling = new MockLanguageModelV4({
+      doStream: async ({ abortSignal }) => ({
+        stream: new ReadableStream({
+          start(c) {
+            c.enqueue({ type: "text-start", id: "t" });
+            c.enqueue({ type: "text-delta", id: "t", delta: "Partial" });
+            // Never finishes on its own: only the abort ends it.
+            abortSignal?.addEventListener("abort", () => {
+              aborted = true;
+              c.error(new Error("aborted by the runner"));
+            }, { once: true });
+          },
+        }) as never,
+      }),
+    });
+    const t0 = Date.now();
+    const result = await runTrial(benchCase([{ type: "reply_matches", pattern: "." }]), spec, { resolveModel: () => stalling, tmpRoot, turnTimeoutMs: 500 });
+    expect(Date.now() - t0).toBeLessThan(15_000);
+    expect(result.status).toBe("failed");
+    expect(result.error).toBe("The turn didn't finish within 500 ms");
+    expect(result.rawReply).toBe("Partial");
+    expect(aborted).toBe(true);
+    expect(result.pass).toBe(false);
+  });
+
+  it("times out a model that never starts streaming", async () => {
+    const silent = new MockLanguageModelV4({ doStream: ({ abortSignal }) => new Promise((_, reject) => abortSignal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true })) });
+    const result = await runTrial(benchCase([]), spec, { resolveModel: () => silent, tmpRoot, turnTimeoutMs: 300 });
+    expect(result).toMatchObject({ status: "failed", error: "The turn didn't finish within 300 ms" });
+  });
+
   it("removes each trial's temporary database", async () => {
     const root = mkdtempSync(join(tmpRoot, "own-"));
     await runTrial(benchCase([]), spec, { ...scripted([{ text: "Hi" }]), tmpRoot: root });
@@ -148,6 +181,36 @@ describe("runMatrix", () => {
     ]);
     expect(budgetExhausted).toBe(true);
     expect(trials.every((t) => t.effort === "low")).toBe(true);
+  });
+
+  it("stops at the first call with no known cost when a budget is set, since the spend can't be counted", async () => {
+    const { trials, budgetExhausted, budgetStopReason } = await runMatrix({
+      ...scripted([{ text: "Hi" }]),
+      resolveModel: () => scriptedModel([{ text: "Hi" }]),
+      prices: { "m:priced": { input: 10, output: 20 } },
+      cases,
+      models: ["m:priced", "m:unpriced"],
+      effort: null,
+      maxBudgetUsd: 100,
+    });
+    expect(trials.map((t) => [t.model, t.status])).toEqual([
+      ["m:priced", "completed"],
+      ["m:unpriced", "completed"],
+      ["m:priced", "skipped"],
+      ["m:unpriced", "skipped"],
+      ["m:priced", "skipped"],
+      ["m:unpriced", "skipped"],
+    ]);
+    expect(trials[1]!.usage.unknownCostCalls).toBe(1);
+    expect(budgetExhausted).toBe(true);
+    expect(budgetStopReason).toContain("m:unpriced made 1 call(s) with no known cost");
+    expect(trials[2]!.error).toBe(budgetStopReason);
+  });
+
+  it("keeps running unpriced models when no budget is set", async () => {
+    const { trials, budgetExhausted } = await runMatrix({ ...scripted([{ text: "Hi" }]), resolveModel: () => scriptedModel([{ text: "Hi" }]), cases, models: ["m:unpriced"], effort: null });
+    expect(trials.every((t) => t.status === "completed" && t.usage.unknownCostCalls === 1)).toBe(true);
+    expect(budgetExhausted).toBe(false);
   });
 
   it("runs every trial of every case without a cap", async () => {

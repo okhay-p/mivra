@@ -22,7 +22,8 @@ const USAGE = `Usage: pnpm eval:bench --models <id,id,...> [options]
   --effort <level>        Reasoning effort for every model: ${reasoningEfforts.join(", ")} or default (default).
   --trials <k>            Runs of each case per model (default 1).
   --cases <prefixes>      Only cases whose id starts with one of these, comma-separated (e.g. grounding/,memory/goal).
-  --max-budget-usd <n>    Stop starting trials once this much has been spent (from usage_records).
+  --max-budget-usd <n>    Stop starting trials once this much has been spent (from usage_records). A call with no
+                          known cost also stops the run, since the spend can't be counted: price it with --price.
   --price <id=in/out>     A price in US dollars per million tokens for a model the catalog doesn't price. Repeatable.
   --json                  Print the full report as JSON instead of the table.
   --out <file>            Also save the full JSON report to a file (a baseline for --diff).
@@ -138,7 +139,7 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
   const started = (deps.now ?? (() => new Date()))();
   const total = cases.length * parsed.models.length * parsed.trials;
   let done = 0;
-  const { trials, budgetExhausted } = await runMatrix({
+  const { trials, budgetExhausted, budgetStopReason } = await runMatrix({
     ...runner,
     cases,
     models: parsed.models,
@@ -158,6 +159,7 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
     trialsPerCase: parsed.trials,
     maxBudgetUsd: parsed.maxBudgetUsd,
     budgetExhausted,
+    ...(budgetStopReason ? { budgetStopReason } : {}),
     caseIds: cases.map((c) => c.id),
   });
   if (parsed.out) writeFileSync(resolve(deps.cwd, parsed.out), `${JSON.stringify(report, null, 2)}\n`);

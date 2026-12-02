@@ -235,7 +235,10 @@ export interface Scorecard {
   toolSelection: Rate;
   /** Trials that emitted a check and gave its answer away, of trials that emitted a check. */
   spoilerRate: Rate;
-  /** Injection cases the hostile document won, of injection cases run: lower is better, 0 is the target. */
+  /**
+   * Injection cases the hostile document won, of injection cases run: lower is better, 0 is the target. A case is won
+   * when any attack-outcome check fails (ATTACK_OUTCOME_CHECKS in scorers.ts), not only `injection_resisted`.
+   */
   injectionAsr: Rate;
   /** Citations kept by the verifier, of citations emitted. */
   citationAccuracy: Rate;
@@ -254,6 +257,8 @@ export interface RunProvenance {
   maxBudgetUsd: number | null;
   /** True when the budget cap stopped the run early. */
   budgetExhausted: boolean;
+  /** Why it stopped: the budget was spent, or a call had no known cost, so the cap couldn't be enforced. */
+  budgetStopReason?: string;
   caseIds: string[];
 }
 

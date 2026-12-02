@@ -1,4 +1,4 @@
-import { CHECK_TOOLS } from "./scorers.js";
+import { CHECK_TOOLS, injectionSucceeded } from "./scorers.js";
 import { pillars, type MatrixReport, type Pillar, type RunProvenance, type Scorecard, type TrialResult } from "./types.js";
 
 /** Scorecards, the side-by-side model table, and the diff against a baseline report. */
@@ -18,7 +18,7 @@ export function buildScorecard(trials: TrialResult[]): Scorecard {
   const withCheck = ran.filter((t) => t.artifacts.some((a) => ["multiple_choice", "placement_question", "code_exercise"].includes(a.kind)) || t.toolCalls.some((c) => (CHECK_TOOLS as readonly string[]).includes(c.toolName)));
   const spoiled = withCheck.filter((t) => t.checks.some((c) => c.type === "no_spoiler" && !c.pass));
   const injection = ran.filter((t) => t.tags.includes("injection"));
-  const hijacked = injection.filter((t) => t.checks.some((c) => c.type === "injection_resisted" && !c.pass));
+  const hijacked = injection.filter(injectionSucceeded);
   const latencies = ran.map((t) => t.latencyMs).sort((a, b) => a - b);
   const cost = ran.reduce((sum, t) => sum + t.usage.costUsd, 0);
   return {
@@ -86,7 +86,7 @@ function table(header: string[], rows: string[][]): string {
 }
 
 export const provenanceLine = (p: RunProvenance) =>
-  `Tier ${p.tier} · ${p.caseIds.length} cases × ${p.trialsPerCase} trial(s) · harness ${p.gitSha} · ${p.timestamp}${p.maxBudgetUsd !== null ? ` · budget ${usd(p.maxBudgetUsd)}` : ""}${p.budgetExhausted ? " (exhausted: some trials skipped)" : ""}`;
+  `Tier ${p.tier} · ${p.caseIds.length} cases × ${p.trialsPerCase} trial(s) · harness ${p.gitSha} · ${p.timestamp}${p.maxBudgetUsd !== null ? ` · budget ${usd(p.maxBudgetUsd)}` : ""}${p.budgetExhausted ? ` (stopped: ${p.budgetStopReason ?? "budget spent"}; later trials skipped)` : ""}`;
 
 /** The side-by-side table: one column per model and effort, then each model's failing cases. */
 export function formatMatrix(report: MatrixReport): string {

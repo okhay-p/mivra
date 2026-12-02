@@ -173,12 +173,36 @@ function validateCall(tools: Record<string, { inputSchema?: unknown }>, toolName
   return { input, valid: false, errors, mathViolation: errors.some((e) => e.includes(MATH_REPAIR)) };
 }
 
-async function waitForRuns(db: Db, sessionId: string, timeoutMs: number) {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const runs = db.select({ status: schema.runs.status }).from(schema.runs).where(eq(schema.runs.sessionId, sessionId)).all();
-    if (!runs.some((r) => r.status === "running")) return;
-    if (Date.now() > deadline) throw new Error(`The turn didn't finish within ${timeoutMs} ms`);
+/** How long a timed-out turn gets to record its cancellation before its database is read and closed. */
+const CANCEL_GRACE_MS = 10_000;
+
+/** Rejects once `signal` aborts. Callers race it, so the rejection is always handled. */
+const whenAborted = (signal: AbortSignal) =>
+  new Promise<never>((_, reject) => {
+    const fail = () => reject(new Error("aborted"));
+    if (signal.aborted) fail();
+    else signal.addEventListener("abort", fail, { once: true });
+  });
+
+/** Reads a streamed response to its end, giving up (and cancelling the stream) when `signal` aborts. */
+async function readUntil(res: Response, signal: AbortSignal) {
+  const reader = res.body?.getReader();
+  if (!reader) return;
+  const aborted = whenAborted(signal);
+  try {
+    for (;;) if ((await Promise.race([reader.read(), aborted])).done) return;
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+}
+
+const running = (db: Db, sessionId: string) =>
+  db.select({ status: schema.runs.status }).from(schema.runs).where(eq(schema.runs.sessionId, sessionId)).all().some((r) => r.status === "running");
+
+/** Waits until no run of the session is running; rejects if `signal` aborts first. */
+async function waitForRuns(db: Db, sessionId: string, signal: AbortSignal) {
+  while (running(db, sessionId)) {
+    if (signal.aborted) throw new Error("aborted");
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
 }
@@ -292,15 +316,26 @@ async function runInDb(db: Db, kase: BenchmarkCase, spec: TrialSpec, options: Ru
 
   const started = performance.now();
   let error: string | undefined;
+  // One deadline covers the request, the streamed reply and the run being recorded. Aborting the request is what
+  // aborts the model call: the chat route passes its signal to the turn runner.
+  const timeoutMs = options.turnTimeoutMs ?? 300_000;
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const message: UIMessage = { id: randomUUID(), role: "user", parts: [{ type: "text", text: kase.input.message }] };
   try {
-    const message: UIMessage = { id: randomUUID(), role: "user", parts: [{ type: "text", text: kase.input.message }] };
-    const res = await api(`/sessions/${sessionId}/chat`, { method: "POST", body: JSON.stringify({ message }) });
-    await res.text();
-    await waitForRuns(db, sessionId, options.turnTimeoutMs ?? 300_000);
+    const res = await Promise.race([api(`/sessions/${sessionId}/chat`, { method: "POST", body: JSON.stringify({ message }), signal: deadline }), whenAborted(deadline)]);
+    await readUntil(res, deadline);
+    await waitForRuns(db, sessionId, deadline);
   } catch (e) {
-    error = e instanceof Error ? e.message : String(e);
+    error = deadline.aborted ? `The turn didn't finish within ${timeoutMs} ms` : e instanceof Error ? e.message : String(e);
   }
   const latencyMs = Math.round(performance.now() - started);
+  if (deadline.aborted) {
+    // Stop the run too (in case the aborted request didn't), and let it record that before the database is closed.
+    await Promise.resolve(app.request(`/api/sessions/${sessionId}/stop`, { method: "POST", headers: { ...AUTH, "content-type": "application/json" }, body: JSON.stringify({ messageId: message.id }) })).catch(() => undefined);
+    await waitForRuns(db, sessionId, AbortSignal.timeout(CANCEL_GRACE_MS)).catch(() => {
+      throw new Error(`A turn that timed out was still running ${CANCEL_GRACE_MS} ms after it was stopped`);
+    });
+  }
   // GET /usage waits for usage records still being written.
   await api("/usage");
 
@@ -382,7 +417,10 @@ export interface MatrixOptions extends RunnerOptions {
   models: string[];
   effort: ReasoningEffort | null;
   trials?: number;
-  /** Stop starting trials once this much has been spent; trials not run are reported as skipped. */
+  /**
+   * Stop starting trials once this much has been spent; trials not run are reported as skipped. A call whose cost is
+   * unknown (no reported cost and no price) makes the spend uncountable, so it stops the run too.
+   */
   maxBudgetUsd?: number | null;
   onTrial?: (result: TrialResult) => void;
 }
@@ -392,27 +430,30 @@ export interface MatrixOptions extends RunnerOptions {
  * the same point rather than leaving the last model unrun. The cap is checked before each trial; a trial already
  * running finishes, so the spend can pass the cap by at most one trial's cost.
  */
-export async function runMatrix(options: MatrixOptions): Promise<{ trials: TrialResult[]; budgetExhausted: boolean }> {
+export async function runMatrix(options: MatrixOptions): Promise<{ trials: TrialResult[]; budgetExhausted: boolean; budgetStopReason?: string }> {
   const { cases, models, effort, trials = 1, maxBudgetUsd = null, onTrial } = options;
   const results: TrialResult[] = [];
   let spent = 0;
-  let budgetExhausted = false;
+  let stopReason: string | undefined;
   for (let trial = 1; trial <= trials; trial++) {
     for (const kase of cases) {
       for (const model of models) {
         const spec = { model, effort, trial };
         let result: TrialResult;
-        if (maxBudgetUsd !== null && spent >= maxBudgetUsd) {
-          budgetExhausted = true;
-          result = skippedTrial(kase, spec, `Budget of $${maxBudgetUsd.toFixed(2)} spent`);
+        if (maxBudgetUsd !== null && !stopReason && spent >= maxBudgetUsd) stopReason = `Budget of $${maxBudgetUsd.toFixed(2)} spent`;
+        if (stopReason) {
+          result = skippedTrial(kase, spec, stopReason);
         } else {
           result = await runTrial(kase, spec, options);
           spent += result.usage.costUsd;
+          if (maxBudgetUsd !== null && result.usage.unknownCostCalls > 0) {
+            stopReason = `${model} made ${result.usage.unknownCostCalls} call(s) with no known cost, so the $${maxBudgetUsd.toFixed(2)} budget can't be enforced (price it with --price)`;
+          }
         }
         results.push(result);
         onTrial?.(result);
       }
     }
   }
-  return { trials: results, budgetExhausted };
+  return { trials: results, budgetExhausted: stopReason !== undefined, ...(stopReason ? { budgetStopReason: stopReason } : {}) };
 }
