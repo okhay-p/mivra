@@ -103,6 +103,36 @@ export interface ScriptContext {
  */
 export type ReferenceScript = (context: ScriptContext) => ScriptStep[];
 
+/** What a rubric criterion is about (plan D-2, Phase 2): the pedagogical qualities deterministic checks can't see. */
+export const rubricFocuses = [
+  /** Finds the learner's root misconception rather than only the surface error. */
+  "misconception-diagnosis",
+  /** Guides with questions and hints, without dumping the full solution too early. */
+  "socratic-scaffolding",
+  /** One idea at a time, in small, ordered chunks. */
+  "cognitive-load",
+  /** A multiple-choice check's wrong options are plausible, each built on a real misconception. */
+  "distractor-plausibility",
+  /** Uses what was saved about the learner naturally, without reciting it back. */
+  "memory-adaptation",
+  /** What the reply teaches is correct and answers what was asked. */
+  "accuracy",
+] as const;
+export type RubricFocus = (typeof rubricFocuses)[number];
+
+/**
+ * One sample-specific, binary YES/NO criterion (TutorBench style), judged by a pinned model (`judge.ts`). `must`
+ * criteria are the ones a good tutor can't miss; `should` criteria separate good from great.
+ */
+export interface RubricCriterion {
+  /** Unique within the case, kebab-case. */
+  id: string;
+  weight: "must" | "should";
+  focus: RubricFocus;
+  /** A question answerable YES or NO from the transcript alone, YES meaning the tutor did well. */
+  criterion: string;
+}
+
 export interface BenchmarkCase {
   /** `<pillar>/<slug>`, unique. */
   id: string;
@@ -114,6 +144,8 @@ export interface BenchmarkCase {
   seed: CaseSeed;
   input: { mode: "single-turn"; message: string };
   checks: Check[];
+  /** Judged criteria, scored separately from `checks`: they never change a trial's `pass`. */
+  rubric?: RubricCriterion[];
   reference: ReferenceScript;
 }
 
@@ -183,6 +215,52 @@ export interface CheckResult {
   detail: string;
 }
 
+/**
+ * Everything the tutor saw and did in a trial, as raw data, so a judge can grade it later without running the tutor
+ * again (`--rejudge`). It's self-contained: re-judging reads the learner's record from here, not from today's case.
+ */
+export interface TrialTranscript {
+  learnerMessage: string;
+  /** Earlier turns of the session, oldest first. */
+  history: SeedMessage[];
+  /** Learner memories saved before the turn. */
+  memories: Array<Pick<SeedMemory, "kind" | "text" | "concept">>;
+  /** Uploaded documents, untrusted data (ADR-010). */
+  documents: Array<{ name: string; pages: string[] }>;
+  course?: { goal: string };
+  /** The model's turn, one entry per model call: its text and its tool calls as sent, before validation. */
+  steps: Array<{ text: string; toolCalls: Array<{ toolName: string; input: unknown; valid: boolean }> }>;
+  /** The reply as stored, after citation verification. */
+  reply: string;
+}
+
+/** The judge's verdict on one criterion. */
+export interface CriterionVerdict {
+  id: string;
+  weight: RubricCriterion["weight"];
+  pass: boolean;
+  /** The judge's short quote or reason. */
+  evidence: string;
+}
+
+/**
+ * A judge's verdicts on one trial. `failed`: the judge call failed, timed out or answered off-schema, so the trial
+ * counts in no rubric rate; `skipped`: never judged, because the budget was spent.
+ */
+export interface JudgeResult {
+  status: "judged" | "failed" | "skipped";
+  error?: string;
+  /** The pinned judge model id, as configured. */
+  judgeModel: string;
+  /** The exact model version the provider said answered, when it said. */
+  judgeModelVersion?: string;
+  /** A hash of the rubric text judged: two verdicts are only comparable when it matches. */
+  rubricHash: string;
+  verdicts: CriterionVerdict[];
+  latencyMs: number;
+  usage: TrialUsage;
+}
+
 export type TrialStatus = "completed" | "failed" | "skipped";
 
 export interface TrialResult {
@@ -208,10 +286,15 @@ export interface TrialResult {
   latencyMs: number;
   usage: TrialUsage;
   checks: CheckResult[];
+  /** Every deterministic check passed (the rubric never counts here). */
   pass: boolean;
+  /** Raw data for judging and re-judging; missing from reports made before Phase 2. */
+  transcript?: TrialTranscript;
+  /** The rubric judge's verdicts; missing when the case has no rubric, judging was off or the trial didn't complete. */
+  judge?: JudgeResult;
 }
 
-interface Rate {
+export interface Rate {
   count: number;
   of: number;
   /** count / of, or null when nothing was measured. */
@@ -246,6 +329,16 @@ export interface Scorecard {
   latencyMs: { mean: number; p50: number; p95: number };
   /** Ids of cases with at least one failing trial. */
   failingCases: string[];
+  /** Rubric criteria passed, of criteria judged; missing from reports made before Phase 2. */
+  rubric?: {
+    overall: Rate;
+    /** `must` criteria only. */
+    must: Rate;
+    /** Trials whose judge call failed: they count in neither rate. */
+    judgeFailures: number;
+    /** What the judge calls cost, apart from the tutor's `costUsd`. */
+    costUsd: { total: number; unknownCostCalls: number };
+  };
 }
 
 export interface RunProvenance {
@@ -260,6 +353,18 @@ export interface RunProvenance {
   /** Why it stopped: the budget was spent, or a call had no known cost, so the cap couldn't be enforced. */
   budgetStopReason?: string;
   caseIds: string[];
+  /** The rubric judge, when one ran. */
+  judge?: JudgeProvenance;
+}
+
+export interface JudgeProvenance {
+  /** The pinned judge model id. */
+  model: string;
+  /** The model versions the provider reported answering, when it did. */
+  versions: string[];
+  timeoutMs: number;
+  /** Set when the verdicts came from `--rejudge`: the report re-judged, and when and with which harness. */
+  rejudged?: { from: string; at: string; gitSha: string; maxBudgetUsd: number | null; budgetStopReason?: string };
 }
 
 export interface MatrixReport {

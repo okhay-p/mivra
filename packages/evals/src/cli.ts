@@ -3,8 +3,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createProviderCatalog, reasoningEfforts, type ReasoningEffort } from "@mivra/server/eval-runtime";
-import { selectCases } from "./cases/index.js";
-import { buildMatrixReport, formatDiff, formatMatrix } from "./report.js";
+import { allCases, selectCases } from "./cases/index.js";
+import { defaultJudgeModel, judgeProvenance, rejudgeTrials, unpinnedReason, type JudgeOptions } from "./judge.js";
+import { buildMatrixReport, formatDiff, formatMatrix, rubricMisses } from "./report.js";
 import { runMatrix, type RunnerOptions } from "./runner.js";
 import type { MatrixReport, TrialResult } from "./types.js";
 
@@ -15,6 +16,7 @@ import type { MatrixReport, TrialResult } from "./types.js";
  */
 
 const USAGE = `Usage: pnpm eval:bench --models <id,id,...> [options]
+       pnpm eval:bench --rejudge <run.json> [--judge-model <id>] [options]
 
   --models <ids>          Models as "<provider>:<model-id>" (e.g. openrouter:anthropic/claude-sonnet-5.5), comma-separated.
                           mock:reference and mock:silent are scripted models that need no key.
@@ -28,6 +30,13 @@ const USAGE = `Usage: pnpm eval:bench --models <id,id,...> [options]
   --json                  Print the full report as JSON instead of the table.
   --out <file>            Also save the full JSON report to a file (a baseline for --diff).
   --diff <baseline.json>  Compare with a saved report.
+  --judge-model <id>      The pinned rubric judge (default: ${"`"}mock:judge-yes${"`"} when every model is scripted, else the first
+                          of ${"`"}openrouter:anthropic/claude-sonnet-5.5${"`"}, ${"`"}openrouter:openai/gpt-6.1-sol${"`"} from another family
+                          than the models under test). mock:judge-yes and mock:judge-no are scripted judges.
+  --no-judge              Skip the rubric judge.
+  --judge-timeout-ms <n>  How long one judge call may take (default 120000).
+  --rejudge <run.json>    Re-judge a saved report's transcripts against today's rubrics, without running the tutor
+                          again. Only judge calls count toward --max-budget-usd.
   --list                  List the cases and exit.`;
 
 export interface CliOptions {
@@ -42,11 +51,15 @@ export interface CliOptions {
   out?: string;
   diff?: string;
   list: boolean;
+  judgeModel?: string;
+  judge: boolean;
+  judgeTimeoutMs: number;
+  rejudge?: string;
 }
 
 /** Parses the arguments, or returns the reason they're wrong. */
 export function parseArgs(argv: string[]): CliOptions | { error: string } | { help: true } {
-  const options: CliOptions = { tier: 1, models: [], effort: null, trials: 1, cases: [], maxBudgetUsd: null, prices: {}, json: false, list: false };
+  const options: CliOptions = { tier: 1, models: [], effort: null, trials: 1, cases: [], maxBudgetUsd: null, prices: {}, json: false, list: false, judge: true, judgeTimeoutMs: 120_000 };
   const list = (v: string) => v.split(",").map((s) => s.trim()).filter(Boolean);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -74,6 +87,10 @@ export function parseArgs(argv: string[]): CliOptions | { error: string } | { he
       else if (arg === "--out") options.out = value();
       else if (arg === "--diff") options.diff = value();
       else if (arg === "--list") options.list = true;
+      else if (arg === "--judge-model") options.judgeModel = value();
+      else if (arg === "--no-judge") options.judge = false;
+      else if (arg === "--judge-timeout-ms") options.judgeTimeoutMs = Number(value());
+      else if (arg === "--rejudge") options.rejudge = value();
       else return { error: `Unknown argument ${arg}` };
     } catch (e) {
       return { error: (e as Error).message };
@@ -82,6 +99,16 @@ export function parseArgs(argv: string[]): CliOptions | { error: string } | { he
   if (!Number.isInteger(options.tier) || options.tier < 0) return { error: "--tier must be a whole number" };
   if (!Number.isInteger(options.trials) || options.trials < 1) return { error: "--trials must be at least 1" };
   if (options.maxBudgetUsd !== null && !(options.maxBudgetUsd >= 0)) return { error: "--max-budget-usd must be a number of dollars" };
+  if (!Number.isInteger(options.judgeTimeoutMs) || options.judgeTimeoutMs < 1) return { error: "--judge-timeout-ms must be a whole number of milliseconds" };
+  if (options.judgeModel !== undefined) {
+    const reason = unpinnedReason(options.judgeModel);
+    if (reason) return { error: `--judge-model: ${reason}` };
+  }
+  if (options.rejudge !== undefined) {
+    if (!options.judge) return { error: "--rejudge needs the judge; leave out --no-judge" };
+    if (options.models.length) return { error: "--rejudge re-scores a saved run; leave out --models" };
+    return options;
+  }
   if (!options.list && options.models.length === 0) return { error: "--models is required" };
   return options;
 }
@@ -102,12 +129,14 @@ export interface CliDeps {
   err: (text: string) => void;
   cwd: string;
   runner?: RunnerOptions;
+  /** Resolves judge models; tests pass scripted ones. */
+  resolveJudge?: JudgeOptions["resolveModel"];
   /** Clock and commit, fixed in tests. */
   now?: () => Date;
   sha?: () => string;
 }
 
-/** The `eval:bench` command. Returns the exit code: 0, or 1 when a trial failed to run, 2 for bad arguments. */
+/** The `eval:bench` command. Returns the exit code: 0, or 1 when a trial or a judge call failed to run, 2 for bad arguments. */
 export async function main(argv: string[], deps: CliDeps): Promise<number> {
   const parsed = parseArgs(argv);
   if ("help" in parsed) {
@@ -118,6 +147,7 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
     deps.err(`${parsed.error}\n\n${USAGE}\n`);
     return 2;
   }
+  if (parsed.rejudge !== undefined) return rejudge(parsed, parsed.rejudge, deps);
   const cases = selectCases(parsed.tier, parsed.cases);
   if (parsed.list) {
     deps.out(`${cases.map((c) => `${c.id.padEnd(48)} ${c.title}`).join("\n")}\n`);
@@ -127,15 +157,15 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
     deps.err(`No Tier ${parsed.tier} cases match.\n`);
     return 2;
   }
-  const baseline = parsed.diff ? (JSON.parse(readFileSync(resolve(deps.cwd, parsed.diff), "utf8")) as MatrixReport) : undefined;
-  const live = parsed.models.some((m) => !m.startsWith("mock:"));
-  const env = process.env;
+  const baseline = parsed.diff ? readReport(deps.cwd, parsed.diff) : undefined;
+  const judge = parsed.judge ? judgeOptions(parsed, parsed.models, deps) : undefined;
+  const live = [...parsed.models, ...(judge ? [judge.model] : [])].some((m) => !m.startsWith("mock:"));
   const runner: RunnerOptions = {
-    // Published prices come from the providers' model lists, as in the app.
-    ...(live ? { catalog: createProviderCatalog({ keys: { ...(env.OPENROUTER_API_KEY ? { openrouter: env.OPENROUTER_API_KEY } : {}), ...(env.ANTHROPIC_API_KEY ? { anthropic: env.ANTHROPIC_API_KEY } : {}), ...(env.OPENAI_API_KEY ? { openai: env.OPENAI_API_KEY } : {}) } }) } : {}),
+    ...(live ? { catalog: liveCatalog() } : {}),
     prices: parsed.prices,
     ...deps.runner,
   };
+  if (judge && runner.catalog) judge.catalog = runner.catalog;
   const started = (deps.now ?? (() => new Date()))();
   const total = cases.length * parsed.models.length * parsed.trials;
   let done = 0;
@@ -146,10 +176,11 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
     effort: parsed.effort,
     trials: parsed.trials,
     maxBudgetUsd: parsed.maxBudgetUsd,
+    ...(judge ? { judge } : {}),
     onTrial: (t: TrialResult) => {
       done++;
       const mark = t.status === "skipped" ? "skip" : t.pass ? "pass" : "FAIL";
-      deps.err(`[${done}/${total}] ${mark} ${t.model} ${t.caseId}${t.status === "skipped" ? "" : ` (${t.latencyMs} ms)`}\n`);
+      deps.err(`[${done}/${total}] ${mark} ${t.model} ${t.caseId}${t.status === "skipped" ? "" : ` (${t.latencyMs} ms)`}${judgeMark(t)}\n`);
     },
   });
   const report = buildMatrixReport(trials, {
@@ -161,11 +192,74 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
     budgetExhausted,
     ...(budgetStopReason ? { budgetStopReason } : {}),
     caseIds: cases.map((c) => c.id),
+    ...(judge ? { judge: judgeProvenance(judge, trials) } : {}),
   });
+  emit(report, parsed, baseline, deps);
+  return trials.some((t) => t.status === "failed" || t.judge?.status === "failed") ? 1 : 0;
+}
+
+/** Published prices come from the providers' model lists, as in the app. */
+function liveCatalog() {
+  const env = process.env;
+  return createProviderCatalog({ keys: { ...(env.OPENROUTER_API_KEY ? { openrouter: env.OPENROUTER_API_KEY } : {}), ...(env.ANTHROPIC_API_KEY ? { anthropic: env.ANTHROPIC_API_KEY } : {}), ...(env.OPENAI_API_KEY ? { openai: env.OPENAI_API_KEY } : {}) } });
+}
+
+function readReport(cwd: string, path: string): MatrixReport {
+  const report = JSON.parse(readFileSync(resolve(cwd, path), "utf8")) as MatrixReport;
+  if (!report || !Array.isArray(report.trials) || !report.provenance) throw new Error(`${path} isn't an eval:bench report (saved with --out)`);
+  return report;
+}
+
+/** The judge for a run: the pinned --judge-model, or the default for the models under test. */
+function judgeOptions(parsed: CliOptions, modelsUnderTest: string[], deps: CliDeps, saved?: string): JudgeOptions {
+  let model = parsed.judgeModel ?? saved;
+  if (!model) {
+    const chosen = defaultJudgeModel(modelsUnderTest);
+    if (chosen.note) deps.err(`${chosen.note}\n`);
+    model = chosen.model;
+  }
+  return { model, prices: parsed.prices, timeoutMs: parsed.judgeTimeoutMs, ...(deps.resolveJudge ? { resolveModel: deps.resolveJudge } : {}) };
+}
+
+const judgeMark = (t: TrialResult) => {
+  const j = t.judge;
+  if (!j) return "";
+  if (j.status !== "judged") return ` · judge ${j.status}`;
+  return ` · rubric ${j.verdicts.filter((v) => v.pass).length}/${j.verdicts.length}`;
+};
+
+function emit(report: MatrixReport, parsed: CliOptions, baseline: MatrixReport | undefined, deps: CliDeps) {
   if (parsed.out) writeFileSync(resolve(deps.cwd, parsed.out), `${JSON.stringify(report, null, 2)}\n`);
   if (parsed.json) deps.out(`${JSON.stringify(report, null, 2)}\n`);
   else deps.out(`${formatMatrix(report)}\n${baseline ? `\n${formatDiff(baseline, report)}\n` : ""}`);
-  return trials.some((t) => t.status === "failed") ? 1 : 0;
+}
+
+/**
+ * `--rejudge <run.json>`: judges a saved run's transcripts again with today's rubrics (and the given or saved judge),
+ * keeping every tutor result as it was. Returns 1 when a judge call failed.
+ */
+async function rejudge(parsed: CliOptions, path: string, deps: CliDeps): Promise<number> {
+  const saved = readReport(deps.cwd, path);
+  const baseline = parsed.diff ? readReport(deps.cwd, parsed.diff) : undefined;
+  const judge = judgeOptions(parsed, [...new Set(saved.trials.map((t) => t.model))], deps, saved.provenance.judge?.model);
+  if (!judge.model.startsWith("mock:")) judge.catalog = deps.runner?.catalog ?? liveCatalog();
+  const total = saved.trials.length;
+  let done = 0;
+  const { trials, provenance } = await rejudgeTrials(saved, {
+    cases: allCases,
+    judge,
+    maxBudgetUsd: parsed.maxBudgetUsd,
+    from: path,
+    gitSha: (deps.sha ?? (() => gitSha(deps.cwd)))(),
+    now: (deps.now ?? (() => new Date()))(),
+    onTrial: (t) => {
+      done++;
+      if (t.judge) deps.err(`[${done}/${total}] ${t.model} ${t.caseId}${judgeMark(t)}${rubricMisses(t) ? ` (${rubricMisses(t)})` : ""}\n`);
+    },
+  });
+  const report = buildMatrixReport(trials, { ...saved.provenance, judge: provenance });
+  emit(report, parsed, baseline, deps);
+  return trials.some((t) => t.judge?.status === "failed") ? 1 : 0;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

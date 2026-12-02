@@ -1,7 +1,7 @@
 import { LinkConceptsInput, RememberInput, artifactKinds, kindForTool } from "@mivra/protocol";
 import { describe, expect, it } from "vitest";
 import { allCases, selectCases } from "../src/cases/index.js";
-import { pillars, type Check } from "../src/types.js";
+import { pillars, rubricFocuses, type Check } from "../src/types.js";
 
 const context = { documentIds: ["doc-1"], memoryIds: { exam: "mem-1" } };
 const schemaFor = (toolName: string) => {
@@ -36,6 +36,31 @@ describe("Tier 1 cases", () => {
     }
     for (const c of allCases.filter((c) => c.tags?.includes("tool-disambiguation"))) {
       expect(c.checks.some((k) => k.type === "tool_kind"), c.id).toBe(true);
+    }
+  });
+
+  it("have a sample-specific binary rubric, with at least one must criterion", () => {
+    for (const c of allCases) {
+      const rubric = c.rubric ?? [];
+      expect(rubric.length, c.id).toBeGreaterThanOrEqual(2);
+      expect(rubric.some((r) => r.weight === "must"), c.id).toBe(true);
+      expect(new Set(rubric.map((r) => r.id)).size, c.id).toBe(rubric.length);
+      for (const r of rubric) {
+        expect(r.id, c.id).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+        expect(r.criterion, `${c.id}:${r.id}`).toMatch(/^(Does|Do|Is|Are) .+\?$/);
+        expect(rubricFocuses, `${c.id}:${r.id}`).toContain(r.focus);
+      }
+    }
+  });
+
+  it("cover every rubric focus, and judge memory adaptation only where memories are seeded", () => {
+    const focuses = new Set(allCases.flatMap((c) => (c.rubric ?? []).map((r) => r.focus)));
+    expect(focuses).toEqual(new Set(rubricFocuses));
+    for (const c of allCases.filter((c) => c.rubric?.some((r) => r.focus === "memory-adaptation"))) {
+      expect(c.seed.memories?.length || /\b(final|exam)\b/i.test(c.input.message), c.id).toBeTruthy();
+    }
+    for (const c of allCases.filter((c) => c.rubric?.some((r) => r.focus === "distractor-plausibility"))) {
+      expect(c.checks.some((k) => k.type === "tool_called" && /^ask_(multiple_choice|placement_question)$/.test(k.name)), c.id).toBe(true);
     }
   });
 
