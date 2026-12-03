@@ -226,7 +226,7 @@ export function StartCourseForm({
       <section
         aria-labelledby={`${goalId}-plan`}
         className={cn(
-          "bg-card border-border-strong shadow-paper flex flex-col gap-4 rounded-xl border p-5 transition-opacity duration-300 sm:p-6",
+          "bg-card border-border-strong shadow-paper flex flex-col gap-4 rounded-xl border p-5 transition-opacity duration-200 sm:p-6",
           !hasGoal && "opacity-60 focus-within:opacity-100 hover:opacity-100",
         )}
       >
