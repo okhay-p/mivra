@@ -741,6 +741,7 @@ function CourseSession(props: SessionProps) {
               <Button
                 size="xs"
                 variant="outline"
+                className="h-auto min-h-6 max-w-full shrink py-1 text-left whitespace-normal"
                 onClick={() => {
                   setFocusSection(undefined);
                   setSelected(current.lesson!.id);
