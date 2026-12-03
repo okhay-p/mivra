@@ -92,10 +92,31 @@ export function searchModels(models: CatalogModel[], query: string): CatalogMode
   });
 }
 
+/** The last picker loaded, so the model's name and the ChatGPT plan line take their place before the server answers. */
+const PICKER_CACHE_KEY = "mivra-model-picker";
+
+function cachedPicker(): ModelPickerView | undefined {
+  try {
+    const saved = localStorage.getItem(PICKER_CACHE_KEY);
+    return saved ? (JSON.parse(saved) as ModelPickerView) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The app-wide model selection (ADR-012): loads the picker, and saves changes to the server. */
 export function useModelPicker() {
-  const [view, setView] = useState<ModelPickerView>();
+  // Starts from the last one loaded and refreshes at once, so the controls don't move when it arrives.
+  const [view, setView] = useState<ModelPickerView | undefined>(cachedPicker);
   const [error, setError] = useState<string>();
+  useEffect(() => {
+    if (!view) return;
+    try {
+      localStorage.setItem(PICKER_CACHE_KEY, JSON.stringify(view));
+    } catch {
+      // Storage full or blocked: the picker just loads without a head start.
+    }
+  }, [view]);
 
   const refresh = useCallback(async () => {
     const result = await getModelPicker();

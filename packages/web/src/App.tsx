@@ -572,6 +572,8 @@ function CourseSession(props: SessionProps) {
   const { sessionId } = props;
   const [course, setCourse] = useState<CourseView>();
   const [lessons, setLessons] = useState<CourseLessonsView>();
+  // The lesson list has been asked for once. Until then the course can't tell which layout it has, so it waits.
+  const [listed, setListed] = useState(false);
   const [selected, setSelected] = useState<string>();
   const [focusSection, setFocusSection] = useState<string>();
   const [tutorOpen, setTutorOpen] = useState(false);
@@ -595,14 +597,16 @@ function CourseSession(props: SessionProps) {
   const refresh = useCallback(async () => {
     const found = await getCourse(sessionId);
     if (!found.ok) return setError(found.error);
-    setCourse(found.value);
     // The syllabus may come from an automatic continuation, which doesn't count as a reply here, and it
     // brings the tutor's title and icon for the sidebar and header (#58).
     if (wasInterviewing.current && found.value.status !== "interviewing") onReply.current();
     wasInterviewing.current = found.value.status === "interviewing";
-    if (found.value.status === "interviewing") return;
+    if (found.value.status === "interviewing") return setCourse(found.value);
+    // The course and its lessons render together, so the page settles on its layout at once.
     const list = await listCourseLessons(found.value.id);
+    setCourse(found.value);
     if (list.ok) setLessons(list.value);
+    setListed(true);
   }, [sessionId]);
   useEffect(() => {
     void refresh();
@@ -681,7 +685,7 @@ function CourseSession(props: SessionProps) {
   };
 
   if (error) return <Notice error>{error}</Notice>;
-  if (!course) return null;
+  if (!course || (course.status !== "interviewing" && !listed)) return null;
   const next = lessons?.topics.find((t) => t.topicId === lessons.nextTopicId);
 
   if (!lessonId) {
