@@ -802,11 +802,11 @@ function NotesGraphDrawing({
     if (next !== undefined) moveTo(next);
   };
 
-  // Drag the background to pan.
+  // Drag the background to pan. A finger already pans the box by scrolling it, so only a mouse or pen drags.
   const drag = useRef<{ x: number; y: number; left: number; top: number } | undefined>(undefined);
   const onPointerDown = (e: PointerEvent) => {
     const box = scroller.current;
-    if (!box || e.button !== 0 || (e.target as Element).closest("button")) return;
+    if (!box || e.button !== 0 || e.pointerType === "touch" || (e.target as Element).closest("button")) return;
     drag.current = { x: e.clientX, y: e.clientY, left: box.scrollLeft, top: box.scrollTop };
     (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
   };

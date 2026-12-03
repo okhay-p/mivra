@@ -236,7 +236,7 @@ export function App() {
       <UsagePanel open={usageOpen} onOpenChange={setUsageOpen} />
       <ChatGptWelcome />
       <DeleteSessionDialog session={deleting} onClose={() => setDeleting(undefined)} onDeleted={deleted} />
-      <SidebarInset className="h-svh min-w-0 overflow-hidden">
+      <SidebarInset className="h-dvh min-w-0 overflow-hidden">
         <header className="flex h-13 shrink-0 items-center gap-2 border-b px-3">
           <SidebarTrigger />
           <Separator orientation="vertical" className="mr-1 data-[orientation=vertical]:h-4" />
@@ -1273,6 +1273,7 @@ function Composer({
             onChange={(e) => onInputChange(e.target.value)}
             placeholder={placeholder}
             aria-label="Message"
+            enterKeyHint="send"
             readOnly={disabled}
             autoFocus
           />

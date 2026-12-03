@@ -186,6 +186,23 @@
   body {
     @apply bg-background text-foreground font-sans antialiased;
   }
+  /*
+   * Phones (Tailwind's preflight already clears the tap highlight). The app scrolls inside its own panes, so a
+   * pull at the top of one mustn't reload the page and drop an unsent message. Controls fire on the first tap
+   * instead of waiting to see if it's a double-tap zoom, and a long press on one doesn't select its label;
+   * text that's content stays selectable.
+   */
+  html,
+  body {
+    overscroll-behavior: none;
+  }
+  :is(button, a[href], [role="button"], [role="tab"], [role="option"], [role="menuitem"], summary, label) {
+    touch-action: manipulation;
+  }
+  :is(button, [role="button"], [role="tab"], [role="menuitem"], summary) {
+    -webkit-user-select: none;
+    user-select: none;
+  }
   h1,
   h2,
   h3 {

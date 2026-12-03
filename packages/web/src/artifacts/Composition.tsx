@@ -84,7 +84,7 @@ export function Composition({ view }: ArtifactProps<"composition">) {
         </Button>
         <select
           aria-label="Go to step"
-          className="border-border-strong bg-card focus-visible:ring-ring/50 h-8 max-w-[11rem] min-w-0 truncate rounded-md border px-2 font-mono text-xs outline-none focus-visible:ring-[3px]"
+          className="border-border-strong bg-card focus-visible:ring-ring/50 h-8 max-w-[11rem] min-w-0 truncate rounded-md border px-2 font-mono text-base outline-none md:text-xs focus-visible:ring-[3px]"
           value={index}
           onChange={(e) => navigate(Number(e.target.value), "seek")}
           // The select's own arrow keys pick an option; they mustn't also step the card.

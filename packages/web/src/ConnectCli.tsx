@@ -63,7 +63,7 @@ export function ConnectCli() {
           aria-label="Token"
           type={shown ? "text" : "password"}
           value={token}
-          className="min-w-0 flex-1 font-mono text-xs"
+          className="min-w-0 flex-1 font-mono text-base md:text-xs"
           onFocus={(e) => e.currentTarget.select()}
         />
         <Button type="button" variant="outline" size="sm" aria-pressed={shown} aria-label={shown ? "Hide token" : "Show token"} onClick={() => setShown((s) => !s)}>
