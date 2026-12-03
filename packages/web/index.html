@@ -2,7 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
+    <!-- The phone's status bar and browser chrome take the page background (--background in src/styles.css). -->
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f8f5ef" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#110e0b" />
     <title>Mivra</title>
     <script>
       // Applies the saved theme before first paint, so the page never flashes the wrong one (see src/theme.ts).
@@ -13,6 +16,10 @@
         } catch (e) {}
         var dark = saved === "dark" || (saved !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
         document.documentElement.classList.toggle("dark", dark);
+        // A theme picked in the app can differ from the OS one, so both tags follow it.
+        document.querySelectorAll('meta[name="theme-color"]').forEach(function (meta) {
+          meta.setAttribute("content", dark ? "#110e0b" : "#f8f5ef");
+        });
       })();
     </script>
   </head>

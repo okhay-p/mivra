@@ -274,7 +274,7 @@ export function CodeExercise({ view, replyInProgress, onUpdate, onRefresh }: Art
             autoCapitalize="off"
             autoCorrect="off"
             wrap="off"
-            className={cn("bg-card dark:bg-card min-h-40 resize-y overflow-x-auto font-mono text-xs leading-relaxed md:text-xs", python ? "[tab-size:4]" : "[tab-size:2]")}
+            className={cn("bg-card dark:bg-card min-h-40 resize-y overflow-x-auto font-mono text-base leading-relaxed md:text-xs", python ? "[tab-size:4]" : "[tab-size:2]")}
             data-testid="exercise-editor"
           />
           <p id={hintId} className="text-muted-foreground text-xs">

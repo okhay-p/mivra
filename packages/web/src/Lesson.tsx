@@ -99,7 +99,7 @@ export function TopicList({
                     <CircleDashed className="size-4" />
                   )}
                 </span>
-                <span className="min-w-0">
+                <span className="min-w-0 wrap-anywhere">
                   {i + 1}. {topic.title}
                   <span className="sr-only">{statusLabel(status)}</span>
                 </span>
@@ -242,7 +242,13 @@ export function LessonPage({
                 <ul className="flex flex-wrap gap-2 text-sm" aria-label="Revisits">
                   {section.revisits.map((link) => (
                     <li key={link.sectionId}>
-                      <Button variant="outline" size="xs" onClick={() => onOpenSection?.(link.lessonId, link.sectionId)} disabled={!onOpenSection}>
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        className="h-auto min-h-6 max-w-full py-1 text-left whitespace-normal"
+                        onClick={() => onOpenSection?.(link.lessonId, link.sectionId)}
+                        disabled={!onOpenSection}
+                      >
                         <CornerUpLeft aria-hidden /> {link.lessonTitle}: {link.title}
                       </Button>
                     </li>
@@ -326,7 +332,7 @@ export function LessonPage({
             courseComplete ? <p className="font-medium">You've reached the end of the syllabus.</p> : null
           ) : (
             <Button
-              className="self-start"
+              className="h-auto min-h-9 max-w-full self-start text-left whitespace-normal"
               disabled={busy}
               onClick={async () => {
                 setBusy(true);

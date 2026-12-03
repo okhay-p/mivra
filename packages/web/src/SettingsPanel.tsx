@@ -3,7 +3,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { Spinner } from "@/components/ui/spinner";
+import { Skeleton } from "@/components/ui/skeleton";
 import { OPEN_USAGE, getModelTasks, resetModelTask, setModelTask, type ModelSelection, type ModelTaskId, type ModelTaskView } from "./api.js";
 import { ConnectCli } from "./ConnectCli.js";
 import { ModelPicker, modelLabel, useModelPicker, type ModelPickerState } from "./ModelPicker.js";
@@ -79,13 +79,26 @@ function ModelsSection() {
         </p>
       </div>
       {error && <p className="text-destructive text-sm" role="alert">{error}</p>}
-      {!tasks && !error && (
-        <p className="text-muted-foreground flex items-center gap-2 text-sm" role="status">
-          <Spinner aria-hidden="true" /> Loading…
-        </p>
-      )}
+      {/* The tasks are known up front, so each takes its row's place while loading and the sections below stay put. */}
+      {!tasks && !error && (Object.keys(TASKS) as ModelTaskId[]).map((id) => <TaskRowLoading key={id} id={id} />)}
       {tasks?.map((task) => <TaskRow key={task.id} task={task} picker={picker} onChange={replace} />)}
     </section>
+  );
+}
+
+/** A task's row while its model loads, the size of the row it becomes. */
+function TaskRowLoading({ id }: { id: ModelTaskId }) {
+  const { title, description } = TASKS[id];
+  return (
+    <div role="status" aria-label={`${title}: loading`} className="flex flex-col gap-2 rounded-md border p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h4 className="text-sm font-medium">{title}</h4>
+        <Skeleton className="h-5.5 w-28 rounded-full" />
+      </div>
+      <p className="text-muted-foreground text-sm">{description}</p>
+      <Skeleton className="h-10 w-full" />
+      <Skeleton className="h-8 w-40" />
+    </div>
   );
 }
 

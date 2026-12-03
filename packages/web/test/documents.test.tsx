@@ -2,6 +2,7 @@ import type { DocumentView } from "@mivra/protocol";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AttachButton, DocumentChips, useDocuments } from "../src/Documents.js";
+import { TooltipProvider } from "@/components/ui/tooltip";
 
 const doc = (over: Partial<DocumentView> = {}): DocumentView => ({
   messageId: null,
@@ -25,11 +26,12 @@ const file = (name = "notes.pdf", size = 10) => {
 
 function Harness({ sessionId }: { sessionId: string }) {
   const documents = useDocuments(sessionId);
+  // The app's one tooltip provider (in the sidebar) is what lets neighbouring tooltips skip their delay.
   return (
-    <>
+    <TooltipProvider>
       <DocumentChips documents={documents} />
       <AttachButton documents={documents} />
-    </>
+    </TooltipProvider>
   );
 }
 const choose = (f: File) => fireEvent.change(screen.getByTestId("document-input"), { target: { files: [f] } });
