@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { CatalogModel, ModelPickerView } from "../src/api.js";
-import { ModelPicker, modelLabel, searchModels, shortModelName, useModelPicker } from "../src/ModelPicker.js";
+import { cachedPicker, ModelPicker, modelLabel, searchModels, shortModelName, useModelPicker } from "../src/ModelPicker.js";
 
 const model = (id: string, name: string, reasoning: CatalogModel["reasoning"] = null): CatalogModel => ({
   id: `openrouter:${id}`,
@@ -192,5 +192,26 @@ describe("ModelPicker", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("can't be checked");
     // The selection didn't change.
     expect(screen.getByRole("button", { name: "Model: Claude Sonnet 5.5. Change model" })).toBeTruthy();
+  });
+});
+
+describe("cachedPicker", () => {
+  const key = "mivra-model-picker";
+
+  it("returns a saved picker of the current shape", () => {
+    localStorage.setItem(key, JSON.stringify(picker()));
+    expect(cachedPicker()?.current.model).toBe(sonnet.id);
+  });
+
+  it.each([
+    ["corrupt JSON", "{not json"],
+    ["an empty object", "{}"],
+    ["an array", "[]"],
+    ["an older shape without models", JSON.stringify({ ...picker(), models: undefined })],
+    ["a current selection without a model", JSON.stringify({ ...picker(), current: {} })],
+  ])("drops %s instead of rendering it", (_, saved) => {
+    localStorage.setItem(key, saved);
+    expect(cachedPicker()).toBeUndefined();
+    expect(localStorage.getItem(key)).toBeNull();
   });
 });

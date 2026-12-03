@@ -225,6 +225,9 @@
     --tw-exit-translate-x: 0;
     --tw-exit-translate-y: 0;
     --tw-exit-scale: 1;
+    /* Sheets only slide, so give every overlay a fade to fall back on. */
+    --tw-enter-opacity: 0;
+    --tw-exit-opacity: 0;
   }
 }
 

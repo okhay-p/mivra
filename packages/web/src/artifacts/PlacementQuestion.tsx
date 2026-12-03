@@ -76,7 +76,8 @@ export function PlacementQuestion({ view, replyInProgress, onUpdate, onRefresh }
                 aria-pressed={chosen === i}
                 className={cn(
                   "border-border-strong dark:border-border-strong bg-card dark:bg-card hover:bg-sunken dark:hover:bg-sunken h-auto max-w-full rounded-[10px] px-3.5 py-2 text-left font-medium whitespace-normal wrap-anywhere",
-                  answered && "disabled:opacity-100",
+                  // Once answered, an option is text to copy, not a control.
+                  answered && "disabled:opacity-100 select-text",
                   submitting === i && "border-foreground dark:border-foreground",
                   result === "correct" && "border-success bg-success/10 dark:border-success dark:bg-success/15",
                   result === "incorrect" && "border-destructive bg-destructive/10 dark:border-destructive dark:bg-destructive/15",

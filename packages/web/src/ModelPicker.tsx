@@ -95,13 +95,34 @@ export function searchModels(models: CatalogModel[], query: string): CatalogMode
 /** The last picker loaded, so the model's name and the ChatGPT plan line take their place before the server answers. */
 const PICKER_CACHE_KEY = "mivra-model-picker";
 
-function cachedPicker(): ModelPickerView | undefined {
+/** The fields the first render reads. Anything else (an older Mivra's shape, a corrupt value) is dropped, never rendered. */
+function isPickerView(value: unknown): value is ModelPickerView {
+  if (!value || typeof value !== "object") return false;
+  const v = value as Record<string, unknown>;
+  const current = v.current as Record<string, unknown> | null | undefined;
+  return (
+    !!current && typeof current === "object" && typeof current.model === "string" &&
+    ["models", "providers", "pinned", "recent", "suggested"].every((key) => Array.isArray(v[key])) &&
+    (v.models as unknown[]).every((m) => !!m && typeof m === "object" && typeof (m as { id?: unknown }).id === "string")
+  );
+}
+
+export function cachedPicker(): ModelPickerView | undefined {
   try {
     const saved = localStorage.getItem(PICKER_CACHE_KEY);
-    return saved ? (JSON.parse(saved) as ModelPickerView) : undefined;
+    if (!saved) return undefined;
+    const parsed: unknown = JSON.parse(saved);
+    if (isPickerView(parsed)) return parsed;
+    localStorage.removeItem(PICKER_CACHE_KEY);
   } catch {
-    return undefined;
+    // Unreadable JSON or blocked storage: start without it.
+    try {
+      localStorage.removeItem(PICKER_CACHE_KEY);
+    } catch {
+      // Blocked storage.
+    }
   }
+  return undefined;
 }
 
 /** The app-wide model selection (ADR-012): loads the picker, and saves changes to the server. */
@@ -112,7 +133,8 @@ export function useModelPicker() {
   useEffect(() => {
     if (!view) return;
     try {
-      localStorage.setItem(PICKER_CACHE_KEY, JSON.stringify(view));
+      // Not why the model can't run: that's for the server to say again, not to flash from an old visit.
+      localStorage.setItem(PICKER_CACHE_KEY, JSON.stringify({ ...view, unavailable: null }));
     } catch {
       // Storage full or blocked: the picker just loads without a head start.
     }
@@ -120,8 +142,10 @@ export function useModelPicker() {
 
   const refresh = useCallback(async () => {
     const result = await getModelPicker();
-    if (result.ok) setView(result.value);
-    else setError(result.error);
+    if (result.ok) {
+      setView(result.value);
+      setError(undefined);
+    } else setError(result.error);
   }, []);
   useEffect(() => {
     void refresh();
