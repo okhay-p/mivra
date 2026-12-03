@@ -126,7 +126,7 @@ function SidebarProvider({
 
   return (
     <SidebarContext.Provider value={contextValue}>
-      <TooltipProvider delayDuration={0}>
+      <TooltipProvider>
         <div
           data-slot="sidebar-wrapper"
           style={
@@ -530,20 +530,18 @@ function SidebarMenuButton({
     }
   }
 
-  // The tooltip only shows on the collapsed desktop rail. Elsewhere it's kept closed, not just hidden: an open but
-  // hidden tooltip is still a layer, so focusing a button (as opening the mobile sheet does) would make the first
-  // Escape close that invisible tooltip instead of the sheet.
-  const hidden = state !== "collapsed" || isMobile
+  // The tooltip only shows on the collapsed desktop rail. Elsewhere there's no tooltip at all, not just a hidden
+  // one: an open but hidden tooltip is still a layer, so focusing a button (as opening the mobile sheet does) would
+  // make the first Escape close that invisible tooltip instead of the sheet. Nor a closed controlled one: asking it
+  // to open still tells the shared provider a tooltip opened, and every other tooltip would then skip its delay.
+  if (state !== "collapsed" || isMobile) {
+    return button
+  }
 
   return (
-    <Tooltip open={hidden ? false : undefined}>
+    <Tooltip>
       <TooltipTrigger asChild>{button}</TooltipTrigger>
-      <TooltipContent
-        side="right"
-        align="center"
-        hidden={hidden}
-        {...tooltip}
-      />
+      <TooltipContent side="right" align="center" {...tooltip} />
     </Tooltip>
   )
 }

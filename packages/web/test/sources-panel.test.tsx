@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DocumentChips, LibraryAttachButton, useDocuments } from "../src/Documents.js";
 import { SourcesPanel } from "../src/SourcesPanel.js";
+import { TooltipProvider } from "@/components/ui/tooltip";
 
 const source = (over: Partial<SourceView> = {}): SourceView => ({
   id: "doc-1",
@@ -82,11 +83,12 @@ describe("SourcesPanel", () => {
 
 function PickerHarness({ sessionId }: { sessionId: string }) {
   const documents = useDocuments(sessionId);
+  // The app's one tooltip provider (in the sidebar) is what lets neighbouring tooltips skip their delay.
   return (
-    <>
+    <TooltipProvider>
       <DocumentChips documents={documents} />
       <LibraryAttachButton documents={documents} />
-    </>
+    </TooltipProvider>
   );
 }
 
