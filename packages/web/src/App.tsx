@@ -277,6 +277,11 @@ export function App() {
             sessionId={activeId}
             course={Boolean(active?.courseId)}
             roadmap={active ? isRoadmapSession(active) : false}
+            linkedCoursesKey={
+              active && isRoadmapSession(active)
+                ? sessions.filter((s) => s.courseId && s.roadmapId === active.roadmapId).map((s) => `${s.id}:${s.title}`).sort().join("|")
+                : undefined
+            }
             linkableCourses={sessions.flatMap((s) => (s.courseId && !s.roadmapNodeId ? [{ courseId: s.courseId, title: s.title, icon: s.icon }] : []))}
             onOpenSession={(id) => showPane({ kind: "session", id })}
             start={start?.sessionId === activeId ? start : undefined}
@@ -356,7 +361,7 @@ function SessionSidebar({
   onOpenSettings: () => void;
   onOpenUsage: () => void;
 }) {
-  const { isMobile, setOpenMobile } = useSidebar();
+  const { isMobile, setOpenMobile, state: sidebarState } = useSidebar();
   // The entry whose title is being edited in place.
   const [renamingId, setRenamingId] = useState<string>();
   const doneRenaming = (id: string) => {
@@ -377,10 +382,19 @@ function SessionSidebar({
   const autoOpen = useMemo(() => autoExpandedRoadmaps(entries, activeId), [entries, activeId]);
   // Groups the learner opened or closed by hand, by roadmap id; the rest follow `autoOpen`.
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  // Opening a course always shows it: its group drops any earlier choice to stay closed.
+  // Opening a course always shows it: its group drops any earlier choice to stay closed. Only on opening, so folding
+  // the group afterwards sticks through later refreshes of the list.
+  const revealed = useRef<string | undefined>(undefined);
   useEffect(() => {
+    if (revealed.current === activeId) return;
     const holder = entries.find((e) => e.kind === "roadmap" && e.courses.some((c) => c.id === activeId));
-    if (holder?.kind !== "roadmap") return;
+    if (holder?.kind !== "roadmap") {
+      // Not listed yet (say, just started): try again once the list has it.
+      if (!entries.some((e) => e.id === activeId)) return;
+      revealed.current = activeId;
+      return;
+    }
+    revealed.current = activeId;
     setExpanded((prev) => {
       if (prev[holder.roadmapId] !== false) return prev;
       const next = { ...prev };
@@ -453,7 +467,7 @@ function SessionSidebar({
                 }
                 const open = expanded[entry.roadmapId] ?? autoOpen.has(entry.roadmapId);
                 // A collapsed group still shows where the learner is.
-                const holdsActive = s.id === activeId || (!open && entry.courses.some((c) => c.id === activeId));
+                const holdsActive = s.id === activeId || ((!open || (sidebarState === "collapsed" && !isMobile)) && entry.courses.some((c) => c.id === activeId));
                 return (
                   <Collapsible
                     key={s.id}
@@ -659,14 +673,16 @@ function SessionView({
   course,
   roadmap,
   linkableCourses,
+  linkedCoursesKey,
   onOpenSession,
   ...props
-}: SessionProps & { course: boolean; roadmap: boolean; linkableCourses: LinkableCourse[]; onOpenSession: (id: string) => void }) {
+}: SessionProps & { course: boolean; roadmap: boolean; linkableCourses: LinkableCourse[]; linkedCoursesKey?: string; onOpenSession: (id: string) => void }) {
   if (roadmap) {
     return (
       <RoadmapSession
         sessionId={props.sessionId}
         courses={linkableCourses}
+        linkedCoursesKey={linkedCoursesKey}
         onChanged={props.onReply}
         onOpenSession={onOpenSession}
         renderChat={(options) => <SessionLoader {...props} {...options} />}

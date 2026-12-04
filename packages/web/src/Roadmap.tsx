@@ -1,4 +1,4 @@
-import type { RoadmapAssertion, RoadmapDerivedStatus, RoadmapNodeView, RoadmapView } from "@mivra/protocol";
+import type { MasteryStatus, RoadmapAssertion, RoadmapDerivedStatus, RoadmapNodeView, RoadmapView } from "@mivra/protocol";
 import { ArrowUpRight, Check, CircleCheck, CircleDashed, CircleDot, Link2, MessagesSquare, Route, SkipForward, Unlink, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -9,7 +9,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { getRoadmap, updateRoadmapNode } from "./api.js";
 import { CourseIcon } from "./CourseIcon.js";
-import { MasteryBadge } from "./Mastery.js";
+import { MASTERY_ICON, MASTERY_LABEL, MasteryBadge } from "./Mastery.js";
 import { EYEBROW, PAPER_SHEET, PAPER_SHEET_HEADER, PAPER_SHEET_TITLE } from "./paper.js";
 import { prerequisitesByNode, roadmapTiers } from "./roadmap-layout.js";
 
@@ -67,6 +67,7 @@ function AssertionBadge({ assertion }: { assertion: NonNullable<RoadmapAssertion
 export function RoadmapSession({
   sessionId,
   courses,
+  linkedCoursesKey,
   renderChat,
   onChanged,
   onOpenSession,
@@ -74,6 +75,11 @@ export function RoadmapSession({
   sessionId: string;
   /** Courses not linked to any roadmap node yet. */
   courses: LinkableCourse[];
+  /**
+   * Changes whenever a course linked to this roadmap is renamed or deleted elsewhere (say, from the sidebar), so the
+   * roadmap reloads rather than show a course that's gone.
+   */
+  linkedCoursesKey?: string;
   renderChat: (options: RoadmapChatOptions) => ReactNode;
   /** The roadmap's title or its links changed, so the sidebar should reload. */
   onChanged: () => void;
@@ -96,7 +102,7 @@ export function RoadmapSession({
   }, [sessionId]);
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+  }, [refresh, linkedCoursesKey]);
 
   if (error) return <p className="text-destructive m-auto p-6 text-center">{error}</p>;
   if (!roadmap) return null;
@@ -216,7 +222,7 @@ export function RoadmapGraph({
       <NodeSheet
         roadmap={roadmap}
         node={selected}
-        prerequisites={selected ? (prerequisites.get(selected.nodeKey) ?? []) : []}
+        prerequisites={prerequisites}
         courses={courses}
         onClose={() => setSelectedId(undefined)}
         onSelect={setSelectedId}
@@ -260,7 +266,7 @@ function NodeCard({ node, prerequisites, onOpen }: { node: RoadmapNodeView; prer
       {concepts.length > 0 && (
         <div className="flex flex-wrap gap-1" aria-label="Concept mastery">
           {concepts.slice(0, 3).map(([concept, summary]) => (
-            <MasteryBadge key={concept} status={summary.status} className="max-w-full" />
+            <ConceptChip key={concept} concept={concept} status={summary.status} />
           ))}
           {concepts.length > 3 && <span className="text-muted-foreground text-xs">+{concepts.length - 3}</span>}
         </div>
@@ -275,12 +281,33 @@ function NodeCard({ node, prerequisites, onOpen }: { node: RoadmapNodeView; prer
   );
 }
 
+/** A seed concept and the learner's mastery of it, compact enough for a card: the status's icon and colour, then the name. */
+function ConceptChip({ concept, status }: { concept: string; status: MasteryStatus }) {
+  const Icon = MASTERY_ICON[status];
+  return (
+    <Badge variant="outline" className={cn("max-w-full", MASTERY_CHIP_CLASS[status])} data-mastery={status} title={`${concept}: ${MASTERY_LABEL[status]}`}>
+      <Icon aria-hidden />
+      <span className="truncate">{concept}</span>
+      <span className="sr-only">: {MASTERY_LABEL[status]}</span>
+    </Badge>
+  );
+}
+
+// Grading colours only (ADR-008), as on the mastery badges.
+const MASTERY_CHIP_CLASS: Record<MasteryStatus, string> = {
+  strength: "border-success/40 bg-success/10 text-success",
+  focus: "border-destructive/40 bg-destructive/10 text-destructive",
+  practicing: "border-border-strong text-muted-foreground",
+  unsure: "border-border-strong text-muted-foreground border-dashed",
+  not_started: "border-border text-muted-foreground border-dashed",
+};
+
 type Busy = "known" | "skipped" | "clear" | "link" | "unlink";
 
 function NodeSheet({
   roadmap,
   node,
-  prerequisites,
+  prerequisites: prerequisitesByKey,
   courses,
   onClose,
   onSelect,
@@ -289,7 +316,8 @@ function NodeSheet({
 }: {
   roadmap: RoadmapView;
   node: RoadmapNodeView | undefined;
-  prerequisites: RoadmapNodeView[];
+  /** Every node's recommended prerequisites, by node key. */
+  prerequisites: Map<string, RoadmapNodeView[]>;
   courses: LinkableCourse[];
   onClose: () => void;
   onSelect: (nodeId: string) => void;
@@ -305,6 +333,8 @@ function NodeSheet({
     setError(undefined);
   }, [node]);
   const current = node ?? shown;
+  // From the node still shown, so the list doesn't empty while the sheet slides shut.
+  const prerequisites = (current && prerequisitesByKey.get(current.nodeKey)) ?? [];
 
   const patch = async (action: Busy, body: { assertion?: RoadmapAssertion; courseId?: string | null }) => {
     if (!current || busy) return;
@@ -350,7 +380,10 @@ function NodeSheet({
                           <Button variant="link" size="sm" className="h-auto min-w-0 shrink justify-start p-0 text-left whitespace-normal wrap-anywhere" onClick={() => onSelect(p.id)}>
                             {p.title}
                           </Button>
-                          <span className="ml-auto shrink-0">{p.assertion ? <AssertionBadge assertion={p.assertion} /> : <StatusBadge status={p.status} />}</span>
+                          <span className="ml-auto flex shrink-0 gap-1">
+                            <StatusBadge status={p.status} />
+                            {p.assertion && <AssertionBadge assertion={p.assertion} />}
+                          </span>
                         </li>
                       ))}
                     </ul>

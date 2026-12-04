@@ -15,11 +15,10 @@ test("a roadmap starts from the first screen, shows its tiers, takes assertions 
   await page.getByRole("button", { name: "Start roadmap" }).click();
 
   // The goal opens the placement chat, which writes the roadmap; the page becomes its layered view.
-  const entry = page.locator("[data-session-id]").filter({ hasText: goal.slice(0, 60) });
-  await expect(entry).toHaveCount(1);
-  const sessionId = await entry.getAttribute("data-session-id");
   const bar = page.getByRole("region", { name: "Roadmap" });
   await expect(bar).toContainText("0 of 5 done");
+  // The open roadmap's own entry, read once the roadmap is written (its title changes as it is).
+  const sessionId = await page.locator('[data-roadmap-id] [data-session-id][data-active="true"]').getAttribute("data-session-id");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Systems Programming Roadmap");
   await expect(page.locator(`[data-session-id="${sessionId}"]`)).toContainText("Systems Programming Roadmap");
 
@@ -75,6 +74,15 @@ test("a roadmap starts from the first screen, shows its tiers, takes assertions 
   await expect(page.locator(`[data-session-id="${courseSessionId}"]`)).toHaveCount(0);
   await group.getByRole("button", { name: /^Show courses in / }).click();
   await expect(page.locator(`[data-session-id="${courseSessionId}"]`)).toBeVisible();
+
+  // Renaming a linked course from the sidebar updates the roadmap shown beside it.
+  const child = group.getByRole("listitem").filter({ has: page.locator(`[data-session-id="${courseSessionId}"]`) });
+  await child.hover();
+  await child.getByRole("button", { name: "Session actions" }).click();
+  await page.getByRole("menuitem", { name: "Rename" }).click();
+  await page.getByRole("textbox", { name: "Title" }).fill("Renamed sockets course");
+  await page.keyboard.press("Enter");
+  await expect(card("sockets")).toContainText("Renamed sockets course");
 
   // Deleting the roadmap says, and does, keep its courses: they move back into the list.
   const item = page.locator(`[data-roadmap-id]`).filter({ has: page.locator(`[data-session-id="${sessionId}"]`) });
