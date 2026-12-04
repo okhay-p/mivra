@@ -93,6 +93,10 @@ export interface Session {
   courseId: string | null;
   /** A course's subject icon by Lucide name; null for free chat or before the tutor names the course. */
   icon?: string | null;
+  /** For a roadmap session, its roadmap id; for a course linked to a roadmap node, its parent roadmap id. */
+  roadmapId?: string | null;
+  /** For a course linked to a roadmap node, that node's id. */
+  roadmapNodeId?: string | null;
 }
 
 /** Creates an empty session; the app does this only once a draft is sent or given a file. */

@@ -17,6 +17,7 @@ import {
 import type { KnowledgeStore } from "../store/knowledge-store.js";
 import type { LessonStore } from "../store/lesson-store.js";
 import type { NoteStore } from "../store/note-store.js";
+import type { RoadmapStore } from "../store/roadmap-store.js";
 import { callOptionsFor, type ModelSelection } from "../model.js";
 import type { ModelSettings } from "../models/selection.js";
 import type { UsageTracker } from "../usage/tracker.js";
@@ -32,6 +33,7 @@ import { errorText, publicErrorText } from "./errors.js";
 import { MAX_CONCEPTS, MAX_CONCEPT_EDGES, MAX_COURSES, MAX_EVIDENCE, MAX_IMPORTED_MEMORIES, MAX_MEMORIES, CONCEPT_GRAPH_RULES, conceptGraphContext, deriveConceptState, learnerContext } from "./learner-context.js";
 import { matchConceptKeysInText, noteContext } from "./note-context.js";
 import { reviewContext } from "./review-queue.js";
+import { roadmapContext } from "./roadmap-context.js";
 import { budgetTranscript, transcriptChars } from "./transcript-budget.js";
 
 // The UI treats a dollar as ordinary text when it can't be maths ("costs $5 and $10"), so \\$ is only needed for a rare ambiguous case.
@@ -131,6 +133,7 @@ export interface TurnContextSources {
   store: SessionStore;
   registry: CapabilityRegistry;
   lessons?: LessonStore;
+  roadmaps?: RoadmapStore;
   notes?: NoteStore;
   knowledge?: KnowledgeStore;
 }
@@ -147,6 +150,7 @@ export interface AssembledTurnContext {
     /** The learner's record across sessions: evidence, memories, imports, other courses. */
     learnerContext?: string;
     courseContext?: string;
+    roadmapContext?: string;
     /** The concept-graph data message beside the latest learner message. */
     conceptGraph?: string;
     noteExcerpts?: string;
@@ -176,7 +180,7 @@ export const systemInstructions = (assembled: string | undefined) => (assembled 
  * same from turn to turn and the provider can cache them with the transcript.
  */
 export async function assembleTurnContext(
-  { store, registry, lessons, notes, knowledge }: TurnContextSources,
+  { store, registry, lessons, roadmaps, notes, knowledge }: TurnContextSources,
   conversation: UIMessage[],
   { sessionId, lessonId, selection }: { sessionId: string; lessonId?: string; selection: ModelSelection },
 ): Promise<AssembledTurnContext> {
@@ -187,6 +191,7 @@ export async function assembleTurnContext(
   let conceptEdges: ReturnType<KnowledgeStore["conceptNeighborhood"]> = [];
   if (knowledge) {
     const course = store.findCourseBySession(sessionId);
+    const roadmap = roadmaps?.findRoadmapBySession(sessionId);
     const courseSeeds: string[] = [];
     const textsToMatch: string[] = [learnerText];
     if (course) {
@@ -209,6 +214,15 @@ export async function assembleTurnContext(
           textsToMatch.push(topic.title);
         }
       }
+    } else if (roadmap && roadmaps) {
+      courseSeeds.push(roadmap.goal);
+      textsToMatch.push(roadmap.goal);
+      if (roadmap.activeVersion > 0) {
+        for (const node of roadmaps.listNodes(roadmap.id, roadmap.activeVersion)) {
+          courseSeeds.push(node.title, ...node.conceptKeys);
+          textsToMatch.push(node.title);
+        }
+      }
     }
     const noteConcepts = imported?.noteIds.length ? knowledge.conceptsForNotes(imported.noteIds).map((c) => c.key) : [];
     const textConcepts = matchConceptKeysInText(knowledge, ...textsToMatch);
@@ -228,6 +242,7 @@ export async function assembleTurnContext(
     lessons ? courseSummaries(store, lessons, { limit: MAX_COURSES, exceptSessionId: sessionId }) : [],
   );
   const course = courseContext(store, sessionId, lessons ? { lessons, lessonId, registry } : undefined);
+  const roadmap = roadmapContext(store, roadmaps, sessionId, lessons);
   // Each goes just before the learner's latest message: the concept graph, then notes, then the session's documents.
   return {
     citable: [...(imported?.citable ?? []), ...(documents?.citable ?? [])],
@@ -241,6 +256,7 @@ export async function assembleTurnContext(
     instructions: [
       learner,
       course,
+      roadmap,
       reviewContext(store, sessionId),
       lessons && rememberNudge(store, lessons, sessionId),
       imported?.rules,
@@ -252,6 +268,7 @@ export async function assembleTurnContext(
     sections: {
       learnerContext: learner || undefined,
       courseContext: course || undefined,
+      roadmapContext: roadmap || undefined,
       conceptGraph,
       noteExcerpts: imported?.excerpts,
       documentExcerpts: documents?.excerpts,
@@ -291,6 +308,8 @@ export interface TurnRunnerDeps {
   /** The app-wide model selection (ADR-012). */
   models: Pick<ModelSettings, "forRun">;
   lessons?: LessonStore;
+  /** Learning roadmaps (ADR-019), when available. */
+  roadmaps?: RoadmapStore;
   /** The learner's imported notes (ADR-014), searched each turn by the default context. */
   notes?: NoteStore;
   /** The distilled concept graph (ADR-014), queried each turn by the default context. */
@@ -382,7 +401,7 @@ function continuationEvent(): UIMessage {
  * stream the model's reply, and record how the run ended. Returns the reply as an AI SDK UI message
  * stream (SSE) response.
  */
-export function createTurnRunner({ store, registry, model, models, lessons, notes, knowledge, usage, assembleContext = defaultAssembleContext({ store, registry, lessons, notes, knowledge }) }: TurnRunnerDeps) {
+export function createTurnRunner({ store, registry, model, models, lessons, roadmaps, notes, knowledge, usage, assembleContext = defaultAssembleContext({ store, registry, lessons, roadmaps, notes, knowledge }) }: TurnRunnerDeps) {
   type ActiveTurn = {
     controller: AbortController;
     stopId: string;
@@ -449,6 +468,8 @@ export function createTurnRunner({ store, registry, model, models, lessons, note
       if (!session) return { ok: false, error: { kind: "not_found", message: "Session not found" } };
       // A lesson only counts as context for its own course's session.
       const course = store.findCourseBySession(sessionId);
+      const roadmap = roadmaps?.findRoadmapBySession(sessionId);
+      const isInterviewing = course?.status === "interviewing" || roadmap?.activeVersion === 0;
       let lessonId = requestedLesson && course && lessons?.findLesson(requestedLesson)?.courseId === course.id ? requestedLesson : undefined;
 
       const readyDocumentIds = continuation ? [] : documentIds ?? store.listDocuments(sessionId).filter(d => d.messageId === null).map(d => d.id);
@@ -516,7 +537,7 @@ export function createTurnRunner({ store, registry, model, models, lessons, note
       let assembled: Awaited<ReturnType<AssembleContext>>;
       try {
         // Plugin code runs here, so any failure must still release the run.
-        turnTools = registry.toolsFor({ sessionId, runId, store, lessons, notes, knowledge, lessonId });
+        turnTools = registry.toolsFor({ sessionId, runId, store, lessons, roadmaps, notes, knowledge, lessonId });
         assembled = await assembleContext(modelConversation(conversation, { store, registry }, continuation), { sessionId, lessonId, selection });
       } catch (error) {
         if (signal.aborted) return cancelledBeforeStream();
@@ -550,7 +571,7 @@ export function createTurnRunner({ store, registry, model, models, lessons, note
         messages: assembled.messages,
         tools: turnTools.tools,
         ...callOptionsFor(selection),
-        stopWhen: stepCountIs(course?.status === "interviewing" ? INTERVIEW_MAX_STEPS : MAX_STEPS),
+        stopWhen: stepCountIs(isInterviewing ? INTERVIEW_MAX_STEPS : MAX_STEPS),
         abortSignal: signal,
         onStepEnd: ({ providerMetadata }) => { stepMetadata.push(providerMetadata); },
         onChunk: ({ chunk }) => {

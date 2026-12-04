@@ -31,6 +31,7 @@ export * from "./code-exercise-python.js";
 export * from "./code-walkthrough.js";
 export * from "./composition.js";
 export * from "./course.js";
+export * from "./roadmap.js";
 export * from "./flashcard.js";
 export * from "./lesson.js";
 export * from "./review.js";

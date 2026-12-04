@@ -54,7 +54,8 @@ export const coreMemory: Plugin = {
               : { status: "rejected" as const, reason: saved.reason };
           },
         }),
-      { keepInTranscript: false, availableIn: ({ knowledge }) => Boolean(knowledge) },
+      // Roadmap generation never writes edges into ADR-014's concept graph (ADR-019).
+      { keepInTranscript: false, availableIn: ({ sessionId, knowledge, roadmaps }) => Boolean(knowledge) && roadmaps?.findRoadmapBySession(sessionId)?.activeVersion !== 0 },
     );
   },
 };
