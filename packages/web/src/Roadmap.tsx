@@ -196,6 +196,7 @@ export function RoadmapSession({
       </RoadmapBar>
       {roadmap.change?.source === "tutor" && (
         <RoadmapChangeBanner
+          key={roadmap.change.version}
           roadmap={roadmap}
           onUndone={(next) => {
             setRoadmap(next);

@@ -444,7 +444,7 @@ describe("CourseBar", () => {
     expect(screen.queryByRole("button", { name: /Systems/ })).toBeNull();
   });
 
-  it("offers to turn a broad goal into a roadmap when the tutor suggests it, only during placement", async () => {
+  it("offers to turn a broad goal into a roadmap when the tutor suggests it, before the first lesson", async () => {
     const onTurnIntoRoadmap = vi.fn().mockResolvedValueOnce("Couldn't start it").mockResolvedValueOnce(undefined);
     const suggested = { ...course, status: "interviewing" as const, syllabus: null, roadmapSuggestion: { reason: "Systems programming spans several courses." } };
     const { rerender } = render(<CourseBar course={suggested} onTurnIntoRoadmap={onTurnIntoRoadmap} />);
@@ -454,7 +454,10 @@ describe("CourseBar", () => {
     expect(await within(note).findByRole("alert")).toHaveProperty("textContent", "Couldn't start it");
     fireEvent.click(within(note).getByRole("button", { name: "Turn this into a roadmap" }));
     await waitFor(() => expect(onTurnIntoRoadmap).toHaveBeenCalledTimes(2));
-    rerender(<CourseBar course={{ ...suggested, status: "active" }} onTurnIntoRoadmap={onTurnIntoRoadmap} />);
+    // The server drops the suggestion once a lesson starts; without the handler (a lesson is open) it isn't offered either.
+    rerender(<CourseBar course={{ ...suggested, status: "active", roadmapSuggestion: null }} onTurnIntoRoadmap={onTurnIntoRoadmap} />);
+    expect(screen.queryByRole("button", { name: "Turn this into a roadmap" })).toBeNull();
+    rerender(<CourseBar course={suggested} />);
     expect(screen.queryByRole("button", { name: "Turn this into a roadmap" })).toBeNull();
   });
 

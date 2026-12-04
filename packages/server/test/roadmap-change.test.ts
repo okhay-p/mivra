@@ -187,6 +187,24 @@ describe("roadmap Change (ADR-019 Phase 4)", () => {
     if (ok.ok) expect(ok.changedNodeKeys.sort()).toEqual(["sockets", "toy-shell"]);
   });
 
+  it("accepts a started node's concepts in another order, and re-dates the placement on a refresh", () => {
+    const { roadmaps, roadmap, startNode, nodes } = fixture();
+    startNode("c-memory");
+    const current = asInput(nodes()).map((n) => (n.nodeKey === "c-memory" ? { ...n, conceptKeys: [...n.conceptKeys].reverse() } : n));
+    const before = roadmaps.findRoadmap(roadmap.id)!.placementCompletedAt!.getTime();
+    const refreshed = roadmaps.changeRoadmap(roadmap.id, {
+      reason: "Refreshed for Rust",
+      nodes: current.map((n) => (n.nodeKey === "sockets" ? { ...n, goal: "TCP in Rust." } : n)),
+      edges: sample.edges,
+      placementSummary: { background: "Now knows Rust.", targetDepth: "Working proficiency", preferredLanguage: "Rust" },
+      runId: null,
+    });
+    expect(refreshed).toMatchObject({ ok: true, changedNodeKeys: ["sockets"] });
+    const after = roadmaps.findRoadmap(roadmap.id)!;
+    expect(after.placementSummary).toMatchObject({ preferredLanguage: "Rust", background: "Now knows Rust." });
+    expect(after.placementCompletedAt!.getTime()).toBeGreaterThanOrEqual(before);
+  });
+
   it("validates the edited DAG and refuses a change that changes nothing", () => {
     const { roadmaps, roadmap, nodes } = fixture();
     const current = asInput(nodes());
@@ -263,6 +281,23 @@ describe("roadmap Undo (ADR-019 Phase 4)", () => {
     expect(roadmaps.latestChange(roadmap.id, 3)).toMatchObject({ source: "undo", canUndo: false });
     expect(roadmaps.undoChange(roadmap.id, 3)).toMatchObject({ ok: false });
     expect(roadmaps.latestChange(roadmap.id, 1)).toBeNull();
+  });
+
+  it("brings back a known node the change removed, with its memory", () => {
+    const { db, roadmaps, roadmap, node, nodes } = fixture();
+    roadmaps.updateNode(roadmap.id, node("sockets").id, { assertion: "known" });
+    const memoryId = db.select().from(memories).where(eq(memories.roadmapNodeId, node("sockets").id)).get()!.id;
+    const changed = roadmaps.changeRoadmap(roadmap.id, {
+      reason: "Swap sockets for signals",
+      nodes: [...asInput(nodes()).filter((n) => n.nodeKey !== "sockets"), { nodeKey: "signals", title: "Signals", goal: "UNIX signals.", suggestedKind: "lessons", conceptKeys: [] }],
+      edges: sample.edges,
+      runId: null,
+    });
+    expect(changed).toMatchObject({ ok: true, version: 2, removedTitles: ["Sockets"], changedNodeKeys: ["signals"] });
+    expect(nodes().some((n) => n.nodeKey === "sockets")).toBe(false);
+    expect(roadmaps.undoChange(roadmap.id, 2)).toEqual({ ok: true, version: 3 });
+    expect(node("sockets").assertion).toBe("known");
+    expect(db.select().from(memories).where(eq(memories.id, memoryId)).get()).toMatchObject({ roadmapNodeId: node("sockets").id, status: "active" });
   });
 
   it("refuses undo once a node the change added or changed has been started", () => {
@@ -378,10 +413,37 @@ describe("broad-goal roadmap suggestion", () => {
     expect(calls[2]!.tools).not.toContain("suggest_roadmap");
     expect(calls[2]!.system).not.toContain("call suggest_roadmap once");
 
-    // A course spawned from a roadmap node is course-sized already.
+    // A course spawned from a roadmap node is course-sized already; a standalone one is suggested at most once.
     const { store, node } = fixture();
-    expect(store.suggestRoadmap(store.createCourse("Rust").course.id, "Broad")).toBe(true);
+    const rust = store.createCourse("Rust").course.id;
+    expect(store.suggestRoadmap(rust, "Broad")).toBe(true);
+    expect(store.suggestRoadmap(rust, "Again")).toBe(false);
     const spawned = store.startCourse({ goal: "Shell", roadmapNodeId: node("toy-shell").id, placementDepth: "inherit" });
     expect(spawned.ok && store.suggestRoadmap(spawned.course.id, "Broad")).toBe(false);
+  });
+});
+
+describe("broad-goal suggestion with a skipped placement", () => {
+  it("stays visible after the syllabus is written in the same reply, until the first lesson starts", async () => {
+    const db = openDb(":memory:");
+    const syllabus = {
+      title: "Systems",
+      topics: [{ title: "C basics", summary: "C.", reason: "Start.", requestedByLearner: false, concepts: ["c"] }],
+      known: [],
+    };
+    const { model } = scriptedModel([
+      { toolCall: { name: "suggest_roadmap", input: { reason: "A whole field." } } },
+      { toolCall: { name: "write_syllabus", input: syllabus } },
+      { text: "Ready." },
+    ]);
+    const app = createApp({ db, model: () => model, security: { token: TOKEN, allowedHosts: [] } });
+    const started = (await (await app.request("/api/courses", { method: "POST", headers: json, body: JSON.stringify({ goal: "Systems programming", placementDepth: "skip" }) })).json()) as {
+      course: { id: string };
+      session: { id: string };
+    };
+    await turn(app, db, started.session.id, "Systems programming");
+    const course = CourseView.parse(await (await app.request(`/api/sessions/${started.session.id}/course`, { headers: auth })).json());
+    expect(course.status).toBe("active");
+    expect(course.roadmapSuggestion).toEqual({ reason: "A whole field." });
   });
 });

@@ -390,7 +390,7 @@ export function CourseBar({
         )}
         {children && <div className={cn("flex shrink-0 gap-2", !syllabus && "ml-auto")}>{children}</div>}
       </div>
-      {course.status === "interviewing" && course.roadmapSuggestion && onTurnIntoRoadmap && (
+      {course.roadmapSuggestion && onTurnIntoRoadmap && (
         <div className="mx-auto max-w-3xl px-4 pb-2" data-roadmap-suggestion>
           <div role="note" className="bg-card border-border-strong flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-3 py-2 text-sm">
             <Route className="text-muted-foreground size-4 shrink-0" aria-hidden />

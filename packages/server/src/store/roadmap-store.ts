@@ -177,7 +177,7 @@ function nodeDifference(
   if (before.title !== after.title) return "title";
   if (before.goal !== after.goal) return "goal";
   if (before.suggestedKind !== after.suggestedKind) return "suggestedKind";
-  if (!sameList(before.conceptKeys, after.conceptKeys)) return "conceptKeys";
+  if (!sameSet(before.conceptKeys, after.conceptKeys)) return "conceptKeys";
   if (!sameSet(beforeIncoming.get(before.nodeKey) ?? [], afterIncoming.get(after.nodeKey) ?? [])) return "prerequisites";
   return undefined;
 }
@@ -606,10 +606,16 @@ export function createRoadmapStore(db: Db, clock: () => Date = () => new Date())
         }
 
         const currentByKey = new Map(current.map((n) => [n.nodeKey, n]));
-        const version = writeVersion(tx, roadmapId, { source: "tutor", reason: change.reason.trim(), runId: change.runId, now: clock() }, nodes, edges, (key) => {
+        const now = clock();
+        const version = writeVersion(tx, roadmapId, { source: "tutor", reason: change.reason.trim(), runId: change.runId, now }, nodes, edges, (key) => {
           const origin = currentByKey.get(key);
           return origin ? { originId: origin.id, assertion: origin.assertion } : undefined;
         });
+        // A refresh re-dates the placement with what the learner said has changed, so it's no longer stale.
+        if (change.placementSummary) {
+          const placementSummary: RoadmapPlacementSummary = { ...change.placementSummary, date: now.toISOString() };
+          tx.update(roadmaps).set({ placementSummary, placementCompletedAt: now }).where(eq(roadmaps.id, roadmapId)).run();
+        }
         return { ok: true, version, ...diff };
       });
     },

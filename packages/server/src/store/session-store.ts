@@ -347,7 +347,7 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
         db
           .update(courses)
           .set({ roadmapSuggestion: { reason: reason.trim() } })
-          .where(and(eq(courses.id, courseId), eq(courses.status, "interviewing"), isNull(courses.roadmapNodeId)))
+          .where(and(eq(courses.id, courseId), eq(courses.status, "interviewing"), isNull(courses.roadmapNodeId), isNull(courses.roadmapSuggestion)))
           .run().changes > 0
       );
     },

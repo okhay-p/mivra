@@ -180,6 +180,9 @@ export const UpdateRoadmapInput = z
       .array(RoadmapEdge)
       .max(ROADMAP_MAX_EDGES)
       .describe("Every prerequisite edge of the new version (fromNodeKey -> toNodeKey), forming an acyclic DAG. A started node's prerequisites can't change."),
+    placementSummary: RoadmapPlacementSummaryInput.optional().describe(
+      "Only when refreshing a stale roadmap with what the learner told you has changed: the updated placement summary, which is re-dated. Omit for ordinary edits.",
+    ),
   })
   .strict();
 export type UpdateRoadmapInput = z.infer<typeof UpdateRoadmapInput>;

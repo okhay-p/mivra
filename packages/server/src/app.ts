@@ -1552,8 +1552,8 @@ function toCourseJson(row: CourseRow, store: SessionStore, lessons: LessonStore,
     interviewMessageId: store.interviewMessageId(row.id),
     preferredLanguage: row.preferredLanguage ?? null,
     roadmap: roadmapRef,
-    // Offered only while the placement interview runs: once the syllabus exists, the course is the plan.
-    roadmapSuggestion: row.status === "interviewing" ? (RoadmapSuggestion.safeParse(row.roadmapSuggestion).data ?? null) : null,
+    // Offered until the first lesson starts: a skipped placement writes the syllabus in the same reply as the suggestion.
+    roadmapSuggestion: row.status !== "complete" && started.size === 0 ? (RoadmapSuggestion.safeParse(row.roadmapSuggestion).data ?? null) : null,
     createdAt: row.createdAt.toISOString(),
   };
 }
