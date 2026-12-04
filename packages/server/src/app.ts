@@ -1553,7 +1553,7 @@ function toCourseJson(row: CourseRow, store: SessionStore, lessons: LessonStore,
     preferredLanguage: row.preferredLanguage ?? null,
     roadmap: roadmapRef,
     // Offered until the first lesson starts: a skipped placement writes the syllabus in the same reply as the suggestion.
-    roadmapSuggestion: row.status !== "complete" && started.size === 0 ? (RoadmapSuggestion.safeParse(row.roadmapSuggestion).data ?? null) : null,
+    roadmapSuggestion: row.status !== "complete" && started.size === 0 && !row.roadmapNodeId ? (RoadmapSuggestion.safeParse(row.roadmapSuggestion).data ?? null) : null,
     createdAt: row.createdAt.toISOString(),
   };
 }

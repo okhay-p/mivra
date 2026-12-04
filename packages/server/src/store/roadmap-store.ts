@@ -153,7 +153,11 @@ interface NodeShape {
 }
 
 const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
-const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && new Set([...a, ...b]).size === new Set(a).size;
+const sameSet = (a: readonly string[], b: readonly string[]) => {
+  const left = new Set(a);
+  const right = new Set(b);
+  return left.size === right.size && [...left].every((v) => right.has(v));
+};
 
 /** Prerequisite node keys of each node, by node key, sorted. */
 function incoming(edges: readonly DagEdgeInput[]): Map<string, string[]> {

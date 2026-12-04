@@ -66,7 +66,7 @@ const sample: CreateRoadmapInput = {
   title: "Systems Programming Path",
   placementSummary: { background: "Knows Python.", targetDepth: "Working proficiency", preferredLanguage: "C" },
   nodes: [
-    { nodeKey: "c-memory", title: "Pointers & memory in C", goal: "Pointers and manual memory.", suggestedKind: "lessons", conceptKeys: ["pointers"] },
+    { nodeKey: "c-memory", title: "Pointers & memory in C", goal: "Pointers and manual memory.", suggestedKind: "lessons", conceptKeys: ["pointers", "malloc"] },
     { nodeKey: "memory-os", title: "Memory & OS", goal: "Virtual memory and processes.", suggestedKind: "lessons", conceptKeys: [] },
     { nodeKey: "toy-shell", title: "Build a toy shell", goal: "A shell with pipes.", suggestedKind: "project", conceptKeys: [] },
     { nodeKey: "sockets", title: "Sockets", goal: "TCP with sockets.", suggestedKind: "lessons", conceptKeys: [] },
@@ -187,11 +187,13 @@ describe("roadmap Change (ADR-019 Phase 4)", () => {
     if (ok.ok) expect(ok.changedNodeKeys.sort()).toEqual(["sockets", "toy-shell"]);
   });
 
-  it("accepts a started node's concepts in another order, and re-dates the placement on a refresh", () => {
+  it("accepts a started node's concepts in another order, and re-dates the placement on a refresh", async () => {
     const { roadmaps, roadmap, startNode, nodes } = fixture();
     startNode("c-memory");
     const current = asInput(nodes()).map((n) => (n.nodeKey === "c-memory" ? { ...n, conceptKeys: [...n.conceptKeys].reverse() } : n));
+    expect(nodes().find((n) => n.nodeKey === "c-memory")!.conceptKeys).toEqual(["pointers", "malloc"]);
     const before = roadmaps.findRoadmap(roadmap.id)!.placementCompletedAt!.getTime();
+    await new Promise((resolve) => setTimeout(resolve, 5));
     const refreshed = roadmaps.changeRoadmap(roadmap.id, {
       reason: "Refreshed for Rust",
       nodes: current.map((n) => (n.nodeKey === "sockets" ? { ...n, goal: "TCP in Rust." } : n)),
@@ -202,7 +204,8 @@ describe("roadmap Change (ADR-019 Phase 4)", () => {
     expect(refreshed).toMatchObject({ ok: true, changedNodeKeys: ["sockets"] });
     const after = roadmaps.findRoadmap(roadmap.id)!;
     expect(after.placementSummary).toMatchObject({ preferredLanguage: "Rust", background: "Now knows Rust." });
-    expect(after.placementCompletedAt!.getTime()).toBeGreaterThanOrEqual(before);
+    expect(after.placementCompletedAt!.getTime()).toBeGreaterThan(before);
+    expect(Date.parse((after.placementSummary as { date: string }).date)).toBe(after.placementCompletedAt!.getTime());
   });
 
   it("validates the edited DAG and refuses a change that changes nothing", () => {
@@ -230,6 +233,8 @@ describe("roadmap Change (ADR-019 Phase 4)", () => {
   });
 
   it("diffs versions by node key, including prerequisites", () => {
+    const withKeys = (conceptKeys: string[]) => ({ nodes: [{ ...sample.nodes[0]!, conceptKeys }], edges: [] });
+    expect(diffRoadmapVersions(withKeys(["x", "y"]), withKeys(["x", "x"])).changedNodeKeys).toEqual([sample.nodes[0]!.nodeKey]);
     const before = { nodes: sample.nodes, edges: sample.edges };
     expect(diffRoadmapVersions(before, before)).toEqual({ changedNodeKeys: [], removedTitles: [] });
     expect(diffRoadmapVersions(before, { nodes: sample.nodes, edges: [...sample.edges].reverse() })).toEqual({ changedNodeKeys: [], removedTitles: [] });
@@ -445,5 +450,10 @@ describe("broad-goal suggestion with a skipped placement", () => {
     const course = CourseView.parse(await (await app.request(`/api/sessions/${started.session.id}/course`, { headers: auth })).json());
     expect(course.status).toBe("active");
     expect(course.roadmapSuggestion).toEqual({ reason: "A whole field." });
+    // Once the first lesson starts, the course is the plan and the suggestion goes.
+    const topicId = course.syllabus!.topics[0]!.id;
+    expect((await app.request(`/api/courses/${course.id}/lessons`, { method: "POST", headers: json, body: JSON.stringify({ topicId }) })).status).toBe(201);
+    const later = CourseView.parse(await (await app.request(`/api/sessions/${started.session.id}/course`, { headers: auth })).json());
+    expect(later.roadmapSuggestion).toBeNull();
   });
 });
