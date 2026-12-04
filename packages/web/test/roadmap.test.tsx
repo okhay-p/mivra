@@ -77,7 +77,7 @@ describe("RoadmapGraph", () => {
     expect(open).toHaveBeenCalledWith("cs1");
   });
 
-  it("sets and clears assertions, links and unlinks courses, and shows a refusal", async () => {
+  it("sets an assertion, links a course, and shows a refusal", async () => {
     const updated = roadmap([basics, { ...shell, assertion: "skipped" }]);
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(json(updated)).mockResolvedValueOnce(json({ error: "This course is already linked to another roadmap node" }, 409));
     const onUpdated = vi.fn();
@@ -93,5 +93,16 @@ describe("RoadmapGraph", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "Other course" }));
     expect(await within(sheet).findByRole("alert")).toHaveProperty("textContent", "This course is already linked to another roadmap node");
     expect(JSON.parse(String(fetch.mock.calls[1]![1]?.body))).toEqual({ courseId: "c9" });
+  });
+
+  it("unlinks a node's course", async () => {
+    const unlinked = roadmap([{ ...basics, course: null, status: "not_started" }, shell]);
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(json(unlinked));
+    const onUpdated = vi.fn();
+    render(<RoadmapGraph roadmap={roadmap([basics, shell])} courses={[]} onUpdated={onUpdated} onOpenSession={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: /^C basics/ }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "C basics" })).getByRole("button", { name: /Unlink course/ }));
+    await waitFor(() => expect(onUpdated).toHaveBeenCalledWith(unlinked, true));
+    expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body))).toEqual({ courseId: null });
   });
 });

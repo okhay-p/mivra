@@ -92,9 +92,14 @@ export function RoadmapSession({
   changed.current = onChanged;
   const wasInterviewing = useRef(false);
 
+  // Only the latest request lands, so a slow older one can't overwrite newer state.
+  const latestRequest = useRef(0);
   const refresh = useCallback(async () => {
+    const request = ++latestRequest.current;
     const found = await getRoadmap(sessionId);
+    if (request !== latestRequest.current) return;
     if (!found.ok) return setError(found.error);
+    setError(undefined);
     // The interview's reply wrote the roadmap and its title: the sidebar and header follow.
     if (wasInterviewing.current && found.value.status !== "interviewing") changed.current();
     wasInterviewing.current = found.value.status === "interviewing";

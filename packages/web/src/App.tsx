@@ -485,7 +485,7 @@ function SessionSidebar({
                             data-session-id={s.id}
                             isActive={holdsActive}
                             tooltip={s.title}
-                            className="group-has-data-[sidebar=menu-action]/menu-item:pr-14"
+                            className={cn(entry.courses.length > 0 && "group-has-data-[sidebar=menu-action]/menu-item:pr-14")}
                             onClick={() => select(s.id)}
                           >
                             <Route aria-label="Roadmap" />
