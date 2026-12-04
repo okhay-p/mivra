@@ -25,8 +25,29 @@ export const PLACEMENT_DEPTHS = ["quick", "thorough", "skip", "inherit"] as cons
 export const PlacementDepth = z.enum(PLACEMENT_DEPTHS);
 export type PlacementDepth = z.infer<typeof PlacementDepth>;
 
+/** Optional preferred programming language for a course (especially project courses spawned from a roadmap, ADR-019). */
+export const PreferredLanguage = z.string().trim().min(1).max(80);
+export type PreferredLanguage = z.infer<typeof PreferredLanguage>;
+
 /** Body of POST /courses. */
-export const StartCourse = z.object({ goal: CourseGoal, kind: CourseKind.optional(), placementDepth: PlacementDepth.optional() }).strict();
+export const StartCourse = z
+  .object({
+    goal: CourseGoal,
+    kind: CourseKind.optional(),
+    placementDepth: PlacementDepth.optional(),
+    roadmapNodeId: z.string().trim().min(1).optional(),
+    preferredLanguage: PreferredLanguage.nullable().optional(),
+  })
+  .strict()
+  .superRefine((input, ctx) => {
+    if (input.placementDepth === "inherit" && !input.roadmapNodeId) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["placementDepth"],
+        message: 'Placement depth "inherit" requires a roadmapNodeId.',
+      });
+    }
+  });
 export type StartCourse = z.infer<typeof StartCourse>;
 
 const ConceptName = z.string().trim().min(1).max(80);
@@ -259,6 +280,18 @@ export type SyllabusView = z.infer<typeof SyllabusView>;
 export const CourseStatus = z.enum(["interviewing", "active", "complete"]);
 export type CourseStatus = z.infer<typeof CourseStatus>;
 
+/** Reference to the parent roadmap when a course is linked to a roadmap node (ADR-019). */
+export const CourseRoadmapRef = z
+  .object({
+    id: z.string(),
+    sessionId: z.string(),
+    title: z.string(),
+    nodeId: z.string(),
+    nodeTitle: z.string(),
+  })
+  .strict();
+export type CourseRoadmapRef = z.infer<typeof CourseRoadmapRef>;
+
 export const CourseView = z
   .object({
     id: z.string(),
@@ -269,6 +302,10 @@ export const CourseView = z
     syllabus: SyllabusView.nullable(),
     /** The tutor's reply that wrote the first syllabus, which ends the placement interview; null if unknown. */
     interviewMessageId: z.string().nullable(),
+    /** Preferred programming language inherited from a roadmap or overridden per node, if any (ADR-019). */
+    preferredLanguage: z.string().nullable().optional(),
+    /** Parent roadmap details when this course is linked to a roadmap node (ADR-019). */
+    roadmap: CourseRoadmapRef.nullable().optional(),
     createdAt: z.string().datetime(),
   })
   .strict();

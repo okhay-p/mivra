@@ -11,6 +11,7 @@ import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   courses,
+  memories,
   messages,
   roadmapEdges,
   roadmapNodes,
@@ -376,6 +377,66 @@ export function createRoadmapStore(db: Db, clock: () => Date = () => new Date())
             .where(eq(roadmapNodes.id, node.id))
             .returning()
             .get();
+
+          // Sync learner-basis `known` memory (ADR-014, ADR-019) without touching the concept graph.
+          const nodeMemoryFilter = and(
+            eq(memories.roadmapNodeId, node.id),
+            eq(memories.basis, "learner"),
+            eq(memories.kind, "known"),
+          );
+          if (patch.assertion === "known") {
+            const existing = tx
+              .select({ id: memories.id })
+              .from(memories)
+              .where(and(nodeMemoryFilter, eq(memories.status, "active")))
+              .all();
+            if (existing.length === 0) {
+              const keys = updatedNode.conceptKeys;
+              if (keys.length > 0) {
+                for (const key of keys) {
+                  tx.insert(memories)
+                    .values({
+                      id: randomUUID(),
+                      kind: "known",
+                      text: `Marked "${updatedNode.title}" as known on roadmap (${key}).`.slice(0, 300),
+                      concept: key.slice(0, 80),
+                      basis: "learner",
+                      attemptId: null,
+                      sessionId: roadmap.sessionId,
+                      runId: null,
+                      status: "active",
+                      replacesId: null,
+                      noteId: null,
+                      roadmapNodeId: node.id,
+                      createdAt: now,
+                      editedAt: null,
+                    })
+                    .run();
+                }
+              } else if (updatedNode.goal.trim().length > 0) {
+                tx.insert(memories)
+                  .values({
+                    id: randomUUID(),
+                    kind: "known",
+                    text: `Marked "${updatedNode.title}" as known on roadmap: ${updatedNode.goal.trim()}`.slice(0, 300),
+                    concept: null,
+                    basis: "learner",
+                    attemptId: null,
+                    sessionId: roadmap.sessionId,
+                    runId: null,
+                    status: "active",
+                    replacesId: null,
+                    noteId: null,
+                    roadmapNodeId: node.id,
+                    createdAt: now,
+                    editedAt: null,
+                  })
+                  .run();
+              }
+            }
+          } else {
+            tx.delete(memories).where(nodeMemoryFilter).run();
+          }
         }
 
         tx.update(roadmaps).set({ updatedAt: now }).where(eq(roadmaps.id, roadmapId)).run();

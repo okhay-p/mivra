@@ -1,16 +1,18 @@
-import type { MasteryStatus, RoadmapAssertion, RoadmapDerivedStatus, RoadmapNodeView, RoadmapView } from "@mivra/protocol";
-import { ArrowUpRight, Check, CircleCheck, CircleDashed, CircleDot, Link2, MessagesSquare, Route, SkipForward, Unlink, Undo2 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import type { CourseKind, MasteryStatus, RoadmapAssertion, RoadmapDerivedStatus, RoadmapNodeView, RoadmapView } from "@mivra/protocol";
+import { ArrowRight, ArrowUpRight, Check, CircleCheck, CircleDashed, CircleDot, Info, Link2, MessagesSquare, Route, SkipForward, Unlink, Undo2 } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-import { getRoadmap, updateRoadmapNode } from "./api.js";
+import { getRoadmap, startCourse, updateRoadmapNode } from "./api.js";
+import type { StartedCourse } from "./Course.js";
 import { CourseIcon } from "./CourseIcon.js";
 import { MASTERY_ICON, MASTERY_LABEL, MasteryBadge } from "./Mastery.js";
-import { EYEBROW, PAPER_SHEET, PAPER_SHEET_HEADER, PAPER_SHEET_TITLE } from "./paper.js";
+import { EYEBROW, PAPER_SHEET, PAPER_SHEET_HEADER, PAPER_SHEET_TITLE, SEGMENTED, segment } from "./paper.js";
 import { prerequisitesByNode, roadmapTiers } from "./roadmap-layout.js";
 
 /** A course the learner could link to a roadmap node: one not linked to any node yet. */
@@ -71,6 +73,7 @@ export function RoadmapSession({
   renderChat,
   onChanged,
   onOpenSession,
+  onStartedCourse,
 }: {
   sessionId: string;
   /** Courses not linked to any roadmap node yet. */
@@ -84,6 +87,7 @@ export function RoadmapSession({
   /** The roadmap's title or its links changed, so the sidebar should reload. */
   onChanged: () => void;
   onOpenSession: (sessionId: string) => void;
+  onStartedCourse?: (started: StartedCourse) => void;
 }) {
   const [roadmap, setRoadmap] = useState<RoadmapView>();
   const [error, setError] = useState<string>();
@@ -136,6 +140,7 @@ export function RoadmapSession({
           if (linksChanged) changed.current();
         }}
         onOpenSession={onOpenSession}
+        onStartedCourse={onStartedCourse}
       />
       <Sheet open={tutorOpen} onOpenChange={setTutorOpen}>
         <SheetContent className="flex w-full flex-col gap-0 p-0 sm:max-w-lg">
@@ -179,12 +184,14 @@ export function RoadmapGraph({
   courses,
   onUpdated,
   onOpenSession,
+  onStartedCourse,
 }: {
   roadmap: RoadmapView;
   courses: LinkableCourse[];
   /** The server's roadmap after a node changed; `linksChanged` when a course was linked or unlinked. */
   onUpdated: (roadmap: RoadmapView, linksChanged: boolean) => void;
   onOpenSession: (sessionId: string) => void;
+  onStartedCourse?: (started: StartedCourse) => void;
 }) {
   const [selectedId, setSelectedId] = useState<string>();
   const tiers = roadmapTiers(roadmap.nodes, roadmap.edges);
@@ -233,6 +240,7 @@ export function RoadmapGraph({
         onSelect={setSelectedId}
         onUpdated={onUpdated}
         onOpenSession={onOpenSession}
+        onStartedCourse={onStartedCourse}
       />
     </div>
   );
@@ -307,7 +315,7 @@ const MASTERY_CHIP_CLASS: Record<MasteryStatus, string> = {
   not_started: "border-border text-muted-foreground border-dashed",
 };
 
-type Busy = "known" | "skipped" | "clear" | "link" | "unlink";
+type Busy = "known" | "skipped" | "clear" | "link" | "unlink" | "start";
 
 function NodeSheet({
   roadmap,
@@ -318,6 +326,7 @@ function NodeSheet({
   onSelect,
   onUpdated,
   onOpenSession,
+  onStartedCourse,
 }: {
   roadmap: RoadmapView;
   node: RoadmapNodeView | undefined;
@@ -328,15 +337,30 @@ function NodeSheet({
   onSelect: (nodeId: string) => void;
   onUpdated: (roadmap: RoadmapView, linksChanged: boolean) => void;
   onOpenSession: (sessionId: string) => void;
+  onStartedCourse?: (started: StartedCourse) => void;
 }) {
+  const languageId = useId();
   const [busy, setBusy] = useState<Busy>();
   const [error, setError] = useState<string>();
+  const defaultLanguage = roadmap.placementSummary?.preferredLanguage ?? "";
+  const [kind, setKind] = useState<CourseKind>(node?.suggestedKind ?? "lessons");
+  const [placement, setPlacement] = useState<"inherit" | "quick">("inherit");
+  const [language, setLanguage] = useState(defaultLanguage);
   // Kept while the sheet slides shut, so its content doesn't vanish mid-animation.
   const [shown, setShown] = useState(node);
+  const lastNodeId = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (node) setShown(node);
+    if (node) {
+      setShown(node);
+      if (node.id !== lastNodeId.current) {
+        lastNodeId.current = node.id;
+        setKind(node.suggestedKind);
+        setPlacement("inherit");
+        setLanguage(defaultLanguage);
+      }
+    }
     setError(undefined);
-  }, [node]);
+  }, [node, defaultLanguage]);
   const current = node ?? shown;
   // From the node still shown, so the list doesn't empty while the sheet slides shut.
   const prerequisites = (current && prerequisitesByKey.get(current.nodeKey)) ?? [];
@@ -349,6 +373,26 @@ function NodeSheet({
     setBusy(undefined);
     if (!result.ok) return setError(result.error);
     onUpdated(result.value, body.courseId !== undefined);
+  };
+
+  const startNodeCourse = async () => {
+    if (!current || busy) return;
+    setBusy("start");
+    setError(undefined);
+    const trimmedLang = language.trim();
+    let preferredLanguage: string | null | undefined;
+    if (kind === "project") {
+      if (trimmedLang) preferredLanguage = trimmedLang;
+      else if (defaultLanguage) preferredLanguage = null;
+    }
+    const result = await startCourse(current.goal, kind, placement, {
+      roadmapNodeId: current.id,
+      ...(preferredLanguage !== undefined ? { preferredLanguage } : {}),
+    });
+    setBusy(undefined);
+    if (!result.ok) return setError(result.error);
+    onClose();
+    onStartedCourse?.({ session: result.value.session, goal: current.goal, documentIds: [] });
   };
 
   const unfinished = prerequisites.filter((p) => p.status !== "done" && p.assertion === null);
@@ -448,27 +492,117 @@ function NodeSheet({
                     </div>
                   </div>
                 ) : (
-                  <div className="flex flex-col gap-2">
-                    <p className="text-muted-foreground">No course yet. Link one you've already started.</p>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild disabled={busy !== undefined || courses.length === 0}>
-                        <Button size="sm" variant="outline" className="self-start">
-                          {busy === "link" ? <Spinner aria-hidden /> : <Link2 aria-hidden />}
-                          Link existing course
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" className="w-[min(22rem,calc(100vw-2rem))]">
-                        <DropdownMenuLabel className={cn(EYEBROW, "px-2 pt-1.5 pb-1")}>Your courses</DropdownMenuLabel>
-                        <DropdownMenuSeparator />
-                        {courses.map((c) => (
-                          <DropdownMenuItem key={c.courseId} onSelect={() => void patch("link", { courseId: c.courseId })}>
-                            <CourseIcon icon={c.icon} aria-hidden />
-                            <span className="min-w-0 truncate">{c.title}</span>
-                          </DropdownMenuItem>
-                        ))}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                    {courses.length === 0 && <p className="text-muted-foreground text-xs">No course to link yet: each one you have is already in a roadmap, or you haven't started one.</p>}
+                  <div className="flex flex-col gap-3">
+                    {unfinished.length > 0 && (
+                      <div
+                        role="note"
+                        data-prerequisite-warning
+                        className="bg-sunken/80 border-border-strong text-muted-foreground flex items-start gap-2 rounded-lg border px-3 py-2 text-[0.8125rem]"
+                      >
+                        <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                        <p className="min-w-0 wrap-anywhere">
+                          <span className="text-foreground font-medium">Recommended first:</span>{" "}
+                          {unfinished.map((p) => p.title).join(", ")}. You can still start this course now — prerequisites are advice, never a lock.
+                        </p>
+                      </div>
+                    )}
+                    <div className="bg-sunken/60 flex flex-col gap-3 rounded-lg border p-3">
+                      <div className="flex flex-col gap-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-muted-foreground text-xs font-medium">Format</span>
+                          <div role="group" aria-label="Course format" className={SEGMENTED}>
+                            {(["lessons", "project"] as const).map((k) => (
+                              <Button
+                                key={k}
+                                type="button"
+                                size="xs"
+                                variant="ghost"
+                                disabled={busy !== undefined}
+                                aria-pressed={kind === k}
+                                className={segment(kind === k)}
+                                onClick={() => setKind(k)}
+                              >
+                                {KIND_LABEL[k]}
+                              </Button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-muted-foreground text-xs font-medium">Placement</span>
+                          <div role="group" aria-label="Placement" className={SEGMENTED}>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              disabled={busy !== undefined}
+                              aria-pressed={placement === "inherit"}
+                              className={segment(placement === "inherit")}
+                              onClick={() => setPlacement("inherit")}
+                            >
+                              From roadmap
+                            </Button>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              disabled={busy !== undefined}
+                              aria-pressed={placement === "quick"}
+                              className={segment(placement === "quick")}
+                              onClick={() => setPlacement("quick")}
+                            >
+                              Quick check
+                            </Button>
+                          </div>
+                        </div>
+                        {kind === "project" && (
+                          <div className="flex flex-col gap-1">
+                            <label htmlFor={languageId} className="text-muted-foreground text-xs font-medium">
+                              Language
+                            </label>
+                            <Input
+                              id={languageId}
+                              value={language}
+                              onChange={(e) => setLanguage(e.target.value)}
+                              maxLength={80}
+                              disabled={busy !== undefined}
+                              placeholder="Any language (e.g. C, Rust, Python)"
+                              className="bg-card h-8 text-sm"
+                            />
+                            {defaultLanguage && language.trim() === defaultLanguage && (
+                              <p className="text-muted-foreground text-xs">Inherited from your roadmap. Edit to override for this project.</p>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <Button size="sm" className="w-full" disabled={busy !== undefined} onClick={() => void startNodeCourse()}>
+                        {busy === "start" ? <Spinner aria-hidden /> : null}
+                        {busy === "start" ? "Starting…" : "Start course"}
+                        {busy !== "start" && <ArrowRight aria-hidden />}
+                      </Button>
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild disabled={busy !== undefined || courses.length === 0}>
+                          <Button size="sm" variant="outline" className="self-start">
+                            {busy === "link" ? <Spinner aria-hidden /> : <Link2 aria-hidden />}
+                            Link existing course
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="start" className="w-[min(22rem,calc(100vw-2rem))]">
+                          <DropdownMenuLabel className={cn(EYEBROW, "px-2 pt-1.5 pb-1")}>Your courses</DropdownMenuLabel>
+                          <DropdownMenuSeparator />
+                          {courses.map((c) => (
+                            <DropdownMenuItem key={c.courseId} onSelect={() => void patch("link", { courseId: c.courseId })}>
+                              <CourseIcon icon={c.icon} aria-hidden />
+                              <span className="min-w-0 truncate">{c.title}</span>
+                            </DropdownMenuItem>
+                          ))}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                      {courses.length === 0 && (
+                        <p className="text-muted-foreground text-xs">No course to link yet: each one you have is already in a roadmap, or you haven't started one.</p>
+                      )}
+                    </div>
                   </div>
                 )}
               </section>

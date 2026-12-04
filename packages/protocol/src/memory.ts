@@ -2,7 +2,7 @@ import { z } from "zod";
 
 /** Memory entries are the model's inferences about the learner, kept apart from graded evidence (ADR-009). */
 
-/** `known` records that the learner's imported notes cover a concept (ADR-014): a claim, ranked below graded evidence. */
+/** `known` records prior knowledge claimed from imported notes (ADR-014) or a learner roadmap assertion (ADR-019), ranked below graded evidence. */
 export const MemoryKind = z.enum(["goal", "preference", "misconception", "known"]);
 export type MemoryKind = z.infer<typeof MemoryKind>;
 
@@ -28,8 +28,8 @@ export const RememberInput = z
   });
 export type RememberInput = z.infer<typeof RememberInput>;
 
-/** How a memory is supported: a graded wrong answer, only something said in chat, or the learner's imported notes. */
-export const MemoryBasis = z.enum(["wrong_answer", "chat", "import"]);
+/** How a memory is supported: a graded wrong answer, only something said in chat, the learner's imported notes, or a direct learner assertion (e.g. marking a roadmap node known). */
+export const MemoryBasis = z.enum(["wrong_answer", "chat", "import", "learner"]);
 export type MemoryBasis = z.infer<typeof MemoryBasis>;
 
 /**

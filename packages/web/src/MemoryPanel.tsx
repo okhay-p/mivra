@@ -1,6 +1,6 @@
 import type { CourseSummaryView, DueReviewQueue, MasteryRecord, MemoryKind, MemoryView } from "@mivra/protocol";
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
-import { ArrowRight, Brain, CircleAlert, FileText, MessageSquare, Search } from "lucide-react";
+import { ArrowRight, Brain, CircleAlert, CircleCheck, FileText, MessageSquare, Search } from "lucide-react";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from "@/components/ui/empty";
 import { Field, FieldLabel, FieldDescription, FieldError } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
@@ -24,12 +24,12 @@ import { EYEBROW, SEGMENTED, segment } from "./paper.js";
  * (ADR-009), and their courses, which come from the courses themselves rather than from memories (issue #135).
  */
 
-const KIND_LABEL: Record<MemoryKind, string> = { goal: "Goal", preference: "Preference", misconception: "Misconception", known: "Known from notes" };
+const KIND_LABEL: Record<MemoryKind, string> = { goal: "Goal", preference: "Preference", misconception: "Misconception", known: "Known" };
 const CATEGORIES: { kind: MemoryKind; label: string }[] = [
   { kind: "goal", label: "Goals" },
   { kind: "preference", label: "Preferences" },
   { kind: "misconception", label: "Misconceptions" },
-  { kind: "known", label: "Known from notes" },
+  { kind: "known", label: "Known" },
 ];
 
 type Origin = "all" | "import" | "other";
@@ -41,9 +41,17 @@ const ORIGINS: { value: Origin; label: string }[] = [
 const fromOrigin = (origin: Origin, memory: MemoryView) => origin === "all" || (origin === "import") === (memory.basis === "import");
 
 const basisLabel = (memory: MemoryView) =>
-  memory.basis === "import" ? (memory.source ? `From your note ${memory.source.title}` : "From your notes") : memory.basis === "wrong_answer" ? "From a wrong answer" : "From chat";
+  memory.basis === "import"
+    ? memory.source
+      ? `From your note ${memory.source.title}`
+      : "From your notes"
+    : memory.basis === "wrong_answer"
+      ? "From a wrong answer"
+      : memory.basis === "learner"
+        ? "Marked as known"
+        : "From chat";
 const BasisIcon = ({ memory }: { memory: MemoryView }) => {
-  const Icon = memory.basis === "import" ? FileText : memory.basis === "wrong_answer" ? CircleAlert : MessageSquare;
+  const Icon = memory.basis === "import" ? FileText : memory.basis === "wrong_answer" ? CircleAlert : memory.basis === "learner" ? CircleCheck : MessageSquare;
   return <Icon aria-hidden="true" className="size-3.5 shrink-0" />;
 };
 

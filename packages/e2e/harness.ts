@@ -900,6 +900,23 @@ function nextStep(prompt: PromptMessage[], effort?: string): Step {
     const first = /<drill_concepts>n\{"concept":"([^"]+)"/.exec(system)?.[1] ?? "missing";
     return { tool: "ask_multiple_choice", input: { ...check, concept: first, question: `A drill question on ${first}: how many swaps?` } };
   }
+  // A course spawned from a roadmap node with `inherit` placement (ADR-019): single-turn confirm assumptions, then write_syllabus.
+  const systemText = JSON.stringify(prompt[0]?.content).replaceAll("\\", "");
+  if (systemText.includes("<roadmap_context>") && systemText.includes("single-turn confirmation")) {
+    const userTurns = prompt.filter((m) => m.role === "user").length;
+    if (userTurns <= 1) {
+      const lang = /"preferredLanguage":"([^"]+)"/.exec(systemText)?.[1];
+      return {
+        text: `Assuming your roadmap placement${lang ? ` using ${lang}` : ""} — look right?`,
+      };
+    }
+    if (prompt.slice(lastUser).some((m) => m.role === "tool")) return { text: "Your syllabus is ready." };
+    const isProject = systemText.includes("This is a project course");
+    return {
+      tool: "write_syllabus",
+      input: isProject ? { ...projectSyllabus, title: "Build a Toy Shell" } : syllabus,
+    };
+  }
   if (text.includes("fail")) throw new Error("PROVIDER-SECRET-DETAIL");
   const toolResults = prompt.slice(lastUser).filter((m) => m.role === "tool").length;
   if (text.includes("cancelthinking")) return { controlled: "cancelthinking" };

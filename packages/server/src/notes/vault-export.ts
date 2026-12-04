@@ -42,7 +42,7 @@ export interface ExportMemory {
   kind: "goal" | "preference" | "misconception" | "known";
   text: string;
   concept: string | null;
-  basis: "wrong_answer" | "chat" | "import";
+  basis: "wrong_answer" | "chat" | "import" | "learner";
   noteId: string | null;
   createdAt: Date;
   editedAt: Date | null;
@@ -177,7 +177,12 @@ function frontmatter(fields: [string, string | number | null | undefined][]): st
 
 const kindLabel: Record<ExportMemory["kind"], string> = { goal: "Goal", preference: "Preference", misconception: "Misconception", known: "Known" };
 const kindHeading: Record<ExportMemory["kind"], string> = { goal: "Goals", preference: "Preferences", misconception: "Misconceptions", known: "Known from your notes" };
-const basisLabel: Record<ExportMemory["basis"], string> = { wrong_answer: "a wrong answer to a check", chat: "what you said in chat", import: "your notes" };
+const basisLabel: Record<ExportMemory["basis"], string> = {
+  wrong_answer: "a wrong answer to a check",
+  chat: "what you said in chat",
+  import: "your notes",
+  learner: "what you marked as known",
+};
 
 /** The vault's files, in a stable order: the index, then concepts, then memories. */
 export function buildVault(input: ExportInput): ExportFile[] {

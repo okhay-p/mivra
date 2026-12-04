@@ -598,6 +598,7 @@ describe("known memories in the tutor's context", () => {
     status: "active",
     replacesId: null,
     noteId: "n",
+    roadmapNodeId: null,
     createdAt: new Date(),
     editedAt: null,
     ...fields,

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { RoadmapPlacementSummary } from "@mivra/protocol";
 import type { UIMessage } from "ai";
 import { and, asc, desc, eq, inArray, isNull, isNotNull, max, ne, or, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
@@ -165,9 +166,90 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
         const now = clock();
         const session = { id: randomUUID(), title: goal.trim().slice(0, 60), titleSetByLearner: false, createdAt: now, updatedAt: now };
         tx.insert(sessions).values(session).run();
-        const course = { id: randomUUID(), sessionId: session.id, goal: goal.trim(), kind, placementDepth, status: "interviewing" as const, icon: null, roadmapNodeId: null, createdAt: now, updatedAt: now };
+        const course = { id: randomUUID(), sessionId: session.id, goal: goal.trim(), kind, placementDepth, status: "interviewing" as const, icon: null, roadmapNodeId: null, preferredLanguage: null, createdAt: now, updatedAt: now };
         tx.insert(courses).values(course).run();
         return { course, session };
+      });
+    },
+
+    /**
+     * Starts a standalone course or spawns one from a roadmap node (ADR-019). Validates that `inherit` placement is
+     * only used with a roadmap node, that the node exists in the roadmap's active version, and that no other course
+     * already claims it (backed by the partial unique index `courses_roadmap_node_idx`).
+     */
+    startCourse(input: {
+      goal: string;
+      kind?: CourseRow["kind"];
+      placementDepth?: CourseRow["placementDepth"];
+      roadmapNodeId?: string;
+      preferredLanguage?: string | null;
+    }):
+      | { ok: true; course: CourseRow; session: SessionRow; roadmapId: string | null }
+      | { ok: false; error: { kind: "invalid" | "not_found" | "conflict"; message: string } } {
+      if (input.placementDepth === "inherit" && !input.roadmapNodeId) {
+        return { ok: false, error: { kind: "invalid", message: 'Placement depth "inherit" requires a roadmapNodeId.' } };
+      }
+      const kind: CourseRow["kind"] = input.kind ?? "lessons";
+      const placementDepth: CourseRow["placementDepth"] = input.placementDepth ?? (input.roadmapNodeId ? "inherit" : "quick");
+      const trimmedGoal = input.goal.trim();
+
+      return db.transaction((tx) => {
+        const now = clock();
+        let roadmapId: string | null = null;
+        let sessionTitle = trimmedGoal.slice(0, 60);
+        let resolvedLanguage: string | null =
+          input.preferredLanguage === undefined ? null : (input.preferredLanguage?.trim() || null);
+
+        if (input.roadmapNodeId) {
+          const node = tx.select().from(roadmapNodes).where(eq(roadmapNodes.id, input.roadmapNodeId)).get();
+          if (!node) {
+            return { ok: false, error: { kind: "not_found", message: "Roadmap node not found" } };
+          }
+          const roadmap = tx.select().from(roadmaps).where(eq(roadmaps.id, node.roadmapId)).get();
+          if (!roadmap) {
+            return { ok: false, error: { kind: "not_found", message: "Roadmap not found" } };
+          }
+          if (node.version !== roadmap.activeVersion) {
+            return { ok: false, error: { kind: "conflict", message: "Only nodes in the active roadmap version can start a course" } };
+          }
+          const existingClaim = tx.select({ id: courses.id }).from(courses).where(eq(courses.roadmapNodeId, node.id)).get();
+          if (existingClaim) {
+            return { ok: false, error: { kind: "conflict", message: "This roadmap node is already claimed by a course" } };
+          }
+          roadmapId = roadmap.id;
+          sessionTitle = node.title.trim().slice(0, 60) || sessionTitle;
+          if (input.preferredLanguage === undefined && roadmap.placementSummary) {
+            const parsed = RoadmapPlacementSummary.safeParse(roadmap.placementSummary);
+            if (parsed.success && parsed.data.preferredLanguage) {
+              resolvedLanguage = parsed.data.preferredLanguage;
+            }
+          }
+          tx.update(roadmaps).set({ updatedAt: now }).where(eq(roadmaps.id, roadmap.id)).run();
+        }
+
+        const session: SessionRow = {
+          id: randomUUID(),
+          title: sessionTitle,
+          titleSetByLearner: false,
+          createdAt: now,
+          updatedAt: now,
+        };
+        tx.insert(sessions).values(session).run();
+        const course: CourseRow = {
+          id: randomUUID(),
+          sessionId: session.id,
+          goal: trimmedGoal,
+          kind,
+          placementDepth,
+          status: "interviewing",
+          icon: null,
+          roadmapNodeId: input.roadmapNodeId ?? null,
+          preferredLanguage: resolvedLanguage,
+          createdAt: now,
+          updatedAt: now,
+        };
+        tx.insert(courses).values(course).run();
+        return { ok: true, course, session, roadmapId };
       });
     },
 
@@ -770,7 +852,7 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
         if (tx.select({ id: memories.id }).from(memories).where(ofThisRun).all().length >= MAX_MEMORIES_PER_RUN) {
           return { ok: false, reason: `A reply can save at most ${MAX_MEMORIES_PER_RUN} memories` };
         }
-        const row = { id: randomUUID(), ...fields, status: "pending" as const, replacesId: replaces, noteId: null, createdAt: new Date(), editedAt: null };
+        const row = { id: randomUUID(), ...fields, status: "pending" as const, replacesId: replaces, noteId: null, roadmapNodeId: null, createdAt: new Date(), editedAt: null };
         tx.insert(memories).values(row).run();
         return { ok: true, memory: row };
       });
@@ -802,7 +884,7 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
         .select()
         .from(memories)
         .where(and(eq(memories.status, "active"), ne(memories.basis, "import"), sql`not ${heldBy(checkKinds)}`))
-        .orderBy(desc(memories.createdAt), desc(sql`rowid`))
+        .orderBy(sql`case ${memories.kind} when 'known' then 1 else 0 end`, desc(memories.createdAt), desc(sql`rowid`))
         .limit(limit)
         .all();
     },

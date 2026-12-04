@@ -105,4 +105,48 @@ describe("RoadmapGraph", () => {
     await waitFor(() => expect(onUpdated).toHaveBeenCalledWith(unlinked, true));
     expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body))).toEqual({ courseId: null });
   });
+
+  it("starts a course from a node with soft prerequisite warning, defaults, and overrides", async () => {
+    const unfinishedPrereq = node("basics", "C basics");
+    const rm: RoadmapView = {
+      ...roadmap([unfinishedPrereq, shell]),
+      placementSummary: { background: "Knows Python", targetDepth: "Working", preferredLanguage: "C", date: at },
+    };
+    const spawnedSession = { id: "s-shell", title: "Build a toy shell", updatedAt: at, courseId: "c-shell", icon: null, roadmapId: "r1", roadmapNodeId: "n-shell" };
+    const spawnedCourse = { id: "c-shell", sessionId: "s-shell", goal: shell.goal, kind: "project", status: "interviewing", syllabus: null, interviewMessageId: null, preferredLanguage: "Rust", createdAt: at };
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(json({ course: spawnedCourse, session: spawnedSession }, 201));
+    const onStarted = vi.fn();
+
+    render(<RoadmapGraph roadmap={rm} courses={[]} onUpdated={() => {}} onOpenSession={() => {}} onStartedCourse={onStarted} />);
+    fireEvent.click(screen.getByRole("button", { name: /^Build a toy shell/ }));
+    const sheet = screen.getByRole("dialog", { name: "Build a toy shell" });
+
+    // Soft advisory warning is shown for unfinished prerequisite, without disabling Start course.
+    expect(sheet.querySelector("[data-prerequisite-warning]")?.textContent).toContain("Recommended first: C basics");
+    const startBtn = within(sheet).getByRole("button", { name: /Start course/ });
+    expect((startBtn as HTMLButtonElement).disabled).toBe(false);
+
+    // Defaults to suggestedKind (project), inherit placement ("From roadmap"), and inherited language ("C").
+    const formatGroup = within(sheet).getByRole("group", { name: "Course format" });
+    expect(within(formatGroup).getByRole("button", { name: "Project" }).getAttribute("aria-pressed")).toBe("true");
+    const placementGroup = within(sheet).getByRole("group", { name: "Placement" });
+    expect(within(placementGroup).getByRole("button", { name: "From roadmap" }).getAttribute("aria-pressed")).toBe("true");
+    const langInput = within(sheet).getByLabelText("Language") as HTMLInputElement;
+    expect(langInput.value).toBe("C");
+
+    // Override language and opt into quick check
+    fireEvent.change(langInput, { target: { value: "Rust" } });
+    fireEvent.click(within(placementGroup).getByRole("button", { name: "Quick check" }));
+    fireEvent.click(startBtn);
+
+    await waitFor(() => expect(onStarted).toHaveBeenCalledWith({ session: spawnedSession, goal: shell.goal, documentIds: [] }));
+    expect(String(fetch.mock.calls[0]![0])).toContain("/api/courses");
+    expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body))).toEqual({
+      goal: shell.goal,
+      kind: "project",
+      placementDepth: "quick",
+      roadmapNodeId: "n-shell",
+      preferredLanguage: "Rust",
+    });
+  });
 });

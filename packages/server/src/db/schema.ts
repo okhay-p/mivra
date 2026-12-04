@@ -139,7 +139,7 @@ export const memories = sqliteTable(
     kind: text("kind", { enum: ["goal", "preference", "misconception", "known"] }).notNull(),
     text: text("text").notNull(),
     concept: text("concept"),
-    basis: text("basis", { enum: ["wrong_answer", "chat", "import"] }).notNull(),
+    basis: text("basis", { enum: ["wrong_answer", "chat", "import", "learner"] }).notNull(),
     attemptId: text("attempt_id").references(() => attempts.id, { onDelete: "set null" }),
     sessionId: text("session_id").references(() => sessions.id, { onDelete: "set null" }),
     runId: text("run_id").references(() => runs.id, { onDelete: "set null" }),
@@ -148,10 +148,17 @@ export const memories = sqliteTable(
     replacesId: text("replaces_id"),
     /** For basis `import`, the imported note it was drawn from (ADR-014): deleting the note deletes the memory. */
     noteId: text("note_id").references(() => notes.id, { onDelete: "cascade" }),
+    /** For basis `learner`, the roadmap node whose `known` assertion created it (ADR-019): clearing the assertion removes it; deleting the roadmap detaches it. */
+    roadmapNodeId: text("roadmap_node_id").references(() => roadmapNodes.id, { onDelete: "set null" }),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     editedAt: integer("edited_at", { mode: "timestamp_ms" }),
   },
-  (t) => [index("memories_status_idx").on(t.status, t.createdAt), index("memories_run_idx").on(t.runId), index("memories_note_idx").on(t.noteId)],
+  (t) => [
+    index("memories_status_idx").on(t.status, t.createdAt),
+    index("memories_run_idx").on(t.runId),
+    index("memories_note_idx").on(t.noteId),
+    index("memories_roadmap_node_idx").on(t.roadmapNodeId),
+  ],
 );
 
 export const documentKinds = ["pdf", "pptx", "text", "markdown"] as const;
@@ -338,6 +345,8 @@ export const courses = sqliteTable(
     icon: text("icon"),
     /** Optional link to the roadmap node this course fulfills (ADR-019). Deleting the roadmap detaches the course (SET NULL). */
     roadmapNodeId: text("roadmap_node_id").references(() => roadmapNodes.id, { onDelete: "set null" }),
+    /** Optional preferred programming language inherited from a roadmap or overridden per node (ADR-019). */
+    preferredLanguage: text("preferred_language"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
   },
