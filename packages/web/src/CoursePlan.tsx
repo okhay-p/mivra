@@ -55,7 +55,13 @@ export const SentenceToken = forwardRef<HTMLButtonElement, ComponentProps<"butto
   );
 });
 
-const FORMATS: { value: CourseKind; phrase: string; label: string; description: ReactNode }[] = [
+/**
+ * What the start form makes: a course of either kind, or a learning roadmap (ADR-019). A roadmap is a separate form
+ * mode with its own endpoint, never a `CourseKind`.
+ */
+export type CourseFormat = CourseKind | "roadmap";
+
+const FORMATS: { value: CourseFormat; phrase: string; label: string; description: ReactNode }[] = [
   { value: "lessons", phrase: "short lessons", label: "Short lessons", description: "Short lessons with check-ins, planned around what you already know." },
   {
     value: "project",
@@ -66,6 +72,12 @@ const FORMATS: { value: CourseKind; phrase: string; label: string; description: 
         Milestones in your own repository, in any language you have installed, each checked with <code className="font-mono text-xs">mivra check</code>.
       </>
     ),
+  },
+  {
+    value: "roadmap",
+    phrase: "a learning roadmap",
+    label: "A learning roadmap",
+    description: "For a broad field: a map of course-sized steps, mixing lessons and projects, that you take in any order.",
   },
 ];
 
@@ -127,7 +139,7 @@ function ChoiceMenu<T extends string>({
   );
 }
 
-export function FormatMenu({ kind, disabled, onChange }: { kind: CourseKind; disabled?: boolean; onChange: (kind: CourseKind) => void }) {
+export function FormatMenu({ kind, disabled, onChange }: { kind: CourseFormat; disabled?: boolean; onChange: (kind: CourseFormat) => void }) {
   const phrase = FORMATS.find((f) => f.value === kind)!.phrase;
   return <ChoiceMenu name="Format" value={kind} phrase={phrase} disabled={disabled} choices={FORMATS} onChange={onChange} />;
 }

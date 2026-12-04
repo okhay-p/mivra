@@ -141,6 +141,29 @@ describe("StartCourseForm", () => {
     expect(JSON.parse(String(start[1]?.body))).toEqual({ goal: "Calculus", kind: "lessons", placementDepth: "quick" });
   });
 
+  it("starts a learning roadmap from the same form, with its own copy and endpoint", async () => {
+    const session = { id: "s1", title: "Systems programming", updatedAt: placement.createdAt, courseId: null, roadmapId: "r1", roadmapNodeId: null };
+    const roadmap = {
+      id: "r1", sessionId: "s1", title: "Systems programming", goal: "Systems programming", status: "interviewing", placementDepth: "thorough",
+      placementSummary: null, placementCompletedAt: null, activeVersion: 0, interviewMessageId: null, nodes: [], edges: [],
+      createdAt: placement.createdAt, updatedAt: placement.createdAt,
+    };
+    const fetch = serve(json({ roadmap, session }, 201));
+    const onStarted = vi.fn();
+    render(<StartCourseForm onStarted={onStarted} onFreeChat={() => {}} />);
+    await choose(/^Format: short lessons/, "A learning roadmap");
+    const plan = screen.getByRole("region", { name: "Your roadmap" });
+    expect(plan.textContent).toContain("Mivra will plan this as a learning roadmap of course-sized steps, starting with a quick check");
+    expect(plan.textContent).toContain("planned by");
+    await choose(/^Placement: a quick check/, "Thorough");
+    fireEvent.change(goalInput(), { target: { value: "Systems programming" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start roadmap" }));
+    await waitFor(() => expect(onStarted).toHaveBeenCalledWith({ session, goal: "Systems programming", documentIds: [] }));
+    const start = fetch.mock.calls.find(([url]) => /\/api\/roadmaps$/.test(String(url)))!;
+    expect(JSON.parse(String(start[1]?.body))).toEqual({ goal: "Systems programming", placementDepth: "thorough" });
+    expect(fetch.mock.calls.some(([url]) => /\/api\/courses$/.test(String(url)))).toBe(false);
+  });
+
   it("starts a project course when asked to", async () => {
     const session = { id: "s1", title: "A C compiler", updatedAt: placement.createdAt, courseId: "c1" };
     const fetch = serve(

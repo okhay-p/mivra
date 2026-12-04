@@ -675,6 +675,30 @@ const SCRIPTS: Record<string, Step[]> = {
   intervals: [{ text: `$a<b$ ${"$[0,1]$ ".repeat(66)}` }],
   // A project course whose learner asked to skip the questions: the syllabus straight away.
   projectcourse: [{ tool: "write_syllabus", input: projectSyllabus }, { text: "Your project plan is ready." }],
+  // A learning roadmap (ADR-019) written straight away: two roots, two middle steps, and a project building on both.
+  roadmapplan: [
+    {
+      tool: "create_roadmap",
+      input: {
+        title: "Systems Programming Roadmap",
+        placementSummary: { background: "Knows some Python.", targetDepth: "Working proficiency", preferredLanguage: "C" },
+        nodes: [
+          { nodeKey: "c-basics", title: "C basics", goal: "Write and compile small C programs.", suggestedKind: "lessons", conceptKeys: ["roadmapconcept"] },
+          { nodeKey: "sockets", title: "Sockets", goal: "Talk over TCP with the sockets API.", suggestedKind: "lessons", conceptKeys: [] },
+          { nodeKey: "memory", title: "Memory & pointers", goal: "Manage memory by hand.", suggestedKind: "lessons", conceptKeys: [] },
+          { nodeKey: "processes", title: "Processes & scheduling", goal: "Fork, exec and wait.", suggestedKind: "lessons", conceptKeys: [] },
+          { nodeKey: "shell", title: "Build a toy shell", goal: "Build a small Unix shell.", suggestedKind: "project", conceptKeys: [] },
+        ],
+        edges: [
+          { fromNodeKey: "c-basics", toNodeKey: "memory" },
+          { fromNodeKey: "c-basics", toNodeKey: "processes" },
+          { fromNodeKey: "memory", toNodeKey: "shell" },
+          { fromNodeKey: "processes", toNodeKey: "shell" },
+        ],
+      },
+    },
+    { text: "Your roadmap is ready." },
+  ],
   placementcourse: [
     { tool: "ask_placement_question", input: { concept: "derivative", question: "Is the derivative of $x^2$ equal to $2x$?", options: [{ text: "True" }, { text: "False" }], correctOptionIndex: 0, explanation: "Power rule." } },
     { tool: "ask_placement_question", input: { concept: "limit", question: "What is the limit of $1/x$ as $x \\to \\infty$?", options: [{ text: "0" }, { text: "1" }, { text: "Infinity" }], correctOptionIndex: 0, explanation: "It shrinks towards 0." } },
