@@ -323,7 +323,7 @@ export function createKnowledgeStore(db: Db, clock: () => Date = () => new Date(
           if (!found) {
             const rows = tx.all<{ id: string; text: string; concept: string | null; ours: number }>(sql`
               select m.id, m.text, m.concept, m.basis = 'import' as ours from memories m left join notes n on n.id = m.note_id
-              where m.kind = ${kind} and m.status = 'active' and (m.basis != 'import' or n.import_id = ${importId})`);
+              where m.kind = ${kind} and m.status = 'active' and (m.basis not in ('import', 'learner') or n.import_id = ${importId})`);
             found = { texts: new Map(), conceptKeys: new Map() };
             for (const m of rows) {
               const id = m.ours ? m.id : null;

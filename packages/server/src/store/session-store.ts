@@ -218,7 +218,8 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
           }
           roadmapId = roadmap.id;
           sessionTitle = node.title.trim().slice(0, 60) || sessionTitle;
-          if (input.preferredLanguage === undefined && roadmap.placementSummary) {
+          // Project courses spawned from a node inherit the roadmap's preferred language unless overridden or cleared (ADR-019).
+          if (kind === "project" && input.preferredLanguage === undefined && roadmap.placementSummary) {
             const parsed = RoadmapPlacementSummary.safeParse(roadmap.placementSummary);
             if (parsed.success && parsed.data.preferredLanguage) {
               resolvedLanguage = parsed.data.preferredLanguage;

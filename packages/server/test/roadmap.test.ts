@@ -715,7 +715,7 @@ describe("roadmap Phase 3: spawning courses with inherit placement, prerequisite
     const shellNode = created.nodes.find((n) => n.nodeKey === "toy-shell")!;
     const vmNode = created.nodes.find((n) => n.nodeKey === "virtual-memory")!;
 
-    // Spawn a lessons course from c-memory with omitted placementDepth (defaults to inherit)
+    // Spawn a lessons course from c-memory with omitted placementDepth (defaults to inherit; lessons don't inherit preferredLanguage)
     const spawnedRes = await app.request("/api/courses", {
       method: "POST",
       headers: json,
@@ -726,7 +726,7 @@ describe("roadmap Phase 3: spawning courses with inherit placement, prerequisite
       course: { id: string; kind: string; preferredLanguage: string | null; roadmap: { id: string; sessionId: string; title: string; nodeId: string; nodeTitle: string } | null };
       session: { id: string; title: string; courseId: string | null; roadmapId: string | null; roadmapNodeId: string | null };
     };
-    expect(spawned.course.preferredLanguage).toBe("C");
+    expect(spawned.course.preferredLanguage).toBeNull();
     expect(spawned.course.roadmap).toEqual({
       id: roadmap.id,
       sessionId: roadmapSession.id,
@@ -750,6 +750,29 @@ describe("roadmap Phase 3: spawning courses with inherit placement, prerequisite
     });
     expect(duplicateRes.status).toBe(409);
 
+    // Project course without preferredLanguage inherits "C" from the roadmap placementSummary
+    const procNode = created.nodes.find((n) => n.nodeKey === "processes-scheduling")!;
+    const inheritedProjectRes = await app.request("/api/courses", {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({
+        goal: procNode.goal,
+        kind: "project",
+        placementDepth: "inherit",
+        roadmapNodeId: procNode.id,
+      }),
+    });
+    expect(inheritedProjectRes.status).toBe(201);
+    const inheritedProjectBody = (await inheritedProjectRes.json()) as {
+      course: { id: string; kind: string; preferredLanguage: string | null };
+      session: { id: string };
+    };
+    expect(inheritedProjectBody.course.preferredLanguage).toBe("C");
+    const store = createSessionStore(db);
+    const inheritedPrompt = courseContext(store, inheritedProjectBody.session.id, { roadmaps })!;
+    expect(inheritedPrompt).toContain('"preferredLanguage":"C"');
+    expect(inheritedPrompt).toContain("use the preferredLanguage recorded in <roadmap_context>");
+
     // Project course overrides roadmap's preferredLanguage ("C" -> "Rust")
     const projectRes = await app.request("/api/courses", {
       method: "POST",
@@ -763,25 +786,31 @@ describe("roadmap Phase 3: spawning courses with inherit placement, prerequisite
       }),
     });
     expect(projectRes.status).toBe(201);
-    const projectBody = (await projectRes.json()) as { course: { id: string; kind: string; preferredLanguage: string | null } };
+    const projectBody = (await projectRes.json()) as { course: { id: string; kind: string; preferredLanguage: string | null }; session: { id: string } };
     expect(projectBody.course.kind).toBe("project");
     expect(projectBody.course.preferredLanguage).toBe("Rust");
+    const overriddenPrompt = courseContext(store, projectBody.session.id, { roadmaps })!;
+    expect(overriddenPrompt).toContain('"preferredLanguage":"Rust"');
+    expect(overriddenPrompt).toContain('"languageOverridden":true');
 
-    // Explicit null preferredLanguage clears inherited language
+    // Explicit null preferredLanguage clears inherited language and reaches the tutor without falling back to "C"
     const clearedRes = await app.request("/api/courses", {
       method: "POST",
       headers: json,
       body: JSON.stringify({
         goal: vmNode.goal,
         kind: "project",
-        placementDepth: "quick",
+        placementDepth: "inherit",
         roadmapNodeId: vmNode.id,
         preferredLanguage: null,
       }),
     });
     expect(clearedRes.status).toBe(201);
-    const clearedBody = (await clearedRes.json()) as { course: { preferredLanguage: string | null } };
+    const clearedBody = (await clearedRes.json()) as { course: { preferredLanguage: string | null }; session: { id: string } };
     expect(clearedBody.course.preferredLanguage).toBeNull();
+    const clearedPrompt = courseContext(store, clearedBody.session.id, { roadmaps })!;
+    expect(clearedPrompt).not.toContain('"preferredLanguage"');
+    expect(clearedPrompt).toContain("no preferredLanguage set yet in <roadmap_context>");
   });
 
   it("runs the inherit single-turn confirm flow with prerequisite evidence and missed checks", async () => {

@@ -176,7 +176,7 @@ function frontmatter(fields: [string, string | number | null | undefined][]): st
 }
 
 const kindLabel: Record<ExportMemory["kind"], string> = { goal: "Goal", preference: "Preference", misconception: "Misconception", known: "Known" };
-const kindHeading: Record<ExportMemory["kind"], string> = { goal: "Goals", preference: "Preferences", misconception: "Misconceptions", known: "Known from your notes" };
+const kindHeading: Record<ExportMemory["kind"], string> = { goal: "Goals", preference: "Preferences", misconception: "Misconceptions", known: "Known" };
 const basisLabel: Record<ExportMemory["basis"], string> = {
   wrong_answer: "a wrong answer to a check",
   chat: "what you said in chat",
