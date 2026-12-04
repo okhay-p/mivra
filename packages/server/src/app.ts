@@ -26,6 +26,8 @@ import {
   StartDrill,
   StartReview,
   StartRoadmap,
+  UndoRoadmapChange,
+  RoadmapSuggestion,
   CourseView,
   DocumentView,
   LessonView,
@@ -350,6 +352,19 @@ const getRoadmapBySession = createRoute({
   responses: {
     200: { description: "The roadmap view", content: { "application/json": { schema: RoadmapView } } },
     404: errorResponse("Unknown session, or the session isn't a roadmap"),
+  },
+});
+
+const undoRoadmapChange = createRoute({
+  method: "post",
+  path: "/roadmaps/{id}/undo",
+  description:
+    "Undo the tutor's latest change to a roadmap (ADR-019): a new version with the nodes and edges as they were. Only the active version, only a tutor change, and only while none of the nodes it added or changed has been started. Linked courses, assertions and `known` memories are kept.",
+  request: { params: RoadmapParams, body: { content: { "application/json": { schema: UndoRoadmapChange } } } },
+  responses: {
+    200: { description: "The roadmap with the restored version", content: { "application/json": { schema: RoadmapView } } },
+    404: errorResponse("Unknown roadmap"),
+    409: errorResponse("Not the latest version, not a tutor change, or a node it added or changed has been started"),
   },
 });
 
@@ -1448,6 +1463,7 @@ function toRoadmapJson(row: RoadmapRow, store: SessionStore, lessons: LessonStor
     placementCompletedAt: row.placementCompletedAt?.toISOString() ?? null,
     activeVersion: row.activeVersion,
     interviewMessageId: roadmaps.interviewMessageId(row.id),
+    change: roadmaps.latestChange(row.id, row.activeVersion),
     nodes: nodes.map((node) => {
       const linked = linkedCourses.get(node.id);
       let courseSummary: CourseSummaryView | null = null;
@@ -1536,6 +1552,8 @@ function toCourseJson(row: CourseRow, store: SessionStore, lessons: LessonStore,
     interviewMessageId: store.interviewMessageId(row.id),
     preferredLanguage: row.preferredLanguage ?? null,
     roadmap: roadmapRef,
+    // Offered only while the placement interview runs: once the syllabus exists, the course is the plan.
+    roadmapSuggestion: row.status === "interviewing" ? (RoadmapSuggestion.safeParse(row.roadmapSuggestion).data ?? null) : null,
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -1860,6 +1878,13 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
       const roadmap = roadmaps.findRoadmapBySession(c.req.valid("param").id);
       if (!roadmap) return c.json({ error: "This session isn't a roadmap" }, 404);
       return c.json(toRoadmapJson(roadmap, store, lessons, roadmaps), 200);
+    })
+    .openapi(undoRoadmapChange, (c) => {
+      const { id } = c.req.valid("param");
+      if (!roadmaps.findRoadmap(id)) return c.json({ error: "Roadmap not found" }, 404);
+      const undone = roadmaps.undoChange(id, c.req.valid("json").version);
+      if (!undone.ok) return c.json({ error: undone.reason }, 409);
+      return c.json(toRoadmapJson(roadmaps.findRoadmap(id)!, store, lessons, roadmaps), 200);
     })
     .openapi(patchRoadmapNode, (c) => {
       const { id, nodeId } = c.req.valid("param");

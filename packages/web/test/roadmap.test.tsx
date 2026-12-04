@@ -1,7 +1,7 @@
 import type { RoadmapNodeView, RoadmapView } from "@mivra/protocol";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { RoadmapGraph } from "../src/Roadmap.js";
+import { RoadmapGraph, RoadmapSession, stalePlacementLabel } from "../src/Roadmap.js";
 
 const at = "2026-12-05T00:00:00.000Z";
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -32,6 +32,7 @@ const roadmap = (nodes: RoadmapNodeView[]): RoadmapView => ({
   placementCompletedAt: at,
   activeVersion: 1,
   interviewMessageId: null,
+  change: null,
   nodes,
   edges: [{ fromNodeKey: "basics", toNodeKey: "shell" }],
   createdAt: at,
@@ -148,5 +149,83 @@ describe("RoadmapGraph", () => {
       roadmapNodeId: "n-shell",
       preferredLanguage: "Rust",
     });
+  });
+});
+
+describe("roadmap Change and Undo (ADR-019 Phase 4)", () => {
+  const changed: RoadmapView = {
+    ...roadmap([basics, shell]),
+    activeVersion: 2,
+    change: { version: 2, source: "tutor", reason: "Made the shell a networked one", changedNodeKeys: ["shell"], removedTitles: ["Sockets"], canUndo: true, createdAt: at },
+  };
+
+  it("highlights the steps the tutor changed and offers Explain, and Change only for unstarted steps", () => {
+    const onExplain = vi.fn();
+    const onChange = vi.fn();
+    render(<RoadmapGraph roadmap={changed} courses={[]} onUpdated={() => {}} onOpenSession={() => {}} onExplain={onExplain} onChange={onChange} />);
+    const shellCard = screen.getByRole("button", { name: /^Build a toy shell.*changed in version 2/ });
+    expect(shellCard.getAttribute("data-changed")).toBe("true");
+    expect(shellCard.textContent).toContain("Changed in v2");
+    expect(screen.getByRole("button", { name: /^C basics/ }).getAttribute("data-changed")).toBeNull();
+
+    fireEvent.click(shellCard);
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Build a toy shell" })).getByRole("button", { name: "Change: Build a toy shell" }));
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ nodeKey: "shell" }));
+
+    // A started step can be explained but not changed.
+    fireEvent.click(screen.getByRole("button", { name: /^C basics/ }));
+    const started = screen.getByRole("dialog", { name: "C basics" });
+    expect(within(started).queryByRole("button", { name: "Change: C basics" })).toBeNull();
+    fireEvent.click(within(started).getByRole("button", { name: "Explain: C basics" }));
+    expect(onExplain).toHaveBeenCalledWith(expect.objectContaining({ nodeKey: "basics" }));
+  });
+
+  it("shows the tutor's reason and undoes the change", async () => {
+    const restored: RoadmapView = { ...roadmap([basics, shell]), activeVersion: 3, change: { ...changed.change!, version: 3, source: "undo", reason: "Undid: Made the shell a networked one", canUndo: false } };
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(json(changed)).mockResolvedValueOnce(json(restored));
+    const onChanged = vi.fn();
+    render(<RoadmapSession sessionId="s1" courses={[]} renderChat={() => null} onChanged={onChanged} onOpenSession={() => {}} />);
+    const banner = await screen.findByRole("status");
+    expect(banner.textContent).toContain("Mivra changed the roadmap (version 2): Made the shell a networked one");
+    expect(banner.textContent).toContain("Removed: Sockets.");
+    fireEvent.click(within(banner).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(screen.queryByText(/Mivra changed the roadmap/)).toBeNull());
+    expect(String(fetch.mock.calls[1]![0])).toContain("/api/roadmaps/r1/undo");
+    expect(JSON.parse(String(fetch.mock.calls[1]![1]?.body))).toEqual({ version: 2 });
+    expect(onChanged).toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /changed in version/ })).toBeNull();
+  });
+
+  it("says when a change can't be undone any more", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(json({ ...changed, change: { ...changed.change!, canUndo: false } }));
+    render(<RoadmapSession sessionId="s1" courses={[]} renderChat={() => null} onChanged={() => {}} onOpenSession={() => {}} />);
+    const banner = await screen.findByRole("status");
+    expect(within(banner).queryByRole("button", { name: "Undo" })).toBeNull();
+    expect(banner.textContent).toContain("can't be undone");
+  });
+
+  it("offers to refresh a stale roadmap through the tutor", async () => {
+    const old = new Date(Date.now() - 200 * 86_400_000).toISOString();
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      json({ ...roadmap([basics, shell]), placementSummary: { background: "b", targetDepth: "t", preferredLanguage: null, date: old } }),
+    );
+    const renderChat = vi.fn(() => null);
+    render(<RoadmapSession sessionId="s1" courses={[]} renderChat={renderChat} onChanged={() => {}} onOpenSession={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Planned 6 months ago/ }));
+    await waitFor(() =>
+      expect(renderChat).toHaveBeenLastCalledWith(
+        expect.objectContaining({ prompt: expect.objectContaining({ send: true, text: expect.stringContaining("planned 6 months ago. Please refresh the steps I haven't started") }) }),
+      ),
+    );
+  });
+
+  it("labels only stale placements", () => {
+    const now = new Date("2026-12-05T00:00:00.000Z");
+    const ago = (days: number) => new Date(now.getTime() - days * 86_400_000).toISOString();
+    expect(stalePlacementLabel(undefined, now)).toBeUndefined();
+    expect(stalePlacementLabel(ago(90), now)).toBeUndefined();
+    expect(stalePlacementLabel(ago(95), now)).toBe("Planned 3 months ago");
+    expect(stalePlacementLabel(ago(400), now)).toBe("Planned a year ago");
+    expect(stalePlacementLabel(ago(800), now)).toBe("Planned 2 years ago");
   });
 });

@@ -4,10 +4,12 @@ import {
   ROADMAP_MIN_NODES,
   type CreateRoadmapInput,
   type RoadmapAssertion,
+  type RoadmapChangeView,
   type RoadmapDerivedStatus,
   type RoadmapPlacementSummary,
+  type UpdateRoadmapInput,
 } from "@mivra/protocol";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, max, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   courses,
@@ -141,14 +143,122 @@ function normalizeConceptKeys(keys: readonly string[]): string[] {
   return normalized;
 }
 
+/** A node's content as the tutor sees and edits it, compared across versions. */
+interface NodeShape {
+  nodeKey: string;
+  title: string;
+  goal: string;
+  suggestedKind: string;
+  conceptKeys: readonly string[];
+}
+
+const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
+const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && new Set([...a, ...b]).size === new Set(a).size;
+
+/** Prerequisite node keys of each node, by node key, sorted. */
+function incoming(edges: readonly DagEdgeInput[]): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  for (const edge of edges) {
+    const list = map.get(edge.toNodeKey) ?? [];
+    list.push(edge.fromNodeKey);
+    map.set(edge.toNodeKey, list);
+  }
+  for (const list of map.values()) list.sort();
+  return map;
+}
+
+/** Which field of a node differs between two versions, or undefined if none (prerequisites included). */
+function nodeDifference(
+  before: NodeShape,
+  after: NodeShape,
+  beforeIncoming: Map<string, string[]>,
+  afterIncoming: Map<string, string[]>,
+): string | undefined {
+  if (before.title !== after.title) return "title";
+  if (before.goal !== after.goal) return "goal";
+  if (before.suggestedKind !== after.suggestedKind) return "suggestedKind";
+  if (!sameList(before.conceptKeys, after.conceptKeys)) return "conceptKeys";
+  if (!sameSet(beforeIncoming.get(before.nodeKey) ?? [], afterIncoming.get(after.nodeKey) ?? [])) return "prerequisites";
+  return undefined;
+}
+
+/** What one version changed relative to the one before it: nodes added or changed, and the titles of nodes removed. */
+export function diffRoadmapVersions(
+  before: { nodes: readonly NodeShape[]; edges: readonly DagEdgeInput[] },
+  after: { nodes: readonly NodeShape[]; edges: readonly DagEdgeInput[] },
+): { changedNodeKeys: string[]; removedTitles: string[] } {
+  const beforeByKey = new Map(before.nodes.map((n) => [n.nodeKey, n]));
+  const afterKeys = new Set(after.nodes.map((n) => n.nodeKey));
+  const beforeIncoming = incoming(before.edges);
+  const afterIncoming = incoming(after.edges);
+  const changedNodeKeys = after.nodes
+    .filter((node) => {
+      const old = beforeByKey.get(node.nodeKey);
+      return !old || nodeDifference(old, node, beforeIncoming, afterIncoming) !== undefined;
+    })
+    .map((n) => n.nodeKey);
+  const removedTitles = before.nodes.filter((n) => !afterKeys.has(n.nodeKey)).map((n) => n.title);
+  return { changedNodeKeys, removedTitles };
+}
+
+export type ChangeRoadmapResult = { ok: true; version: number; changedNodeKeys: string[]; removedTitles: string[] } | { ok: false; reason: string };
+
 export type UpdateRoadmapNodeError = { kind: "not_found" | "conflict"; message: string };
+
+type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+/**
+ * Writes the roadmap's next version (one past the highest so far) with these nodes and edges, and makes it active.
+ * `carry` names, by node key, the existing row a node continues: its assertion is kept, and its linked course and
+ * `known` memories move to the new row.
+ */
+function writeVersion(
+  tx: Tx,
+  roadmapId: string,
+  meta: { source: "tutor" | "undo"; reason: string; runId: string | null; now: Date },
+  nodes: readonly NodeShape[],
+  edges: readonly DagEdgeInput[],
+  carry: (nodeKey: string) => { originId: string; assertion: RoadmapAssertion } | undefined,
+): number {
+  const now = meta.now;
+  const latest = tx.select({ v: max(roadmapVersions.version) }).from(roadmapVersions).where(eq(roadmapVersions.roadmapId, roadmapId)).get()?.v ?? 0;
+  const version = latest + 1;
+  tx.insert(roadmapVersions).values({ id: randomUUID(), roadmapId, version, source: meta.source, reason: meta.reason, runId: meta.runId, createdAt: now }).run();
+  for (const node of nodes) {
+    const origin = carry(node.nodeKey);
+    const id = randomUUID();
+    tx.insert(roadmapNodes)
+      .values({
+        id,
+        roadmapId,
+        version,
+        nodeKey: node.nodeKey,
+        title: node.title,
+        goal: node.goal,
+        suggestedKind: node.suggestedKind as RoadmapNodeRow["suggestedKind"],
+        conceptKeys: [...node.conceptKeys],
+        assertion: origin?.assertion ?? null,
+        createdAt: now,
+      })
+      .run();
+    if (origin) {
+      tx.update(courses).set({ roadmapNodeId: id }).where(eq(courses.roadmapNodeId, origin.originId)).run();
+      tx.update(memories).set({ roadmapNodeId: id }).where(eq(memories.roadmapNodeId, origin.originId)).run();
+    }
+  }
+  for (const edge of edges) {
+    tx.insert(roadmapEdges).values({ roadmapId, version, fromNodeKey: edge.fromNodeKey, toNodeKey: edge.toNodeKey }).run();
+  }
+  tx.update(roadmaps).set({ activeVersion: version, updatedAt: now }).where(eq(roadmaps.id, roadmapId)).run();
+  return version;
+}
 
 /**
  * Persistence for roadmaps, their versions, nodes, and edges (ADR-019).
  * Courses stay independent and link via nullable `courses.roadmap_node_id` (`ON DELETE SET NULL`).
  */
 export function createRoadmapStore(db: Db, clock: () => Date = () => new Date()) {
-  return {
+  const store = {
     /** Starts a roadmap in a new session of its own, titled after the goal. */
     createRoadmap(
       goal: string,
@@ -444,6 +554,123 @@ export function createRoadmapStore(db: Db, clock: () => Date = () => new Date())
       });
     },
 
+    /**
+     * Writes a tutor Change as the roadmap's next version (ADR-019, Phase 4). The DAG is validated as at creation,
+     * and started nodes (those with a linked course) are frozen: they must be kept with the same title, goal, kind,
+     * concepts and prerequisites. Nodes that keep their `nodeKey` keep their learner assertion, and their linked
+     * course and `known` memories move to the new version's row, so nothing the learner did is lost.
+     */
+    changeRoadmap(roadmapId: string, change: UpdateRoadmapInput & { runId: string | null }): ChangeRoadmapResult {
+      const nodes: NodeShape[] = change.nodes.map((n) => ({
+        nodeKey: n.nodeKey.trim(),
+        title: n.title.trim(),
+        goal: n.goal.trim(),
+        suggestedKind: n.suggestedKind,
+        conceptKeys: normalizeConceptKeys(n.conceptKeys),
+      }));
+      const edges = change.edges.map((e) => ({ fromNodeKey: e.fromNodeKey.trim(), toNodeKey: e.toNodeKey.trim() }));
+      const validation = validateRoadmapDag(nodes, edges);
+      if (!validation.ok) return validation;
+
+      return db.transaction((tx) => {
+        const roadmap = tx.select().from(roadmaps).where(eq(roadmaps.id, roadmapId)).get();
+        if (!roadmap) return { ok: false, reason: "Roadmap not found." };
+        if (roadmap.activeVersion === 0) return { ok: false, reason: "The roadmap hasn't been created yet: use create_roadmap." };
+
+        const current = store.listNodes(roadmapId, roadmap.activeVersion);
+        const currentEdges = store.listEdges(roadmapId, roadmap.activeVersion);
+        const linked = store.findLinkedCourses(current.map((n) => n.id));
+        const newByKey = new Map(nodes.map((n) => [n.nodeKey, n]));
+        const currentIncoming = incoming(currentEdges);
+        const newIncoming = incoming(edges);
+        for (const node of current) {
+          const course = linked.get(node.id);
+          if (!course) continue;
+          const kept = newByKey.get(node.nodeKey);
+          if (!kept) {
+            return { ok: false, reason: `"${node.title}" (${node.nodeKey}) has started (course "${course.title}"), so it can't be removed. Keep it exactly as it is.` };
+          }
+          const differs = nodeDifference(node, kept, currentIncoming, newIncoming);
+          if (differs) {
+            return {
+              ok: false,
+              reason: `"${node.title}" (${node.nodeKey}) has started (course "${course.title}"), so its ${differs} can't change. Only nodes with status not_started can change; pass this one exactly as it is in <roadmap_nodes>, with the same prerequisites.`,
+            };
+          }
+        }
+
+        const diff = diffRoadmapVersions({ nodes: current, edges: currentEdges }, { nodes, edges });
+        const reordered = !sameList(current.map((n) => n.nodeKey), nodes.map((n) => n.nodeKey));
+        if (diff.changedNodeKeys.length === 0 && diff.removedTitles.length === 0 && !reordered) {
+          return { ok: false, reason: "That is the roadmap as it already is: nothing changed." };
+        }
+
+        const currentByKey = new Map(current.map((n) => [n.nodeKey, n]));
+        const version = writeVersion(tx, roadmapId, { source: "tutor", reason: change.reason.trim(), runId: change.runId, now: clock() }, nodes, edges, (key) => {
+          const origin = currentByKey.get(key);
+          return origin ? { originId: origin.id, assertion: origin.assertion } : undefined;
+        });
+        return { ok: true, version, ...diff };
+      });
+    },
+
+    /**
+     * The change that made the roadmap's active version, or null for version 1 (ADR-019, Phase 4). A tutor change
+     * can be undone while none of the nodes it added or changed has a linked course.
+     */
+    latestChange(roadmapId: string, activeVersion: number): RoadmapChangeView | null {
+      if (activeVersion <= 1) return null;
+      const row = db
+        .select()
+        .from(roadmapVersions)
+        .where(and(eq(roadmapVersions.roadmapId, roadmapId), eq(roadmapVersions.version, activeVersion)))
+        .get();
+      if (!row) return null;
+      const after = store.listNodes(roadmapId, activeVersion);
+      const diff = diffRoadmapVersions(
+        { nodes: store.listNodes(roadmapId, activeVersion - 1), edges: store.listEdges(roadmapId, activeVersion - 1) },
+        { nodes: after, edges: store.listEdges(roadmapId, activeVersion) },
+      );
+      const changed = new Set(diff.changedNodeKeys);
+      const linked = store.findLinkedCourses(after.filter((n) => changed.has(n.nodeKey)).map((n) => n.id));
+      return {
+        version: activeVersion,
+        source: row.source,
+        reason: row.reason,
+        ...diff,
+        canUndo: row.source === "tutor" && linked.size === 0,
+        createdAt: row.createdAt.toISOString(),
+      };
+    },
+
+    /**
+     * Undoes the roadmap's latest tutor change by writing a new version with the nodes and edges as they were.
+     * Refused unless `version` is still the active version, it was a tutor change, and none of the nodes it added or
+     * changed has been started since. Assertions, linked courses and `known` memories carry over by node key; a node
+     * the change removed comes back with the assertion and memories it had.
+     */
+    undoChange(roadmapId: string, version: number): { ok: true; version: number } | { ok: false; reason: string } {
+      return db.transaction((tx) => {
+        const roadmap = tx.select().from(roadmaps).where(eq(roadmaps.id, roadmapId)).get();
+        if (!roadmap) return { ok: false, reason: "Roadmap not found." };
+        if (roadmap.activeVersion !== version) return { ok: false, reason: "Only the latest change can be undone." };
+        const change = store.latestChange(roadmapId, version);
+        if (!change || change.source !== "tutor") return { ok: false, reason: "Only a change the tutor made can be undone." };
+        if (!change.canUndo) return { ok: false, reason: "A step this change added or changed has been started since, so it can't be undone." };
+
+        const current = store.listNodes(roadmapId, version);
+        const before = store.listNodes(roadmapId, version - 1);
+        const beforeEdges = store.listEdges(roadmapId, version - 1);
+        const currentByKey = new Map(current.map((n) => [n.nodeKey, n]));
+        const beforeByKey = new Map(before.map((n) => [n.nodeKey, n]));
+        const restored = writeVersion(tx, roadmapId, { source: "undo", reason: `Undid: ${change.reason ?? `version ${version}`}`.slice(0, 400), runId: null, now: clock() }, before, beforeEdges, (key) => {
+          const origin = currentByKey.get(key) ?? beforeByKey.get(key);
+          return origin ? { originId: origin.id, assertion: origin.assertion } : undefined;
+        });
+        return { ok: true, version: restored };
+      });
+    },
+
     /** Linked courses (with their session titles) indexed by roadmap node id. */
     findLinkedCourses(nodeIds: string[]): Map<string, CourseRow & { title: string }> {
       const map = new Map<string, CourseRow & { title: string }>();
@@ -470,6 +697,7 @@ export function createRoadmapStore(db: Db, clock: () => Date = () => new Date())
       return db.delete(roadmaps).where(eq(roadmaps.id, roadmapId)).run().changes > 0;
     },
   };
+  return store;
 }
 
 export type RoadmapStore = ReturnType<typeof createRoadmapStore>;

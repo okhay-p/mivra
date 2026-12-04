@@ -699,6 +699,31 @@ const SCRIPTS: Record<string, Step[]> = {
     },
     { text: "Your roadmap is ready." },
   ],
+  // The roadmap tutor's Change (ADR-019 Phase 4): renames a step and adds one, as a new version the learner can undo.
+  roadmapchange: [
+    {
+      tool: "update_roadmap",
+      input: {
+        reason: "Added 'Signals' after 'Processes & scheduling' and renamed 'Sockets' to 'Network programming'",
+        nodes: [
+          { nodeKey: "c-basics", title: "C basics", goal: "Write and compile small C programs.", suggestedKind: "lessons", conceptKeys: ["roadmapconcept"] },
+          { nodeKey: "sockets", title: "Network programming", goal: "Talk over TCP with the sockets API.", suggestedKind: "lessons", conceptKeys: [] },
+          { nodeKey: "memory", title: "Memory & pointers", goal: "Manage memory by hand.", suggestedKind: "lessons", conceptKeys: [] },
+          { nodeKey: "processes", title: "Processes & scheduling", goal: "Fork, exec and wait.", suggestedKind: "lessons", conceptKeys: [] },
+          { nodeKey: "signals", title: "Signals", goal: "Handle and send UNIX signals.", suggestedKind: "lessons", conceptKeys: [] },
+          { nodeKey: "shell", title: "Build a toy shell", goal: "Build a small Unix shell.", suggestedKind: "project", conceptKeys: [] },
+        ],
+        edges: [
+          { fromNodeKey: "c-basics", toNodeKey: "memory" },
+          { fromNodeKey: "c-basics", toNodeKey: "processes" },
+          { fromNodeKey: "processes", toNodeKey: "signals" },
+          { fromNodeKey: "memory", toNodeKey: "shell" },
+          { fromNodeKey: "processes", toNodeKey: "shell" },
+        ],
+      },
+    },
+    { text: "I added a Signals step and renamed Sockets." },
+  ],
   placementcourse: [
     { tool: "ask_placement_question", input: { concept: "derivative", question: "Is the derivative of $x^2$ equal to $2x$?", options: [{ text: "True" }, { text: "False" }], correctOptionIndex: 0, explanation: "Power rule." } },
     { tool: "ask_placement_question", input: { concept: "limit", question: "What is the limit of $1/x$ as $x \\to \\infty$?", options: [{ text: "0" }, { text: "1" }, { text: "Infinity" }], correctOptionIndex: 0, explanation: "It shrinks towards 0." } },
@@ -902,6 +927,12 @@ function nextStep(prompt: PromptMessage[], effort?: string): Step {
   }
   // A course spawned from a roadmap node with `inherit` placement (ADR-019): single-turn confirm assumptions, then write_syllabus.
   const systemText = JSON.stringify(prompt[0]?.content).replaceAll("\\", "");
+  // A course goal too broad for one course: the tutor suggests a roadmap during placement (ADR-019).
+  if (text.includes("broadgoal") && systemText.includes("call suggest_roadmap once")) {
+    return prompt.slice(lastUser).some((m) => m.role === "tool")
+      ? { text: "First, a few questions about systems." }
+      : { tool: "suggest_roadmap", input: { reason: "Systems programming spans several courses: memory, processes and networking." } };
+  }
   if (systemText.includes("<roadmap_context>") && systemText.includes("single-turn confirmation")) {
     const userTurns = prompt.filter((m) => m.role === "user").length;
     if (userTurns <= 1) {

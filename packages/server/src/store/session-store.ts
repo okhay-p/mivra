@@ -166,7 +166,7 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
         const now = clock();
         const session = { id: randomUUID(), title: goal.trim().slice(0, 60), titleSetByLearner: false, createdAt: now, updatedAt: now };
         tx.insert(sessions).values(session).run();
-        const course = { id: randomUUID(), sessionId: session.id, goal: goal.trim(), kind, placementDepth, status: "interviewing" as const, icon: null, roadmapNodeId: null, preferredLanguage: null, createdAt: now, updatedAt: now };
+        const course = { id: randomUUID(), sessionId: session.id, goal: goal.trim(), kind, placementDepth, status: "interviewing" as const, icon: null, roadmapNodeId: null, preferredLanguage: null, roadmapSuggestion: null, createdAt: now, updatedAt: now };
         tx.insert(courses).values(course).run();
         return { course, session };
       });
@@ -246,6 +246,7 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
           icon: null,
           roadmapNodeId: input.roadmapNodeId ?? null,
           preferredLanguage: resolvedLanguage,
+          roadmapSuggestion: null,
           createdAt: now,
           updatedAt: now,
         };
@@ -335,6 +336,20 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
 
     findCourseBySession(sessionId: string): CourseRow | undefined {
       return db.select().from(courses).where(eq(courses.sessionId, sessionId)).get();
+    },
+
+    /**
+     * Records the tutor's suggestion to plan a course's broad goal as a roadmap instead (ADR-019). Only during the
+     * placement interview, and only for a course not already spawned from a roadmap node.
+     */
+    suggestRoadmap(courseId: string, reason: string): boolean {
+      return (
+        db
+          .update(courses)
+          .set({ roadmapSuggestion: { reason: reason.trim() } })
+          .where(and(eq(courses.id, courseId), eq(courses.status, "interviewing"), isNull(courses.roadmapNodeId)))
+          .run().changes > 0
+      );
     },
 
     /** Every course with its session's title, most recently created first. */

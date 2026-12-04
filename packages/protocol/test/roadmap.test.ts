@@ -130,6 +130,7 @@ describe("roadmap protocol schemas", () => {
       placementCompletedAt: "2026-12-05T00:00:00.000Z",
       activeVersion: 1,
       interviewMessageId: "m1",
+      change: null,
       nodes: [
         {
           id: "n1",

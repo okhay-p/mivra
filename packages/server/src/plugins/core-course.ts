@@ -6,6 +6,7 @@ import {
   LessonSectionKind,
   PlacementAnswer,
   PlacementQuestionSpec,
+  RoadmapSuggestion,
   SyllabusInput,
   artifactKinds,
   gradeInterviewContext,
@@ -29,6 +30,11 @@ const placing = ({ sessionId, store, roadmaps }: TurnContext) => {
   if (course?.status === "interviewing") return course.placementDepth !== "skip";
   const roadmap = roadmaps?.findRoadmapBySession(sessionId);
   return roadmap?.activeVersion === 0 && roadmap.placementDepth !== "skip";
+};
+/** A standalone course in placement: one spawned from a roadmap node is already course-sized (ADR-019). */
+const standaloneInterviewing = ({ sessionId, store }: TurnContext) => {
+  const course = store.findCourseBySession(sessionId);
+  return course?.status === "interviewing" && !course.roadmapNodeId && !course.roadmapSuggestion;
 };
 const courseActive = ({ sessionId, store }: TurnContext) => store.findCourseBySession(sessionId)?.status === "active";
 /** The open lesson can change only while it is written and not finished. */
@@ -186,6 +192,24 @@ export const coreCourse: Plugin = {
           },
         }),
       { availableIn: openLessonChangeable },
+    );
+
+    api.registerTool(
+      "suggest_roadmap",
+      ({ sessionId, store }) =>
+        tool({
+          description:
+            "Placement interview only, at most once: when the course goal is a whole discipline or field (e.g. \"Systems programming\" or \"Machine learning\") that would need several courses, suggest planning it as a learning roadmap instead. The learner sees your reason and a one-click \"Turn this into a roadmap\" button; carry on with the placement interview as usual, since they may keep the course. Never for a goal that fits one course.",
+          inputSchema: RoadmapSuggestion,
+          execute: async ({ reason }) => {
+            const course = store.findCourseBySession(sessionId);
+            if (!course) return { status: "rejected", reason: "This session isn't a course." };
+            return store.suggestRoadmap(course.id, reason)
+              ? { status: "suggested" }
+              : { status: "rejected", reason: "A roadmap can only be suggested once, during a standalone course's placement interview." };
+          },
+        }),
+      { availableIn: standaloneInterviewing },
     );
 
     api.registerTool(

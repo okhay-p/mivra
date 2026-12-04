@@ -218,6 +218,13 @@
       "when": 1796408397145,
       "tag": "0030_cheerful_marten_broadcloak",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "6",
+      "when": 1796410919591,
+      "tag": "0031_curious_invaders",
+      "breakpoints": true
     }
   ]
 }

@@ -426,6 +426,13 @@ export const updateRoadmapNode = (roadmapId: string, nodeId: string, patch: Patc
     async (res) => RoadmapView.parse(await res.json()),
   );
 
+/** Undoes the tutor's latest change to a roadmap (ADR-019): a new version with the nodes as they were. */
+export const undoRoadmapChange = (roadmapId: string, version: number) =>
+  request(
+    () => api.roadmaps[":id"].undo.$post({ param: { id: roadmapId }, json: { version } }),
+    async (res) => RoadmapView.parse(await res.json()),
+  );
+
 export const getCourse = (sessionId: string) =>
   request(
     () => api.sessions[":id"].course.$get({ param: { id: sessionId } }),

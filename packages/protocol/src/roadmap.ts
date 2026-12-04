@@ -155,6 +155,59 @@ export const CreateRoadmapInput = z
   .strict();
 export type CreateRoadmapInput = z.infer<typeof CreateRoadmapInput>;
 
+/** Longest reason the tutor gives for a roadmap change, shown to the learner beside Undo. */
+export const ROADMAP_CHANGE_REASON_MAX = 300;
+
+/**
+ * Input of the `update_roadmap` tool (ADR-019, Phase 4): the roadmap's whole next version. Nodes that keep their
+ * `nodeKey` keep their learner assertion and linked course; started nodes (with a linked course) must be passed
+ * unchanged, with the same prerequisites. Every required field has no default, so `{}` is rejected (ADR-006).
+ */
+export const UpdateRoadmapInput = z
+  .object({
+    reason: z
+      .string()
+      .trim()
+      .min(1)
+      .max(ROADMAP_CHANGE_REASON_MAX)
+      .describe(`One sentence the learner sees beside Undo, e.g. "Split 'Memory & OS' into 'Virtual memory' and 'Processes & scheduling'".`),
+    nodes: z
+      .array(RoadmapNodeInput)
+      .min(ROADMAP_MIN_NODES)
+      .max(ROADMAP_MAX_NODES)
+      .describe("Every node of the new version (4-15), in order. Keep each existing node's nodeKey; give new nodes new keys. Started nodes must be passed exactly as they are."),
+    edges: z
+      .array(RoadmapEdge)
+      .max(ROADMAP_MAX_EDGES)
+      .describe("Every prerequisite edge of the new version (fromNodeKey -> toNodeKey), forming an acyclic DAG. A started node's prerequisites can't change."),
+  })
+  .strict();
+export type UpdateRoadmapInput = z.infer<typeof UpdateRoadmapInput>;
+
+/** Body of POST /roadmaps/:id/undo: the version being undone, which must still be the active one. */
+export const UndoRoadmapChange = z.object({ version: z.number().int().positive() }).strict();
+export type UndoRoadmapChange = z.infer<typeof UndoRoadmapChange>;
+
+export const RoadmapVersionSource = z.enum(["interview", "tutor", "undo"]);
+export type RoadmapVersionSource = z.infer<typeof RoadmapVersionSource>;
+
+/** The latest change to a roadmap, for highlighting and Undo (ADR-019 Phase 4, mirroring ADR-011's syllabus change). */
+export const RoadmapChangeView = z
+  .object({
+    version: z.number().int().positive(),
+    source: RoadmapVersionSource,
+    reason: z.string().nullable(),
+    /** Nodes added in this version, or whose title, goal, kind, concepts or prerequisites changed. */
+    changedNodeKeys: z.array(z.string()),
+    /** Titles of nodes this version removed. */
+    removedTitles: z.array(z.string()),
+    /** A tutor change can be undone while none of the nodes it added or changed has been started. */
+    canUndo: z.boolean(),
+    createdAt: z.string().datetime(),
+  })
+  .strict();
+export type RoadmapChangeView = z.infer<typeof RoadmapChangeView>;
+
 /** Body of PATCH /roadmaps/:id/nodes/:nodeId. */
 export const PatchRoadmapNode = z
   .object({
@@ -199,6 +252,8 @@ export const RoadmapView = z
     activeVersion: z.number().int().nonnegative(),
     /** The tutor's reply that created version 1 of the roadmap, ending the placement interview; null until created. */
     interviewMessageId: z.string().nullable(),
+    /** The change that made the active version, when it isn't the interview's first version. */
+    change: RoadmapChangeView.nullable(),
     nodes: z.array(RoadmapNodeView),
     edges: z.array(RoadmapEdge),
     createdAt: z.string().datetime(),

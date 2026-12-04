@@ -347,6 +347,8 @@ export const courses = sqliteTable(
     roadmapNodeId: text("roadmap_node_id").references(() => roadmapNodes.id, { onDelete: "set null" }),
     /** Optional preferred programming language inherited from a roadmap or overridden per node (ADR-019). */
     preferredLanguage: text("preferred_language"),
+    /** The tutor's suggestion, during placement, to plan this broad goal as a roadmap instead (ADR-019); null if none. */
+    roadmapSuggestion: text("roadmap_suggestion", { mode: "json" }).$type<{ reason: string }>(),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
   },
