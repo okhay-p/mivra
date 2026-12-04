@@ -292,6 +292,19 @@ export const CourseRoadmapRef = z
   .strict();
 export type CourseRoadmapRef = z.infer<typeof CourseRoadmapRef>;
 
+/** The tutor's suggestion to plan an overly broad course goal as a roadmap instead (ADR-019). */
+export const RoadmapSuggestion = z
+  .object({
+    reason: z
+      .string()
+      .trim()
+      .min(1)
+      .max(300)
+      .describe('One sentence the learner sees, e.g. "Systems programming spans several courses: memory, processes, networking and more."'),
+  })
+  .strict();
+export type RoadmapSuggestion = z.infer<typeof RoadmapSuggestion>;
+
 export const CourseView = z
   .object({
     id: z.string(),
@@ -306,6 +319,8 @@ export const CourseView = z
     preferredLanguage: z.string().nullable().optional(),
     /** Parent roadmap details when this course is linked to a roadmap node (ADR-019). */
     roadmap: CourseRoadmapRef.nullable().optional(),
+    /** Set when the tutor judged the goal too broad for one course during placement and suggests a roadmap instead (ADR-019). */
+    roadmapSuggestion: RoadmapSuggestion.nullable().optional(),
     createdAt: z.string().datetime(),
   })
   .strict();

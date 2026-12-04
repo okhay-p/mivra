@@ -1,5 +1,5 @@
 import type { ArtifactView, CourseView } from "@mivra/protocol";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { ArtifactPart } from "../src/artifacts/ArtifactPart.js";
@@ -145,7 +145,7 @@ describe("StartCourseForm", () => {
     const session = { id: "s1", title: "Systems programming", updatedAt: placement.createdAt, courseId: null, roadmapId: "r1", roadmapNodeId: null };
     const roadmap = {
       id: "r1", sessionId: "s1", title: "Systems programming", goal: "Systems programming", status: "interviewing", placementDepth: "thorough",
-      placementSummary: null, placementCompletedAt: null, activeVersion: 0, interviewMessageId: null, nodes: [], edges: [],
+      placementSummary: null, placementCompletedAt: null, activeVersion: 0, interviewMessageId: null, change: null, nodes: [], edges: [],
       createdAt: placement.createdAt, updatedAt: placement.createdAt,
     };
     const fetch = serve(json({ roadmap, session }, 201));
@@ -442,6 +442,23 @@ describe("CourseBar", () => {
     expect(screen.getByText("Placement interview")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Syllabus/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Systems/ })).toBeNull();
+  });
+
+  it("offers to turn a broad goal into a roadmap when the tutor suggests it, before the first lesson", async () => {
+    const onTurnIntoRoadmap = vi.fn().mockResolvedValueOnce("Couldn't start it").mockResolvedValueOnce(undefined);
+    const suggested = { ...course, status: "interviewing" as const, syllabus: null, roadmapSuggestion: { reason: "Systems programming spans several courses." } };
+    const { rerender } = render(<CourseBar course={suggested} onTurnIntoRoadmap={onTurnIntoRoadmap} />);
+    const note = screen.getByRole("note");
+    expect(note.textContent).toContain("This goal may be bigger than one course. Systems programming spans several courses.");
+    fireEvent.click(within(note).getByRole("button", { name: "Turn this into a roadmap" }));
+    expect(await within(note).findByRole("alert")).toHaveProperty("textContent", "Couldn't start it");
+    fireEvent.click(within(note).getByRole("button", { name: "Turn this into a roadmap" }));
+    await waitFor(() => expect(onTurnIntoRoadmap).toHaveBeenCalledTimes(2));
+    // The server drops the suggestion once a lesson starts; without the handler (a lesson is open) it isn't offered either.
+    rerender(<CourseBar course={{ ...suggested, status: "active", roadmapSuggestion: null }} onTurnIntoRoadmap={onTurnIntoRoadmap} />);
+    expect(screen.queryByRole("button", { name: "Turn this into a roadmap" })).toBeNull();
+    rerender(<CourseBar course={suggested} />);
+    expect(screen.queryByRole("button", { name: "Turn this into a roadmap" })).toBeNull();
   });
 
   it("shows a back-link breadcrumb to the parent roadmap when linked to one", () => {

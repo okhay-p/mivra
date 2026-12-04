@@ -6,7 +6,7 @@ import type { ArtifactView, CourseLessonsView, CourseView, LessonView } from "@m
 import { CHATGPT_USAGE_LIMIT_ERROR } from "@mivra/protocol";
 import { BarChart3, BookOpen, Brain, ChevronRight, GraduationCap, KeyRound, Library, MessageSquare, MessagesSquare, Plus, Route, Settings, SquarePlus, Waypoints } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
-import { OPEN_SETTINGS, OPEN_USAGE, addToLesson, attachLibraryDocument, createSessionTextDocument, deleteSession, undoSyllabusChange, api, authHeaders, createSession, errorMessage, type Session, getCourse, getDueReviews, getProviderKeys, listCourseLessons, loadMessages, startLesson, token } from "./api.js";
+import { OPEN_SETTINGS, OPEN_USAGE, addToLesson, attachLibraryDocument, createSessionTextDocument, deleteSession, undoSyllabusChange, api, authHeaders, createSession, errorMessage, type Session, getCourse, getDueReviews, getProviderKeys, listCourseLessons, loadMessages, startLesson, startRoadmap, token } from "./api.js";
 import { ArtifactPart } from "./artifacts/ArtifactPart.js";
 import { artifactData, artifactViewsIn, isReplyInProgress, mergeViews } from "./chat-artifacts.js";
 import { CourseBar, StartCourseForm, type CoursePlanDraft, type StartedCourse } from "./Course.js";
@@ -707,7 +707,7 @@ function SessionView({
     );
   }
   return course ? (
-    <CourseSession {...props} roadmapTitle={roadmapTitle} onOpenRoadmap={onOpenSession} />
+    <CourseSession {...props} roadmapTitle={roadmapTitle} onOpenRoadmap={onOpenSession} onStartedRoadmap={onStartedCourse} />
   ) : (
     <SessionLoader {...props} />
   );
@@ -720,8 +720,14 @@ function SessionView({
 function CourseSession({
   roadmapTitle,
   onOpenRoadmap,
+  onStartedRoadmap,
   ...props
-}: SessionProps & { roadmapTitle?: string; onOpenRoadmap?: (sessionId: string) => void }) {
+}: SessionProps & {
+  roadmapTitle?: string;
+  onOpenRoadmap?: (sessionId: string) => void;
+  /** Opens a roadmap started from this course's broad goal (ADR-019). */
+  onStartedRoadmap?: (started: StartedCourse) => void;
+}) {
   const { sessionId } = props;
   const [course, setCourse] = useState<CourseView>();
   const [lessons, setLessons] = useState<CourseLessonsView>();
@@ -841,10 +847,17 @@ function CourseSession({
   if (!course || (course.status !== "interviewing" && !listed)) return null;
   const next = lessons?.topics.find((t) => t.topicId === lessons.nextTopicId);
 
+  const turnIntoRoadmap = async () => {
+    const result = await startRoadmap(course.goal);
+    if (!result.ok) return result.error;
+    onStartedRoadmap?.({ session: result.value.session, goal: course.goal, documentIds: [] });
+    return undefined;
+  };
+
   if (!lessonId) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <CourseBar course={course} roadmapTitle={roadmapTitle} onOpenRoadmap={onOpenRoadmap}>
+        <CourseBar course={course} roadmapTitle={roadmapTitle} onOpenRoadmap={onOpenRoadmap} onTurnIntoRoadmap={onStartedRoadmap ? turnIntoRoadmap : undefined}>
           {next && (
             <Button size="sm" onClick={() => void start(next.topicId)}>
               Start lesson 1

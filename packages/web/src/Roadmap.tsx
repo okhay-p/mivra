@@ -1,5 +1,5 @@
 import type { CourseKind, MasteryStatus, RoadmapAssertion, RoadmapDerivedStatus, RoadmapNodeView, RoadmapView } from "@mivra/protocol";
-import { ArrowRight, ArrowUpRight, Check, CircleCheck, CircleDashed, CircleDot, Info, Link2, MessagesSquare, Route, SkipForward, Unlink, Undo2 } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Check, CircleCheck, CircleDashed, CircleDot, Clock, HelpCircle, Info, Link2, MessagesSquare, Pencil, Route, SkipForward, Unlink, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-import { getRoadmap, startCourse, updateRoadmapNode } from "./api.js";
+import { getRoadmap, startCourse, undoRoadmapChange, updateRoadmapNode } from "./api.js";
 import type { StartedCourse } from "./Course.js";
 import { CourseIcon } from "./CourseIcon.js";
 import { MASTERY_ICON, MASTERY_LABEL, MasteryBadge } from "./Mastery.js";
@@ -29,6 +29,23 @@ export interface RoadmapChatOptions {
   /** Folds away the placement interview, up to and including this reply. */
   foldThroughMessageId?: string | null;
   placeholder?: string;
+  /** Text to put in the message box, sent at once if `send`. Applied once; `onPromptUsed` clears it. */
+  prompt?: { text: string; send: boolean; nonce: number };
+  onPromptUsed?: () => void;
+}
+
+/** A roadmap's placement is stale after this many days (ADR-019), as the server's tutor instructions count it. */
+const STALE_DAYS = 90;
+const DAY_MS = 86_400_000;
+
+/** "Planned 4 months ago" once a roadmap's placement is stale, or undefined while it is fresh. */
+export function stalePlacementLabel(date: string | undefined, now: Date = new Date()): string | undefined {
+  if (!date) return undefined;
+  const days = Math.floor((now.getTime() - Date.parse(date)) / DAY_MS);
+  if (!Number.isFinite(days) || days <= STALE_DAYS) return undefined;
+  if (days < 365) return `Planned ${Math.floor(days / 30)} months ago`;
+  const years = Math.floor(days / 365);
+  return `Planned ${years === 1 ? "a year" : `${years} years`} ago`;
 }
 
 const STATUS_LABEL: Record<RoadmapDerivedStatus, string> = { not_started: "Not started", in_progress: "In progress", done: "Done" };
@@ -92,6 +109,34 @@ export function RoadmapSession({
   const [roadmap, setRoadmap] = useState<RoadmapView>();
   const [error, setError] = useState<string>();
   const [tutorOpen, setTutorOpen] = useState(false);
+  // When the tutor was last opened: a press that began before it (say on Explain, while the drawer was closing)
+  // mustn't close the drawer its click has just reopened, as beside a lesson (ADR-011).
+  const openedAt = useRef(0);
+  const openTutor = () => {
+    openedAt.current = performance.now();
+    setTutorOpen(true);
+  };
+  const [prompt, setPrompt] = useState<RoadmapChatOptions["prompt"]>();
+  // Each prompt gets a new nonce, so a chat that stayed mounted applies a repeat of the last one too.
+  const promptNonce = useRef(0);
+  const ask = (text: string, send: boolean) => {
+    setPrompt({ text, send, nonce: ++promptNonce.current });
+    openTutor();
+  };
+  const active = roadmap?.status === "active";
+  // Ctrl+K (or ⌘K) opens and closes the tutor beside the roadmap.
+  useEffect(() => {
+    if (!active) return;
+    const toggle = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        openedAt.current = performance.now();
+        setTutorOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", toggle);
+    return () => window.removeEventListener("keydown", toggle);
+  }, [active]);
   const changed = useRef(onChanged);
   changed.current = onChanged;
   const wasInterviewing = useRef(false);
@@ -125,13 +170,40 @@ export function RoadmapSession({
     );
   }
 
+  const stale = stalePlacementLabel(roadmap.placementSummary?.date);
+  const refreshPrompt = `My roadmap was ${stale?.toLowerCase() ?? "planned a while ago"}. Please refresh the steps I haven't started, keeping the ones I've started as they are.`;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <RoadmapBar roadmap={roadmap}>
-        <Button size="sm" variant="outline" onClick={() => setTutorOpen(true)} data-tutor-trigger>
+        {stale && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="text-muted-foreground"
+            title="Ask the tutor to refresh the steps you haven't started"
+            onClick={() => ask(refreshPrompt, true)}
+            data-stale-placement
+          >
+            <Clock aria-hidden />
+            {stale}
+            <span className="max-sm:hidden">· Refresh</span>
+          </Button>
+        )}
+        <Button size="sm" variant="outline" onClick={openTutor} data-tutor-trigger>
           <MessagesSquare aria-hidden /> Tutor
         </Button>
       </RoadmapBar>
+      {roadmap.change?.source === "tutor" && (
+        <RoadmapChangeBanner
+          key={roadmap.change.version}
+          roadmap={roadmap}
+          onUndone={(next) => {
+            setRoadmap(next);
+            changed.current();
+          }}
+        />
+      )}
       <RoadmapGraph
         roadmap={roadmap}
         courses={courses}
@@ -141,16 +213,73 @@ export function RoadmapSession({
         }}
         onOpenSession={onOpenSession}
         onStartedCourse={onStartedCourse}
+        onExplain={(node) => ask(`Explain "${node.title}": what it covers and how it fits my roadmap.`, true)}
+        onChange={(node) => ask(`Change "${node.title}": `, false)}
       />
       <Sheet open={tutorOpen} onOpenChange={setTutorOpen}>
-        <SheetContent className="flex w-full flex-col gap-0 p-0 sm:max-w-lg">
+        <SheetContent
+          className="flex w-full flex-col gap-0 p-0 sm:max-w-lg"
+          onPointerDownOutside={(e) => {
+            if (e.detail.originalEvent.timeStamp < openedAt.current) e.preventDefault();
+          }}
+        >
           <SheetHeader className="border-b">
             <SheetTitle className="font-heading">Tutor</SheetTitle>
-            <SheetDescription>Ask about your roadmap and its steps.</SheetDescription>
+            <SheetDescription>
+              Ask anything and the roadmap stays as it is, or ask for a change to the steps you haven't started. <kbd className="text-xs">Ctrl K</kbd> opens and closes this.
+            </SheetDescription>
           </SheetHeader>
-          {renderChat({ onSettled: () => void refresh(), foldThroughMessageId: roadmap.interviewMessageId, placeholder: "Ask the tutor…" })}
+          {renderChat({
+            onSettled: () => void refresh(),
+            foldThroughMessageId: roadmap.interviewMessageId,
+            placeholder: "Ask the tutor…",
+            prompt,
+            onPromptUsed: () => setPrompt(undefined),
+          })}
         </SheetContent>
       </Sheet>
+    </div>
+  );
+}
+
+/** The tutor's latest change and its reason, with Undo while none of the steps it touched has started (ADR-019). */
+function RoadmapChangeBanner({ roadmap, onUndone }: { roadmap: RoadmapView; onUndone: (roadmap: RoadmapView) => void }) {
+  const [undoing, setUndoing] = useState(false);
+  const [error, setError] = useState<string>();
+  const change = roadmap.change!;
+  return (
+    <div className="mx-auto w-full max-w-5xl px-4 pt-3" data-roadmap-change>
+      <div role="status" className="bg-muted/60 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-3 py-2 text-sm">
+        <p className="min-w-0 flex-1 wrap-anywhere">
+          <span className="font-medium">Mivra changed the roadmap (version {change.version}):</span> {change.reason}
+          {change.removedTitles.length > 0 && <span className="text-muted-foreground"> Removed: {change.removedTitles.join(", ")}.</span>}
+        </p>
+        {change.canUndo ? (
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={undoing}
+            onClick={async () => {
+              setUndoing(true);
+              setError(undefined);
+              const result = await undoRoadmapChange(roadmap.id, change.version);
+              setUndoing(false);
+              if (!result.ok) return setError(result.error);
+              onUndone(result.value);
+            }}
+          >
+            {undoing ? <Spinner aria-hidden /> : <Undo2 aria-hidden />}
+            Undo
+          </Button>
+        ) : (
+          <span className="text-muted-foreground text-xs">A step it changed has started, so it can't be undone.</span>
+        )}
+        {error && (
+          <p role="alert" className="text-destructive basis-full">
+            {error}
+          </p>
+        )}
+      </div>
     </div>
   );
 }
@@ -185,6 +314,8 @@ export function RoadmapGraph({
   onUpdated,
   onOpenSession,
   onStartedCourse,
+  onExplain,
+  onChange,
 }: {
   roadmap: RoadmapView;
   courses: LinkableCourse[];
@@ -192,8 +323,14 @@ export function RoadmapGraph({
   onUpdated: (roadmap: RoadmapView, linksChanged: boolean) => void;
   onOpenSession: (sessionId: string) => void;
   onStartedCourse?: (started: StartedCourse) => void;
+  /** Ask the tutor about a step; the roadmap stays as it is. */
+  onExplain?: (node: RoadmapNodeView) => void;
+  /** Ask the tutor to change a step that hasn't started, which makes a new version. */
+  onChange?: (node: RoadmapNodeView) => void;
 }) {
   const [selectedId, setSelectedId] = useState<string>();
+  // Highlighted while the tutor's change is the latest version, as a lesson highlights its changed sections.
+  const changedKeys = new Set(roadmap.change?.source === "tutor" ? roadmap.change.changedNodeKeys : []);
   const tiers = roadmapTiers(roadmap.nodes, roadmap.edges);
   const prerequisites = prerequisitesByNode(roadmap.nodes, roadmap.edges);
   const selected = roadmap.nodes.find((n) => n.id === selectedId);
@@ -222,7 +359,12 @@ export function RoadmapGraph({
                 <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3" aria-label={`Tier ${t + 1}`}>
                   {tier.map((node) => (
                     <li key={node.id} className="min-w-0">
-                      <NodeCard node={node} prerequisites={prerequisites.get(node.nodeKey) ?? []} onOpen={() => setSelectedId(node.id)} />
+                      <NodeCard
+                        node={node}
+                        prerequisites={prerequisites.get(node.nodeKey) ?? []}
+                        changedIn={changedKeys.has(node.nodeKey) ? roadmap.change!.version : undefined}
+                        onOpen={() => setSelectedId(node.id)}
+                      />
                     </li>
                   ))}
                 </ul>
@@ -241,12 +383,37 @@ export function RoadmapGraph({
         onUpdated={onUpdated}
         onOpenSession={onOpenSession}
         onStartedCourse={onStartedCourse}
+        onExplain={
+          onExplain &&
+          ((node) => {
+            setSelectedId(undefined);
+            onExplain(node);
+          })
+        }
+        onChange={
+          onChange &&
+          ((node) => {
+            setSelectedId(undefined);
+            onChange(node);
+          })
+        }
       />
     </div>
   );
 }
 
-function NodeCard({ node, prerequisites, onOpen }: { node: RoadmapNodeView; prerequisites: RoadmapNodeView[]; onOpen: () => void }) {
+function NodeCard({
+  node,
+  prerequisites,
+  changedIn,
+  onOpen,
+}: {
+  node: RoadmapNodeView;
+  prerequisites: RoadmapNodeView[];
+  /** The version whose tutor change added or changed this step, while it is the latest. */
+  changedIn?: number;
+  onOpen: () => void;
+}) {
   const concepts = Object.entries(node.conceptState);
   return (
     <button
@@ -254,12 +421,14 @@ function NodeCard({ node, prerequisites, onOpen }: { node: RoadmapNodeView; prer
       onClick={onOpen}
       aria-haspopup="dialog"
       data-node-key={node.nodeKey}
-      aria-label={`${node.title}: ${STATUS_LABEL[node.status]}${node.assertion ? `, ${ASSERTION_LABEL[node.assertion]}` : ""}`}
+      data-changed={changedIn !== undefined || undefined}
+      aria-label={`${node.title}: ${STATUS_LABEL[node.status]}${node.assertion ? `, ${ASSERTION_LABEL[node.assertion]}` : ""}${changedIn !== undefined ? `, changed in version ${changedIn}` : ""}`}
       className={cn(
         "bg-card border-border-strong shadow-paper flex h-full w-full min-w-0 flex-col gap-2 rounded-xl border p-4 text-left transition-colors outline-none",
         "hover:bg-accent/40 focus-visible:ring-ring/50 focus-visible:ring-[3px]",
         node.status === "done" && "border-success/40",
         node.assertion === "skipped" && "opacity-70",
+        changedIn !== undefined && "bg-muted/60 ring-border-strong ring-1",
       )}
     >
       <div className="flex flex-wrap items-center gap-1.5">
@@ -268,6 +437,7 @@ function NodeCard({ node, prerequisites, onOpen }: { node: RoadmapNodeView; prer
         </Badge>
         <StatusBadge status={node.status} />
         {node.assertion && <AssertionBadge assertion={node.assertion} />}
+        {changedIn !== undefined && <Badge variant="secondary">Changed in v{changedIn}</Badge>}
       </div>
       <p className="font-heading text-[1.0625rem] leading-snug font-medium wrap-anywhere">{node.title}</p>
       <p className="text-muted-foreground line-clamp-2 text-[0.8125rem] wrap-anywhere">{node.goal}</p>
@@ -327,6 +497,8 @@ function NodeSheet({
   onUpdated,
   onOpenSession,
   onStartedCourse,
+  onExplain,
+  onChange,
 }: {
   roadmap: RoadmapView;
   node: RoadmapNodeView | undefined;
@@ -338,6 +510,8 @@ function NodeSheet({
   onUpdated: (roadmap: RoadmapView, linksChanged: boolean) => void;
   onOpenSession: (sessionId: string) => void;
   onStartedCourse?: (started: StartedCourse) => void;
+  onExplain?: (node: RoadmapNodeView) => void;
+  onChange?: (node: RoadmapNodeView) => void;
 }) {
   const languageId = useId();
   const [busy, setBusy] = useState<Busy>();
@@ -639,6 +813,28 @@ function NodeSheet({
                   )}
                 </div>
               </section>
+              {(onExplain || onChange) && (
+                <section className="flex flex-col gap-2" aria-labelledby="roadmap-node-tutor">
+                  <h3 id="roadmap-node-tutor" className={EYEBROW}>
+                    Ask the tutor
+                  </h3>
+                  <div className="flex flex-wrap gap-2">
+                    {onExplain && (
+                      <Button size="sm" variant="outline" onClick={() => onExplain(current)} aria-label={`Explain: ${current.title}`}>
+                        <HelpCircle aria-hidden /> Explain
+                      </Button>
+                    )}
+                    {onChange && current.status === "not_started" && (
+                      <Button size="sm" variant="outline" onClick={() => onChange(current)} aria-label={`Change: ${current.title}`}>
+                        <Pencil aria-hidden /> Change
+                      </Button>
+                    )}
+                  </div>
+                  {current.status !== "not_started" && (
+                    <p className="text-muted-foreground text-[0.8125rem]">This step has started, so the tutor keeps it as it is.</p>
+                  )}
+                </section>
+              )}
               {error && (
                 <p className="text-destructive" role="alert">
                   {error}

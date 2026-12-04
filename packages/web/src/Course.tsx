@@ -1,5 +1,5 @@
 import { MAX_DOCUMENT_BYTES, MAX_GOAL_CHARS, type CourseKind, type CourseView, type KnownSource, type MasteryRecord, type PlacementDepth, type SourceView } from "@mivra/protocol";
-import { ArrowLeft, ArrowRight, ChevronDown, GraduationCap, MessageCircle, RotateCcw } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronDown, GraduationCap, MessageCircle, RotateCcw, Route } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -328,6 +328,7 @@ export function CourseBar({
   onOpenRoadmap,
   children,
   onUndo,
+  onTurnIntoRoadmap,
 }: {
   course: CourseView;
   /** Live roadmap title from the sidebar when available, falling back to `course.roadmap?.title`. */
@@ -336,8 +337,12 @@ export function CourseBar({
   onOpenRoadmap?: (sessionId: string) => void;
   children?: ReactNode;
   onUndo?: () => Promise<string | undefined>;
+  /** Starts a roadmap for the course's goal, when the tutor suggested one (ADR-019); answers with an error, if any. */
+  onTurnIntoRoadmap?: () => Promise<string | undefined>;
 }) {
   const [open, setOpen] = useState(false);
+  const [converting, setConverting] = useState(false);
+  const [convertError, setConvertError] = useState<string>();
   const [undoing, setUndoing] = useState(false);
   const [undoError, setUndoError] = useState<string>();
   const syllabus = course.syllabus;
@@ -385,6 +390,37 @@ export function CourseBar({
         )}
         {children && <div className={cn("flex shrink-0 gap-2", !syllabus && "ml-auto")}>{children}</div>}
       </div>
+      {course.roadmapSuggestion && onTurnIntoRoadmap && (
+        <div className="mx-auto max-w-3xl px-4 pb-2" data-roadmap-suggestion>
+          <div role="note" className="bg-card border-border-strong flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-3 py-2 text-sm">
+            <Route className="text-muted-foreground size-4 shrink-0" aria-hidden />
+            <p className="min-w-0 flex-1 wrap-anywhere">
+              <span className="font-medium">This goal may be bigger than one course.</span>{" "}
+              <span className="text-muted-foreground">{course.roadmapSuggestion.reason}</span>
+            </p>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={converting}
+              onClick={async () => {
+                setConverting(true);
+                setConvertError(undefined);
+                const error = await onTurnIntoRoadmap();
+                setConverting(false);
+                setConvertError(error);
+              }}
+            >
+              {converting ? <Spinner aria-hidden /> : <Route aria-hidden />}
+              Turn this into a roadmap
+            </Button>
+            {convertError && (
+              <p role="alert" className="text-destructive basis-full">
+                {convertError}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
       {syllabus?.canUndo && (
         <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-2 px-4 pb-2 text-sm" role="status">
           <span>

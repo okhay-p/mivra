@@ -165,3 +165,68 @@ test("spawns a course from a roadmap node with advisory warning, confirms inheri
   await expect(shellCard).toContainText("In progress");
   await expect(shellCard).toContainText("Build a Toy Shell");
 });
+
+test("the roadmap tutor changes unstarted steps as a new version, highlights them with its reason, and undoes it", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("textbox", { name: "What do you want to learn?" }).fill(`Systems change roadmapplan ${Date.now()}`);
+  await page.getByRole("button", { name: /^Format: short lessons/ }).click();
+  await page.getByRole("menuitemradio", { name: "A learning roadmap" }).click();
+  await page.getByRole("button", { name: "Start roadmap" }).click();
+  const bar = page.getByRole("region", { name: "Roadmap" });
+  await expect(bar).toContainText("0 of 5 done");
+  const sessionId = await page.locator('[data-roadmap-id] [data-session-id][data-active="true"]').getAttribute("data-session-id");
+  const card = (key: string) => page.locator(`[data-node-key="${key}"]`);
+
+  // Explain from a step's sheet asks the tutor and leaves the roadmap as it is.
+  await card("sockets").click();
+  await page.getByRole("dialog", { name: "Sockets" }).getByRole("button", { name: "Explain: Sockets" }).click();
+  const drawer = page.getByRole("dialog", { name: "Tutor" });
+  await expect(drawer).toContainText('Explain "Sockets"');
+  await expect(drawer.getByText("The server says the answer was")).toBeVisible();
+  await expect(page.locator("[data-roadmap-change]")).toHaveCount(0);
+  await page.keyboard.press("Control+k");
+  await expect(drawer).toHaveCount(0);
+
+  // Ctrl+K opens the tutor; asking for a change writes version 2.
+  await page.keyboard.press("Control+k");
+  await expect(drawer).toBeVisible();
+  await drawer.getByRole("textbox", { name: "Message" }).fill("roadmapchange: add signals and rename sockets");
+  await drawer.getByRole("button", { name: "Send" }).click();
+  await expect(drawer.getByText("I added a Signals step and renamed Sockets.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveCount(0);
+
+  const banner = page.locator("[data-roadmap-change]");
+  await expect(banner).toContainText("Mivra changed the roadmap (version 2): Added 'Signals' after 'Processes & scheduling'");
+  await expect(bar).toContainText("0 of 6 done");
+  await expect(card("signals")).toHaveAttribute("data-changed", "true");
+  await expect(card("signals")).toContainText("Changed in v2");
+  await expect(card("sockets")).toContainText("Network programming");
+  await expect(card("sockets")).toHaveAttribute("data-changed", "true");
+  await expect(card("memory")).not.toHaveAttribute("data-changed", "true");
+
+  // Undo restores the steps as they were, as a new version without a highlight.
+  await banner.getByRole("button", { name: "Undo" }).click();
+  await expect(banner).toHaveCount(0);
+  await expect(bar).toContainText("0 of 5 done");
+  await expect(card("signals")).toHaveCount(0);
+  await expect(card("sockets")).toContainText("Sockets");
+  await expect(page.locator("[data-changed]")).toHaveCount(0);
+  await page.reload();
+  await page.locator(`[data-session-id="${sessionId}"]`).click();
+  await expect(bar).toContainText("0 of 5 done");
+  await expect(card("sockets")).toContainText("Sockets");
+  await expect(page.locator("[data-roadmap-change]")).toHaveCount(0);
+});
+
+test("a course whose goal is a whole discipline offers to turn it into a roadmap", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("textbox", { name: "What do you want to learn?" }).fill(`Systems broadgoal roadmapplan ${Date.now()}`);
+  await page.getByRole("button", { name: "Start course" }).click();
+  const suggestion = page.locator("[data-roadmap-suggestion]");
+  await expect(suggestion).toContainText("This goal may be bigger than one course. Systems programming spans several courses");
+  await suggestion.getByRole("button", { name: "Turn this into a roadmap" }).click();
+  // The roadmap opens with the same goal and runs its own placement, which writes the roadmap.
+  await expect(page.getByRole("region", { name: "Roadmap" })).toContainText("0 of 5 done");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Systems Programming Roadmap");
+});
