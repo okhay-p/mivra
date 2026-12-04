@@ -1,5 +1,5 @@
 import { MAX_DOCUMENT_BYTES, MAX_GOAL_CHARS, type CourseKind, type CourseView, type KnownSource, type MasteryRecord, type PlacementDepth, type SourceView } from "@mivra/protocol";
-import { ArrowRight, ChevronDown, GraduationCap, MessageCircle, RotateCcw } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronDown, GraduationCap, MessageCircle, RotateCcw } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,7 +14,7 @@ import { useModelPicker } from "./ModelPicker.js";
 import { EYEBROW } from "./paper.js";
 
 export interface StartedCourse {
-  session: { id: string; title: string; updatedAt: string; courseId: string | null; roadmapId?: string | null };
+  session: { id: string; title: string; updatedAt: string; courseId: string | null; icon?: string | null; roadmapId?: string | null; roadmapNodeId?: string | null };
   goal: string;
   /** Documents uploaded or attached with the course, read before the first message is sent, which they're shown with. */
   documentIds: string[];
@@ -322,15 +322,50 @@ const sourceLabel: Record<KnownSource, string> = { memory: "From memory", test: 
  * Where the course stands, and its syllabus once written. The page header carries the course's title; the goal the
  * learner typed shows only inside the syllabus, labelled as such, so it never reads as a second title (#133).
  */
-export function CourseBar({ course, children, onUndo }: { course: CourseView; children?: ReactNode; onUndo?: () => Promise<string | undefined> }) {
+export function CourseBar({
+  course,
+  roadmapTitle,
+  onOpenRoadmap,
+  children,
+  onUndo,
+}: {
+  course: CourseView;
+  /** Live roadmap title from the sidebar when available, falling back to `course.roadmap?.title`. */
+  roadmapTitle?: string;
+  /** Navigates back to the parent roadmap session (ADR-019). */
+  onOpenRoadmap?: (sessionId: string) => void;
+  children?: ReactNode;
+  onUndo?: () => Promise<string | undefined>;
+}) {
   const [open, setOpen] = useState(false);
   const [undoing, setUndoing] = useState(false);
   const [undoError, setUndoError] = useState<string>();
   const syllabus = course.syllabus;
+  const parentRoadmap = course.roadmap ?? null;
+  const parentTitle = roadmapTitle ?? parentRoadmap?.title;
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="bg-sunken/60 shrink-0 border-b" aria-label="Course" role="region">
       <div className="mx-auto flex max-w-3xl items-center gap-x-2 gap-y-1 px-4 py-2 text-sm max-sm:flex-wrap">
+        {parentRoadmap && parentTitle && onOpenRoadmap && (
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="text-muted-foreground hover:text-foreground -ml-1.5 max-w-[16rem] min-w-0 gap-1 px-1.5"
+              onClick={() => onOpenRoadmap(parentRoadmap.sessionId)}
+              title={parentTitle}
+              data-roadmap-back
+            >
+              <ArrowLeft className="size-3.5 shrink-0" aria-hidden />
+              <span className="truncate">{parentTitle}</span>
+            </Button>
+            <span className="text-border-strong shrink-0 select-none" aria-hidden>
+              /
+            </span>
+          </>
+        )}
         <GraduationCap className="text-muted-foreground size-4 shrink-0" aria-hidden />
         <Badge variant="outline" className="border-border-strong bg-card shrink-0 font-mono text-[0.6875rem] font-medium tracking-[0.06em] uppercase">
           {course.status === "interviewing" ? "Placement interview" : course.status === "complete" ? "Complete" : "In progress"}

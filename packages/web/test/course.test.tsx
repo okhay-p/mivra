@@ -441,6 +441,23 @@ describe("CourseBar", () => {
     render(<CourseBar course={{ ...course, status: "interviewing", syllabus: null }} />);
     expect(screen.getByText("Placement interview")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Syllabus/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Systems/ })).toBeNull();
+  });
+
+  it("shows a back-link breadcrumb to the parent roadmap when linked to one", () => {
+    const onOpenRoadmap = vi.fn();
+    render(
+      <CourseBar
+        course={{
+          ...course,
+          roadmap: { id: "r1", sessionId: "rs1", title: "Systems Programming", nodeId: "n1", nodeTitle: "Build a toy shell" },
+        }}
+        onOpenRoadmap={onOpenRoadmap}
+      />,
+    );
+    const back = screen.getByRole("button", { name: "Systems Programming" });
+    fireEvent.click(back);
+    expect(onOpenRoadmap).toHaveBeenCalledWith("rs1");
   });
 
   it("shows Mivra's automatic change with its reason, and undoes it", async () => {

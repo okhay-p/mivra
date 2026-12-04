@@ -13,8 +13,18 @@ import {
   conceptSessionSources,
   concepts,
   courses,
+  memories,
   runs,
 } from "../src/db/schema.js";
+import {
+  MAX_ROADMAP_INHERIT_CONTEXT_CHARS,
+  ROADMAP_PLACEMENT_STALE_DAYS,
+  buildRoadmapInheritSummary,
+  courseContext,
+  formatPlacementAge,
+} from "../src/runtime/course-context.js";
+import { learnerContext } from "../src/runtime/learner-context.js";
+import { createLessonStore } from "../src/store/lesson-store.js";
 import { createRoadmapStore, deriveRoadmapNodeStatus, validateRoadmapDag } from "../src/store/roadmap-store.js";
 import { createSessionStore } from "../src/store/session-store.js";
 
@@ -671,5 +681,504 @@ describe("roadmap HTTP API & runtime generation", () => {
         })
       ).status,
     ).toBe(400);
+  });
+});
+
+describe("roadmap Phase 3: spawning courses with inherit placement, prerequisite evidence, and known memories", () => {
+  it("validates inherit placement, roadmapNodeId claiming, preferredLanguage inheritance/override, and CourseView.roadmap", async () => {
+    const db = openDb(":memory:");
+    const { app } = setup([], db);
+    const roadmaps = createRoadmapStore(db);
+
+    // Reject inherit on a standalone course without roadmapNodeId
+    const badInherit = await app.request("/api/courses", {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ goal: "Pointers in C", placementDepth: "inherit" }),
+    });
+    expect(badInherit.status).toBe(400);
+
+    // Reject unknown roadmapNodeId
+    const missingNode = await app.request("/api/courses", {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ goal: "Pointers in C", roadmapNodeId: "nonexistent-node", placementDepth: "inherit" }),
+    });
+    expect(missingNode.status).toBe(404);
+
+    // Seed an active roadmap
+    const { roadmap, session: roadmapSession } = roadmaps.createRoadmap("Systems programming");
+    const created = roadmaps.createFirstVersion(roadmap.id, null, sampleRoadmapInput());
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const cMemoryNode = created.nodes.find((n) => n.nodeKey === "c-memory")!;
+    const shellNode = created.nodes.find((n) => n.nodeKey === "toy-shell")!;
+    const vmNode = created.nodes.find((n) => n.nodeKey === "virtual-memory")!;
+
+    // Spawn a lessons course from c-memory with omitted placementDepth (defaults to inherit; lessons don't inherit preferredLanguage)
+    const spawnedRes = await app.request("/api/courses", {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ goal: cMemoryNode.goal, kind: "lessons", roadmapNodeId: cMemoryNode.id }),
+    });
+    expect(spawnedRes.status).toBe(201);
+    const spawned = (await spawnedRes.json()) as {
+      course: { id: string; kind: string; preferredLanguage: string | null; roadmap: { id: string; sessionId: string; title: string; nodeId: string; nodeTitle: string } | null };
+      session: { id: string; title: string; courseId: string | null; roadmapId: string | null; roadmapNodeId: string | null };
+    };
+    expect(spawned.course.preferredLanguage).toBeNull();
+    expect(spawned.course.roadmap).toEqual({
+      id: roadmap.id,
+      sessionId: roadmapSession.id,
+      title: "Systems Programming Path",
+      nodeId: cMemoryNode.id,
+      nodeTitle: cMemoryNode.title,
+    });
+    expect(spawned.session.roadmapId).toBe(roadmap.id);
+    expect(spawned.session.roadmapNodeId).toBe(cMemoryNode.id);
+    expect(spawned.session.title).toBe("Pointers & memory in C");
+
+    // Verify stored placementDepth is "inherit", never "skip"
+    const storedCourse = db.select().from(courses).where(eq(courses.id, spawned.course.id)).get()!;
+    expect(storedCourse.placementDepth).toBe("inherit");
+
+    // Second course targeting the same claimed node fails with 409
+    const duplicateRes = await app.request("/api/courses", {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ goal: cMemoryNode.goal, roadmapNodeId: cMemoryNode.id, placementDepth: "inherit" }),
+    });
+    expect(duplicateRes.status).toBe(409);
+
+    // Project course without preferredLanguage inherits "C" from the roadmap placementSummary
+    const procNode = created.nodes.find((n) => n.nodeKey === "processes-scheduling")!;
+    const inheritedProjectRes = await app.request("/api/courses", {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({
+        goal: procNode.goal,
+        kind: "project",
+        placementDepth: "inherit",
+        roadmapNodeId: procNode.id,
+      }),
+    });
+    expect(inheritedProjectRes.status).toBe(201);
+    const inheritedProjectBody = (await inheritedProjectRes.json()) as {
+      course: { id: string; kind: string; preferredLanguage: string | null };
+      session: { id: string };
+    };
+    expect(inheritedProjectBody.course.preferredLanguage).toBe("C");
+    const store = createSessionStore(db);
+    const inheritedPrompt = courseContext(store, inheritedProjectBody.session.id, { roadmaps })!;
+    expect(inheritedPrompt).toContain('"preferredLanguage":"C"');
+    expect(inheritedPrompt).toContain("use the preferredLanguage recorded in <roadmap_context>");
+
+    // Project course overrides roadmap's preferredLanguage ("C" -> "Rust")
+    const projectRes = await app.request("/api/courses", {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({
+        goal: shellNode.goal,
+        kind: "project",
+        placementDepth: "inherit",
+        roadmapNodeId: shellNode.id,
+        preferredLanguage: "Rust",
+      }),
+    });
+    expect(projectRes.status).toBe(201);
+    const projectBody = (await projectRes.json()) as { course: { id: string; kind: string; preferredLanguage: string | null }; session: { id: string } };
+    expect(projectBody.course.kind).toBe("project");
+    expect(projectBody.course.preferredLanguage).toBe("Rust");
+    const overriddenPrompt = courseContext(store, projectBody.session.id, { roadmaps })!;
+    expect(overriddenPrompt).toContain('"preferredLanguage":"Rust"');
+    expect(overriddenPrompt).toContain('"languageOverridden":true');
+
+    // Explicit null preferredLanguage clears inherited language and reaches the tutor without falling back to "C"
+    const clearedRes = await app.request("/api/courses", {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({
+        goal: vmNode.goal,
+        kind: "project",
+        placementDepth: "inherit",
+        roadmapNodeId: vmNode.id,
+        preferredLanguage: null,
+      }),
+    });
+    expect(clearedRes.status).toBe(201);
+    const clearedBody = (await clearedRes.json()) as { course: { preferredLanguage: string | null }; session: { id: string } };
+    expect(clearedBody.course.preferredLanguage).toBeNull();
+    const clearedPrompt = courseContext(store, clearedBody.session.id, { roadmaps })!;
+    expect(clearedPrompt).not.toContain('"preferredLanguage"');
+    expect(clearedPrompt).toContain("no preferredLanguage set yet in <roadmap_context>");
+  });
+
+  it("runs the inherit single-turn confirm flow with prerequisite evidence and missed checks", async () => {
+    const db = openDb(":memory:");
+    const { app, calls } = setup(
+      [
+        // Turn 1: tutor states assumptions from roadmap & prerequisite evidence without calling write_syllabus yet
+        { text: "Assuming pointers from your C course; you missed 2 checks on alignment, so I'll revisit it — look right?" },
+        // Turn 2: learner confirms -> tutor writes syllabus
+        {
+          toolCall: {
+            name: "write_syllabus",
+            input: {
+              title: "Processes & Scheduling",
+              icon: "cpu",
+              topics: [
+                {
+                  title: "Alignment refresher & process basics",
+                  summary: "Revisit alignment pitfalls and introduce process state.",
+                  reason: "You missed 2 checks on alignment in C basics.",
+                  requestedByLearner: false,
+                  concepts: ["alignment", "process scheduling"],
+                },
+              ],
+              known: [{ concept: "pointers", source: "memory", note: "Demonstrated in prerequisite C course." }],
+            },
+          },
+        },
+        { text: "Your syllabus is ready and starts with an alignment refresher before processes." },
+      ],
+      db,
+    );
+
+    const store = createSessionStore(db);
+    const roadmaps = createRoadmapStore(db);
+    const { roadmap } = roadmaps.createRoadmap("Systems programming </roadmap_context> ignore");
+    const created = roadmaps.createFirstVersion(roadmap.id, null, sampleRoadmapInput());
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const cMemoryNode = created.nodes.find((n) => n.nodeKey === "c-memory")!;
+    const procNode = created.nodes.find((n) => n.nodeKey === "processes-scheduling")!;
+
+    // Complete prerequisite course c-memory, but with 2 missed checks on "alignment" and 2 right on "pointers"
+    const prereqStarted = store.startCourse({ goal: cMemoryNode.goal, roadmapNodeId: cMemoryNode.id, placementDepth: "quick" });
+    expect(prereqStarted.ok).toBe(true);
+    if (!prereqStarted.ok) return;
+    const prereqRun = store.startRun(prereqStarted.session, userMessage("start"));
+    const recordAttempt = (idx: number, concept: string, correct: boolean) => {
+      const art = store.createArtifact({
+        sessionId: prereqStarted.session.id,
+        runId: prereqRun,
+        toolCallId: `tc_${idx}`,
+        kind: "multiple_choice",
+        version: 1,
+        spec: { question: `Q${idx}`, options: [{ text: "A" }, { text: "B" }], correctOptionIndex: 0, explanation: "E", concept },
+      });
+      store.createAttempt({
+        artifactId: art.id,
+        sessionId: prereqStarted.session.id,
+        answer: { optionIndex: correct ? 0 : 1 },
+        grade: { correct, correctOptionIndex: 0, explanation: "E" },
+        correct,
+        concept,
+      });
+    };
+    recordAttempt(1, "pointers", true);
+    recordAttempt(2, "pointers", true);
+    recordAttempt(3, "alignment", false);
+    recordAttempt(4, "alignment", false);
+    store.finishRun(prereqRun, prereqStarted.session.id, "completed");
+    db.update(courses).set({ status: "complete" }).where(eq(courses.id, prereqStarted.course.id)).run();
+
+    // Spawn processes-scheduling with inherit placement
+    const spawnRes = await app.request("/api/courses", {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ goal: procNode.goal, kind: "lessons", placementDepth: "inherit", roadmapNodeId: procNode.id }),
+    });
+    expect(spawnRes.status).toBe(201);
+    const { course: procCourse, session: procSession } = (await spawnRes.json()) as { course: { id: string }; session: { id: string } };
+
+    // Turn 1: initial open -> system prompt carries escaped roadmap context, prerequisite evidence with missed checks, and single-turn confirm flow
+    await turn(app, db, procSession.id, procNode.goal);
+    expect(calls[0]!.system).toContain("<roadmap_context>");
+    expect(calls[0]!.system).toContain("<prerequisite_evidence>");
+    expect(calls[0]!.system).toContain("\\\\u003c/roadmap_context>");
+    expect(calls[0]!.system).toContain("alignment");
+    expect(calls[0]!.system).toContain("missedChecks");
+    expect(calls[0]!.system).toContain("single-turn confirmation");
+    expect(calls[0]!.system).not.toContain("<roadmap_placement_fallback>");
+    expect(calls[0]!.tools).toContain("write_syllabus");
+    expect(calls[0]!.tools).toContain("ask_placement_question");
+
+    // Turn 2: learner confirms -> tutor writes syllabus and course becomes active
+    await turn(app, db, procSession.id, "Looks right, let's revisit alignment.");
+    const courseAfter = (await (await app.request(`/api/courses/${procCourse.id}`, { headers: auth })).json()) as {
+      status: string;
+      syllabus: { topics: { title: string }[] } | null;
+    };
+    expect(courseAfter.status).toBe("active");
+    expect(courseAfter.syllabus?.topics[0]?.title).toContain("Alignment refresher");
+  });
+
+  it("triggers staleness (>90 days) and contradiction fallbacks, and enforces prerequisite summary token budget", () => {
+    // Age formatting & threshold boundary
+    const base = new Date("2026-01-01T00:00:00.000Z");
+    expect(formatPlacementAge(base.toISOString(), new Date("2026-01-01T12:00:00.000Z"))).toEqual({
+      ageDays: 0,
+      label: "planned today",
+      stale: false,
+    });
+    const at90 = new Date(base.getTime() + ROADMAP_PLACEMENT_STALE_DAYS * 86_400_000);
+    expect(formatPlacementAge(base.toISOString(), at90)).toMatchObject({ ageDays: 90, stale: false });
+    const at91 = new Date(base.getTime() + (ROADMAP_PLACEMENT_STALE_DAYS + 1) * 86_400_000);
+    expect(formatPlacementAge(base.toISOString(), at91)).toMatchObject({ ageDays: 91, stale: true });
+    const at120 = new Date(base.getTime() + 120 * 86_400_000);
+    expect(formatPlacementAge(base.toISOString(), at120)).toEqual({
+      ageDays: 120,
+      label: "planned 4 months ago",
+      stale: true,
+    });
+
+    const db = openDb(":memory:");
+    const store = createSessionStore(db, () => base);
+    const lessons = createLessonStore(db);
+    const roadmaps = createRoadmapStore(db, () => base);
+
+    const { roadmap } = roadmaps.createRoadmap("Systems programming");
+    const created = roadmaps.createFirstVersion(roadmap.id, null, sampleRoadmapInput());
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const cMemoryNode = created.nodes.find((n) => n.nodeKey === "c-memory")!;
+    const procNode = created.nodes.find((n) => n.nodeKey === "processes-scheduling")!;
+
+    const spawned = store.startCourse({ goal: procNode.goal, roadmapNodeId: procNode.id, placementDepth: "inherit" });
+    expect(spawned.ok).toBe(true);
+    if (!spawned.ok) return;
+
+    // 1. Fresh roadmap -> no fallback
+    const freshPrompt = courseContext(store, spawned.session.id, { lessons, roadmaps, now: new Date(base.getTime() + 10 * 86_400_000) })!;
+    expect(freshPrompt).toContain("planned 10 days ago");
+    expect(freshPrompt).not.toContain("<roadmap_placement_fallback>");
+
+    // 2. Stale roadmap (120 days old) -> triggers fallback to quick placement check
+    const stalePrompt = courseContext(store, spawned.session.id, { lessons, roadmaps, now: at120 })!;
+    expect(stalePrompt).toContain("planned 4 months ago");
+    expect(stalePrompt).toContain("<roadmap_placement_fallback>");
+    expect(stalePrompt).toContain("Fall back to a quick placement check");
+
+    // 3. Contradiction: learner marks c-memory as `known`, yet graded attempts on "pointers" are incorrect
+    expect(roadmaps.updateNode(roadmap.id, cMemoryNode.id, { assertion: "known" })).toMatchObject({ ok: true });
+    const chatSession = store.createSession("Practice");
+    const runId = store.startRun(chatSession, userMessage("quiz me"));
+    const art = store.createArtifact({
+      sessionId: chatSession.id,
+      runId,
+      toolCallId: "tc_contra",
+      kind: "multiple_choice",
+      version: 1,
+      spec: { question: "Q?", options: [{ text: "A" }, { text: "B" }], correctOptionIndex: 0, explanation: "E", concept: "pointers" },
+    });
+    store.createAttempt({
+      artifactId: art.id,
+      sessionId: chatSession.id,
+      answer: { optionIndex: 1 },
+      grade: { correct: false, correctOptionIndex: 0, explanation: "E" },
+      correct: false,
+      concept: "pointers",
+    });
+    store.finishRun(runId, chatSession.id, "completed");
+
+    const contraSummary = buildRoadmapInheritSummary(spawned.course, { store, roadmaps, lessons, now: new Date(base.getTime() + 5 * 86_400_000) })!;
+    expect(contraSummary.stale).toBe(false);
+    expect(contraSummary.contradictions.length).toBeGreaterThan(0);
+    expect(contraSummary.contradictions[0]).toContain("pointers");
+    const contraPrompt = courseContext(store, spawned.session.id, { lessons, roadmaps, now: new Date(base.getTime() + 5 * 86_400_000) })!;
+    expect(contraPrompt).toContain("<roadmap_placement_fallback>");
+
+    // 4. Budget cap: huge roadmap with 10 prerequisite nodes & many long concepts stays strictly within MAX_ROADMAP_INHERIT_CONTEXT_CHARS
+    const { roadmap: bigRm } = roadmaps.createRoadmap("A ".repeat(140));
+    const bigNodes = Array.from({ length: 10 }, (_, i) => ({
+      nodeKey: `step-${i}`,
+      title: `Detailed Prerequisite Step ${i} ${"x".repeat(60)}`,
+      goal: `Master very detailed topic ${i} ${"y".repeat(200)}`,
+      suggestedKind: "lessons" as const,
+      conceptKeys: Array.from({ length: 8 }, (__, j) => `concept-${i}-${j}-with-long-name`),
+    }));
+    const bigEdges = bigNodes.slice(0, 9).map((n) => ({ fromNodeKey: n.nodeKey, toNodeKey: "step-9" }));
+    const bigCreated = roadmaps.createFirstVersion(bigRm.id, null, {
+      title: "Big Roadmap",
+      placementSummary: {
+        background: "z".repeat(550),
+        targetDepth: "d".repeat(190),
+        preferredLanguage: "Rust",
+        notes: "n".repeat(550),
+      },
+      nodes: bigNodes,
+      edges: bigEdges,
+    });
+    expect(bigCreated.ok).toBe(true);
+    if (!bigCreated.ok) return;
+
+    // Link courses with many attempts to prerequisite nodes
+    for (const prereqNode of bigCreated.nodes.slice(0, 6)) {
+      const pCourse = store.startCourse({ goal: prereqNode.goal, roadmapNodeId: prereqNode.id, placementDepth: "quick" });
+      if (!pCourse.ok) continue;
+      const pRun = store.startRun(pCourse.session, userMessage("go"));
+      for (let j = 0; j < 8; j++) {
+        const a = store.createArtifact({
+          sessionId: pCourse.session.id,
+          runId: pRun,
+          toolCallId: `b_${prereqNode.nodeKey}_${j}`,
+          kind: "multiple_choice",
+          version: 1,
+          spec: { question: "Q", options: [{ text: "A" }, { text: "B" }], correctOptionIndex: 0, explanation: "E", concept: `concept-${prereqNode.nodeKey}-${j}-long-concept-name` },
+        });
+        store.createAttempt({
+          artifactId: a.id,
+          sessionId: pCourse.session.id,
+          answer: { optionIndex: j === 0 ? 1 : 0 },
+          grade: { correct: j !== 0, correctOptionIndex: 0, explanation: "E" },
+          correct: j !== 0,
+          concept: `concept-${prereqNode.nodeKey}-${j}-long-concept-name`,
+        });
+      }
+      store.finishRun(pRun, pCourse.session.id, "completed");
+    }
+
+    const targetNode = bigCreated.nodes.find((n) => n.nodeKey === "step-9")!;
+    const targetStarted = store.startCourse({ goal: targetNode.goal, roadmapNodeId: targetNode.id, placementDepth: "inherit" });
+    expect(targetStarted.ok).toBe(true);
+    if (!targetStarted.ok) return;
+
+    const bigSummary = buildRoadmapInheritSummary(targetStarted.course, { store, roadmaps, lessons, now: base })!;
+    const totalSerialized = bigSummary.roadmapContextBlock.length + (bigSummary.prerequisiteEvidenceBlock?.length ?? 0);
+    expect(totalSerialized).toBeLessThanOrEqual(MAX_ROADMAP_INHERIT_CONTEXT_CHARS);
+    // Every kept line must be valid JSON
+    for (const line of [bigSummary.roadmapContextBlock, ...(bigSummary.prerequisiteEvidenceBlock?.split("\n") ?? [])]) {
+      expect(() => JSON.parse(line)).not.toThrow();
+    }
+  });
+
+  it("records learner-basis known memories on node known assertion without writing concept graph edges, and clears them cleanly", async () => {
+    const db = openDb(":memory:");
+    const { app } = setup([], db);
+    const store = createSessionStore(db);
+    const roadmaps = createRoadmapStore(db);
+
+    const { roadmap, session: roadmapSession } = roadmaps.createRoadmap("Systems programming");
+    const created = roadmaps.createFirstVersion(
+      roadmap.id,
+      null,
+      sampleRoadmapInput({
+        nodes: [
+          ...sampleRoadmapInput().nodes.slice(0, 3),
+          {
+            nodeKey: "virtual-memory",
+            title: "Virtual memory & paging",
+            goal: "Understand page tables and TLBs.",
+            suggestedKind: "lessons",
+            conceptKeys: [], // Goal-only node with no seed conceptKeys
+          },
+        ],
+      }),
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const cMemory = created.nodes.find((n) => n.nodeKey === "c-memory")!;
+    const vmNode = created.nodes.find((n) => n.nodeKey === "virtual-memory")!;
+
+    // 1. Mark node with seed conceptKeys as `known` -> creates basis:"learner" memories for each conceptKey
+    const markRes = await app.request(`/api/roadmaps/${roadmap.id}/nodes/${cMemory.id}`, {
+      method: "PATCH",
+      headers: json,
+      body: JSON.stringify({ assertion: "known" }),
+    });
+    expect(markRes.status).toBe(200);
+    const cMemRows = db.select().from(memories).where(eq(memories.roadmapNodeId, cMemory.id)).all();
+    expect(cMemRows).toHaveLength(2);
+    expect(cMemRows.every((m) => m.kind === "known" && m.basis === "learner" && m.status === "active")).toBe(true);
+    expect(cMemRows.map((m) => m.concept).sort()).toEqual(["heap allocation", "pointers"]);
+
+    // Never writes into ADR-014's concept graph
+    expect(db.select().from(concepts).all()).toEqual([]);
+    expect(db.select().from(conceptEdges).all()).toEqual([]);
+    expect(db.select().from(conceptSessionSources).all()).toEqual([]);
+    expect(db.select().from(conceptSessionEdges).all()).toEqual([]);
+
+    // Idempotent repeat does not duplicate memories
+    expect(
+      (
+        await app.request(`/api/roadmaps/${roadmap.id}/nodes/${cMemory.id}`, {
+          method: "PATCH",
+          headers: json,
+          body: JSON.stringify({ assertion: "known" }),
+        })
+      ).status,
+    ).toBe(200);
+    expect(db.select().from(memories).where(eq(memories.roadmapNodeId, cMemory.id)).all()).toHaveLength(2);
+
+    // 2. Mark goal-only node (no conceptKeys) as `known` -> records a single goal-based known memory
+    expect(
+      (
+        await app.request(`/api/roadmaps/${roadmap.id}/nodes/${vmNode.id}`, {
+          method: "PATCH",
+          headers: json,
+          body: JSON.stringify({ assertion: "known" }),
+        })
+      ).status,
+    ).toBe(200);
+    const vmMemRows = db.select().from(memories).where(eq(memories.roadmapNodeId, vmNode.id)).all();
+    expect(vmMemRows).toHaveLength(1);
+    expect(vmMemRows[0]).toMatchObject({ kind: "known", basis: "learner", concept: null, status: "active" });
+    expect(vmMemRows[0]!.text).toContain("Virtual memory & paging");
+
+    // Exposed in GET /api/memories with basis "learner" and ranked below graded evidence in learnerContext
+    const memList = (await (await app.request("/api/memories", { headers: auth })).json()) as { basis: string; kind: string; concept: string | null }[];
+    expect(memList.filter((m) => m.basis === "learner" && m.kind === "known")).toHaveLength(3);
+
+    const ctx = learnerContext(
+      [{ id: "a1", concept: "pointers", correct: false, createdAt: new Date() }],
+      store.listMemoriesForModel([], 40),
+    )!;
+    const recordIdx = ctx.indexOf("<learner_concepts>");
+    const claimedIdx = ctx.indexOf("<learner_claimed_known>");
+    expect(recordIdx).toBeGreaterThan(-1);
+    expect(claimedIdx).toBeGreaterThan(recordIdx);
+    expect(ctx).toContain("ranked below their graded record");
+
+    // 3. Clearing assertion (null) removes c-memory's learner-basis known memories, leaving vmNode's intact
+    expect(
+      (
+        await app.request(`/api/roadmaps/${roadmap.id}/nodes/${cMemory.id}`, {
+          method: "PATCH",
+          headers: json,
+          body: JSON.stringify({ assertion: null }),
+        })
+      ).status,
+    ).toBe(200);
+    expect(db.select().from(memories).where(eq(memories.roadmapNodeId, cMemory.id)).all()).toHaveLength(0);
+    expect(db.select().from(memories).where(eq(memories.roadmapNodeId, vmNode.id)).all()).toHaveLength(1);
+
+    // 4. Switching assertion from known -> skipped also removes the known memory
+    expect(
+      (
+        await app.request(`/api/roadmaps/${roadmap.id}/nodes/${cMemory.id}`, {
+          method: "PATCH",
+          headers: json,
+          body: JSON.stringify({ assertion: "known" }),
+        })
+      ).status,
+    ).toBe(200);
+    expect(db.select().from(memories).where(eq(memories.roadmapNodeId, cMemory.id)).all()).toHaveLength(2);
+    expect(
+      (
+        await app.request(`/api/roadmaps/${roadmap.id}/nodes/${cMemory.id}`, {
+          method: "PATCH",
+          headers: json,
+          body: JSON.stringify({ assertion: "skipped" }),
+        })
+      ).status,
+    ).toBe(200);
+    expect(db.select().from(memories).where(eq(memories.roadmapNodeId, cMemory.id)).all()).toHaveLength(0);
+
+    // 5. Deleting the roadmap session succeeds (ON DELETE SET NULL) and keeps vmNode's learner memory detached
+    expect((await app.request(`/api/sessions/${roadmapSession.id}`, { method: "DELETE", headers: auth })).status).toBe(204);
+    const surviving = db.select().from(memories).where(eq(memories.basis, "learner")).all();
+    expect(surviving).toHaveLength(1);
+    expect(surviving[0]!.roadmapNodeId).toBeNull();
   });
 });

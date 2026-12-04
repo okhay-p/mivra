@@ -211,6 +211,13 @@
       "when": 1796402330973,
       "tag": "0029_flat_odin",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "6",
+      "when": 1796408397145,
+      "tag": "0030_cheerful_marten_broadcloak",
+      "breakpoints": true
     }
   ]
 }

@@ -378,12 +378,26 @@ export const importVaultZip = (target: ImportTarget, file: File) => {
   );
 };
 
-/** Starts a course for a goal; the server creates its session too. */
-export const startCourse = (goal: string, kind: CourseKind = "lessons", placementDepth: PlacementDepth = "quick") =>
+/** Starts a course for a goal (optionally spawned from a roadmap node); the server creates its session too. */
+export const startCourse = (
+  goal: string,
+  kind: CourseKind = "lessons",
+  placementDepth: PlacementDepth = "quick",
+  options?: { roadmapNodeId?: string; preferredLanguage?: string | null },
+) =>
   request(
-    () => api.courses.$post({ json: { goal, kind, placementDepth } }),
+    () =>
+      api.courses.$post({
+        json: {
+          goal,
+          kind,
+          placementDepth,
+          ...(options?.roadmapNodeId ? { roadmapNodeId: options.roadmapNodeId } : {}),
+          ...(options?.preferredLanguage !== undefined ? { preferredLanguage: options.preferredLanguage } : {}),
+        },
+      }),
     async (res) => {
-      const body = (await res.json()) as { course: unknown; session: { id: string; title: string; updatedAt: string; courseId: string | null } };
+      const body = (await res.json()) as { course: unknown; session: Session };
       return { course: CourseView.parse(body.course), session: body.session };
     },
   );

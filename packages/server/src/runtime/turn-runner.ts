@@ -197,6 +197,13 @@ export async function assembleTurnContext(
     if (course) {
       courseSeeds.push(course.goal);
       textsToMatch.push(course.goal);
+      if (course.roadmapNodeId && roadmaps) {
+        const node = roadmaps.findNode(course.roadmapNodeId);
+        if (node) {
+          courseSeeds.push(node.title, ...node.conceptKeys);
+          textsToMatch.push(node.title);
+        }
+      }
       const syllabus = store.latestSyllabus(course.id);
       const openLesson = lessons && lessonId ? lessons.findLesson(lessonId) : undefined;
       if (openLesson) {
@@ -241,7 +248,7 @@ export async function assembleTurnContext(
     // This session's own course is in its course context.
     lessons ? courseSummaries(store, lessons, { limit: MAX_COURSES, exceptSessionId: sessionId }) : [],
   );
-  const course = courseContext(store, sessionId, lessons ? { lessons, lessonId, registry } : undefined);
+  const course = courseContext(store, sessionId, { lessons, lessonId, registry, roadmaps });
   const roadmap = roadmapContext(store, roadmaps, sessionId, lessons);
   // Each goes just before the learner's latest message: the concept graph, then notes, then the session's documents.
   return {

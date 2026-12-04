@@ -96,8 +96,27 @@ describe("syllabus", () => {
     expect(StartCourse.safeParse({ goal: "Calculus" }).success).toBe(true);
     expect(StartCourse.safeParse({ goal: "A C compiler", kind: "project" }).success).toBe(true);
     expect(StartCourse.safeParse({ goal: "A C compiler", kind: "other" }).success).toBe(false);
+    expect(StartCourse.safeParse({ goal: "Pointers", placementDepth: "inherit" }).success).toBe(false);
+    expect(StartCourse.safeParse({ goal: "Pointers", placementDepth: "inherit", roadmapNodeId: "node-1" }).success).toBe(true);
+    expect(StartCourse.safeParse({ goal: "Shell", kind: "project", placementDepth: "inherit", roadmapNodeId: "node-1", preferredLanguage: "Rust" }).success).toBe(true);
+    expect(StartCourse.safeParse({ goal: "Shell", kind: "project", roadmapNodeId: "node-1", preferredLanguage: null }).success).toBe(true);
+    expect(StartCourse.safeParse({ goal: "Shell", kind: "project", roadmapNodeId: "node-1", preferredLanguage: "   " }).success).toBe(false);
     expect(
       CourseView.safeParse({ id: "c", sessionId: "s", goal: "Calculus", kind: "lessons", status: "interviewing", syllabus: null, interviewMessageId: null, createdAt: new Date().toISOString() }).success,
+    ).toBe(true);
+    expect(
+      CourseView.safeParse({
+        id: "c",
+        sessionId: "s",
+        goal: "Shell",
+        kind: "project",
+        status: "interviewing",
+        syllabus: null,
+        interviewMessageId: null,
+        preferredLanguage: "C",
+        roadmap: { id: "r1", sessionId: "rs1", title: "Systems", nodeId: "n1", nodeTitle: "Build a toy shell" },
+        createdAt: new Date().toISOString(),
+      }).success,
     ).toBe(true);
   });
 });

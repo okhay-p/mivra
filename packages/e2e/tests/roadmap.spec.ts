@@ -119,3 +119,49 @@ test("in the icon-collapsed sidebar, a roadmap's icon opens the roadmap", async 
   await page.locator(`[data-session-id="${sessionId}"]`).click();
   await expect(page.getByRole("region", { name: "Roadmap" })).toContainText("0 of 5 done");
 });
+
+test("spawns a course from a roadmap node with advisory warning, confirms inherit assumptions, and navigates back via CourseBar", async ({ page }) => {
+  await page.goto("/");
+  const goal = `Systems inherit roadmapplan ${Date.now()}`;
+  await page.getByRole("textbox", { name: "What do you want to learn?" }).fill(goal);
+  await page.getByRole("button", { name: /^Format: short lessons/ }).click();
+  await page.getByRole("menuitemradio", { name: "A learning roadmap" }).click();
+  await page.getByRole("button", { name: "Start roadmap" }).click();
+
+  await expect(page.getByRole("region", { name: "Roadmap" })).toContainText("0 of 5 done");
+
+  // Open a node whose prerequisites are unfinished: Build a toy shell (project, inherits C from roadmap).
+  await page.locator('[data-node-key="shell"]').click();
+  const sheet = page.getByRole("dialog", { name: "Build a toy shell" });
+  await expect(sheet.locator("[data-prerequisite-warning]")).toContainText("Recommended first: Memory & pointers, Processes & scheduling");
+  await expect(sheet.getByRole("group", { name: "Course format" }).getByRole("button", { name: "Project" })).toHaveAttribute("aria-pressed", "true");
+  await expect(sheet.getByRole("group", { name: "Placement" }).getByRole("button", { name: "From roadmap" })).toHaveAttribute("aria-pressed", "true");
+  const langInput = sheet.getByLabel("Language");
+  await expect(langInput).toHaveValue("C");
+
+  // Override language to Rust and start the course despite unfinished prerequisites (advisory, never a lock).
+  await langInput.fill("Rust");
+  await sheet.getByRole("button", { name: "Start course" }).click();
+
+  // Course opens with CourseBar breadcrumb back to the roadmap and single-turn inherit assumptions confirmation.
+  const courseBar = page.getByRole("region", { name: "Course" });
+  await expect(courseBar).toContainText("Placement interview");
+  await expect(courseBar).toContainText("Project");
+  const backLink = courseBar.locator("[data-roadmap-back]");
+  await expect(backLink).toHaveText("Systems Programming Roadmap");
+  await expect(page.getByText("Assuming your roadmap placement using Rust — look right?")).toBeVisible();
+
+  // Confirm assumptions -> tutor writes the syllabus.
+  await page.getByRole("textbox", { name: "Message" }).fill("Looks right!");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByText("Your syllabus is ready.")).toBeVisible();
+  await expect(courseBar).toContainText("In progress");
+  await expect(courseBar).toContainText("Syllabus · 2 milestones");
+
+  // Navigate back to the roadmap via the CourseBar breadcrumb; node now shows In progress and its linked course.
+  await backLink.click();
+  await expect(page.getByRole("region", { name: "Roadmap" })).toContainText("0 of 5 done");
+  const shellCard = page.locator('[data-node-key="shell"]');
+  await expect(shellCard).toContainText("In progress");
+  await expect(shellCard).toContainText("Build a Toy Shell");
+});

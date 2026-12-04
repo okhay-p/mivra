@@ -267,14 +267,16 @@ const startCourse = createRoute({
   method: "post",
   path: "/courses",
   description:
-    "Start a course for one learning goal (ADR-011). Creates the course and a session for it; the placement interview runs in that session's chat, starting with the learner's first message.",
+    "Start a course for one learning goal (ADR-011), optionally spawned from a roadmap node with `inherit` placement and an optional `preferredLanguage` override (ADR-019). Creates the course and a session for it; the placement step runs in that session's chat, starting with the learner's first message.",
   request: { body: { content: { "application/json": { schema: StartCourse } } } },
   responses: {
     201: {
       description: "The course and its session",
       content: { "application/json": { schema: z.object({ course: CourseView, session: Session }) } },
     },
-    400: errorResponse("Invalid goal"),
+    400: errorResponse("Invalid goal or placement depth"),
+    404: errorResponse("Unknown roadmap node"),
+    409: errorResponse("Roadmap node isn't in the active version or is already claimed by another course"),
   },
 });
 
@@ -1495,9 +1497,24 @@ function toRoadmapJson(row: RoadmapRow, store: SessionStore, lessons: LessonStor
   };
 }
 
-function toCourseJson(row: CourseRow, store: SessionStore, lessons: LessonStore): CourseView {
+function toCourseJson(row: CourseRow, store: SessionStore, lessons: LessonStore, roadmaps: RoadmapStore): CourseView {
   const syllabus = store.latestSyllabus(row.id);
   const started = new Set(lessons.listLessons(row.id).map((l) => l.topicId));
+  let roadmapRef: CourseView["roadmap"] = null;
+  if (row.roadmapNodeId) {
+    const node = roadmaps.findNode(row.roadmapNodeId);
+    const roadmap = node ? roadmaps.findRoadmap(node.roadmapId) : undefined;
+    if (node && roadmap) {
+      const rmSession = store.findSession(roadmap.sessionId);
+      roadmapRef = {
+        id: roadmap.id,
+        sessionId: roadmap.sessionId,
+        title: rmSession?.title ?? roadmap.goal.slice(0, 60),
+        nodeId: node.id,
+        nodeTitle: node.title,
+      };
+    }
+  }
   return {
     id: row.id,
     sessionId: row.sessionId,
@@ -1517,6 +1534,8 @@ function toCourseJson(row: CourseRow, store: SessionStore, lessons: LessonStore)
         }
       : null,
     interviewMessageId: store.interviewMessageId(row.id),
+    preferredLanguage: row.preferredLanguage ?? null,
+    roadmap: roadmapRef,
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -1795,20 +1814,31 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
       return c.body(null, 204);
     })
     .openapi(startCourse, (c) => {
-      const { goal, kind, placementDepth } = c.req.valid("json");
-      const { course, session } = store.createCourse(goal, kind, placementDepth);
-      return c.json({ course: toCourseJson(course, store, lessons), session: toSessionJson({ ...session, courseId: course.id }) }, 201);
+      const { goal, kind, placementDepth, roadmapNodeId, preferredLanguage } = c.req.valid("json");
+      const started = store.startCourse({ goal, kind, placementDepth, roadmapNodeId, preferredLanguage });
+      if (!started.ok) {
+        const status = started.error.kind === "invalid" ? 400 : started.error.kind === "not_found" ? 404 : 409;
+        return c.json({ error: started.error.message }, status);
+      }
+      const { course, session, roadmapId } = started;
+      return c.json(
+        {
+          course: toCourseJson(course, store, lessons, roadmaps),
+          session: toSessionJson({ ...session, courseId: course.id, roadmapId, roadmapNodeId: course.roadmapNodeId }),
+        },
+        201,
+      );
     })
     .openapi(listCourses, (c) => c.json(courseSummaries(store, lessons).map(toCourseSummaryJson), 200))
     .openapi(getCourse, (c) => {
       const course = store.findCourseBySession(c.req.valid("param").id);
       if (!course) return c.json({ error: "This session isn't a course" }, 404);
-      return c.json(toCourseJson(course, store, lessons), 200);
+      return c.json(toCourseJson(course, store, lessons, roadmaps), 200);
     })
     .openapi(getCourseById, (c) => {
       const course = store.findCourse(c.req.valid("param").id);
       if (!course) return c.json({ error: "Course not found" }, 404);
-      return c.json(toCourseJson(course, store, lessons), 200);
+      return c.json(toCourseJson(course, store, lessons, roadmaps), 200);
     })
     .openapi(startRoadmap, (c) => {
       const { goal, placementDepth } = c.req.valid("json");
@@ -1960,7 +1990,7 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
       const undone = store.undoSyllabusChange(course.id, c.req.valid("json").version, startedTopicIds);
       if (!undone.ok) return c.json({ error: undone.reason }, 409);
       reconcileCompletion(course.id, { store, lessons });
-      return c.json(toCourseJson(store.findCourse(course.id)!, store, lessons), 200);
+      return c.json(toCourseJson(store.findCourse(course.id)!, store, lessons, roadmaps), 200);
     })
     .openapi(resolveCitationsRoute, (c) => c.json({ citations: resolveCitations({ store, notes: noteStore }, c.req.valid("json").refs) }, 200))
     .openapi(addToLesson, (c) => {

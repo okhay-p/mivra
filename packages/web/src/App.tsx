@@ -283,7 +283,13 @@ export function App() {
                 : undefined
             }
             linkableCourses={sessions.flatMap((s) => (s.courseId && !s.roadmapNodeId ? [{ courseId: s.courseId, title: s.title, icon: s.icon }] : []))}
+            roadmapTitle={
+              active?.courseId && active.roadmapId
+                ? sessions.find((s) => isRoadmapSession(s) && s.roadmapId === active.roadmapId)?.title
+                : undefined
+            }
             onOpenSession={(id) => showPane({ kind: "session", id })}
+            onStartedCourse={startedCourse}
             start={start?.sessionId === activeId ? start : undefined}
             onStartUsed={() => setStart(undefined)}
             getDraft={() => sessionDrafts.current[activeId] ?? ""}
@@ -674,9 +680,19 @@ function SessionView({
   roadmap,
   linkableCourses,
   linkedCoursesKey,
+  roadmapTitle,
   onOpenSession,
+  onStartedCourse,
   ...props
-}: SessionProps & { course: boolean; roadmap: boolean; linkableCourses: LinkableCourse[]; linkedCoursesKey?: string; onOpenSession: (id: string) => void }) {
+}: SessionProps & {
+  course: boolean;
+  roadmap: boolean;
+  linkableCourses: LinkableCourse[];
+  linkedCoursesKey?: string;
+  roadmapTitle?: string;
+  onOpenSession: (id: string) => void;
+  onStartedCourse: (started: StartedCourse) => void;
+}) {
   if (roadmap) {
     return (
       <RoadmapSession
@@ -685,18 +701,27 @@ function SessionView({
         linkedCoursesKey={linkedCoursesKey}
         onChanged={props.onReply}
         onOpenSession={onOpenSession}
+        onStartedCourse={onStartedCourse}
         renderChat={(options) => <SessionLoader {...props} {...options} />}
       />
     );
   }
-  return course ? <CourseSession {...props} /> : <SessionLoader {...props} />;
+  return course ? (
+    <CourseSession {...props} roadmapTitle={roadmapTitle} onOpenRoadmap={onOpenSession} />
+  ) : (
+    <SessionLoader {...props} />
+  );
 }
 
 /**
  * A course's session (ADR-011): the placement interview runs as a chat; once the first lesson starts,
  * the lesson is the page and the tutor's chat moves into a drawer.
  */
-function CourseSession(props: SessionProps) {
+function CourseSession({
+  roadmapTitle,
+  onOpenRoadmap,
+  ...props
+}: SessionProps & { roadmapTitle?: string; onOpenRoadmap?: (sessionId: string) => void }) {
   const { sessionId } = props;
   const [course, setCourse] = useState<CourseView>();
   const [lessons, setLessons] = useState<CourseLessonsView>();
@@ -819,7 +844,7 @@ function CourseSession(props: SessionProps) {
   if (!lessonId) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <CourseBar course={course}>
+        <CourseBar course={course} roadmapTitle={roadmapTitle} onOpenRoadmap={onOpenRoadmap}>
           {next && (
             <Button size="sm" onClick={() => void start(next.topicId)}>
               Start lesson 1
@@ -833,7 +858,7 @@ function CourseSession(props: SessionProps) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <CourseBar course={course} onUndo={undo}>
+      <CourseBar course={course} roadmapTitle={roadmapTitle} onOpenRoadmap={onOpenRoadmap} onUndo={undo}>
         <Button size="sm" variant="outline" onClick={openTutor} data-tutor-trigger>
           <MessagesSquare aria-hidden /> Tutor
         </Button>
