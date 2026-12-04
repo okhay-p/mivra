@@ -11,12 +11,14 @@ import { coreCourse } from "../plugins/core-course.js";
 import { coreLearning } from "../plugins/core-learning.js";
 import { coreMemory } from "../plugins/core-memory.js";
 import { coreNotes } from "../plugins/core-notes.js";
+import { coreRoadmap } from "../plugins/core-roadmap.js";
 import { createCapabilityRegistry } from "../runtime/capabilities.js";
 import { MAX_TRANSCRIPT_CHARS } from "../runtime/transcript-budget.js";
 import { assembleTurnContext, modelConversation, systemInstructions, type TurnContextSources } from "../runtime/turn-runner.js";
 import { createKnowledgeStore } from "../store/knowledge-store.js";
 import { createLessonStore } from "../store/lesson-store.js";
 import { createNoteStore } from "../store/note-store.js";
+import { createRoadmapStore } from "../store/roadmap-store.js";
 import { createSessionStore } from "../store/session-store.js";
 
 /**
@@ -128,8 +130,9 @@ export async function replayContext(db: Db, options: ReplayOptions = {}): Promis
   const sources: TurnContextSources = {
     store: createSessionStore(db),
     // The plugins createApp uses by default.
-    registry: createCapabilityRegistry([coreLearning, coreMemory, coreCourse, coreNotes]),
+    registry: createCapabilityRegistry([coreLearning, coreMemory, coreCourse, coreRoadmap, coreNotes]),
     lessons: createLessonStore(db),
+    roadmaps: createRoadmapStore(db),
     notes: createNoteStore(db),
     knowledge: createKnowledgeStore(db),
   };

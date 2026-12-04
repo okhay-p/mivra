@@ -8,6 +8,7 @@ import {
   ConceptGraph,
   ConceptGraphViewQuery,
   MasteryRecord,
+  MasterySummary,
   ConceptEdgeKind,
   ConceptSummary,
   CourseLessonsView,
@@ -18,9 +19,13 @@ import {
   DueReviewQueue,
   FlashcardDeckSchedule,
   FlashcardSchedule,
+  PatchRoadmapNode,
   RateFlashcard,
+  RoadmapPlacementSummary,
+  RoadmapView,
   StartDrill,
   StartReview,
+  StartRoadmap,
   CourseView,
   DocumentView,
   LessonView,
@@ -74,10 +79,12 @@ import { coreCourse } from "./plugins/core-course.js";
 import { coreLearning } from "./plugins/core-learning.js";
 import { coreMemory } from "./plugins/core-memory.js";
 import { coreNotes } from "./plugins/core-notes.js";
+import { coreRoadmap } from "./plugins/core-roadmap.js";
 import { presentMessages } from "./runtime/artifacts.js";
 import { submitAttempt } from "./runtime/attempts.js";
 import { createCapabilityRegistry, type Plugin } from "./runtime/capabilities.js";
 import { courseSummaries, type CourseSummary } from "./runtime/course-summaries.js";
+import { conceptKey } from "./runtime/learner-context.js";
 import { courseLessons, createLessonGenerator, lessonRevision, lessonView, reconcileCompletion } from "./runtime/lessons.js";
 import { createMilestoneReviewer } from "./runtime/milestone-review.js";
 import { currentMilestone, disputeMilestone, recordMilestoneCheck } from "./runtime/milestones.js";
@@ -94,6 +101,7 @@ import { createZipImporter, type UnzipVault, type ZipImportError } from "./notes
 import { createLessonStore, type LessonStore } from "./store/lesson-store.js";
 import { createKnowledgeStore } from "./store/knowledge-store.js";
 import { createNoteStore, type NoteRow, type VaultImportRow } from "./store/note-store.js";
+import { createRoadmapStore, deriveRoadmapNodeStatus, type RoadmapRow, type RoadmapStore } from "./store/roadmap-store.js";
 import { createDistiller } from "./runtime/distiller.js";
 import { resolveCitations, resolveCitationsRoute } from "./citations/citations.js";
 import { createSettingsStore } from "./store/settings-store.js";
@@ -141,10 +149,14 @@ const Session = z
     title: z.string(),
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
-    /** The course this session teaches, or null for free chat. */
+    /** The course this session teaches, or null for free chat or a roadmap. */
     courseId: z.string().nullable(),
-    /** The course's subject icon, by Lucide name; null for free chat or a course the tutor hasn't titled yet. */
+    /** The course's subject icon, by Lucide name; null for free chat, a roadmap, or a course the tutor hasn't titled yet. */
     icon: CourseIcon.nullable(),
+    /** For a roadmap session, its roadmap id; for a course linked to a roadmap node, its parent roadmap id; otherwise null. */
+    roadmapId: z.string().nullable(),
+    /** For a course linked to a roadmap node, that node's id; otherwise null. */
+    roadmapNodeId: z.string().nullable(),
   })
   .openapi("Session");
 
@@ -295,6 +307,64 @@ const getCourseById = createRoute({
   responses: {
     200: { description: "The course with its latest syllabus", content: { "application/json": { schema: CourseView } } },
     404: errorResponse("Unknown course"),
+  },
+});
+
+const RoadmapParams = z.object({ id: z.string() });
+const RoadmapNodeParams = z.object({ id: z.string(), nodeId: z.string() });
+
+const startRoadmap = createRoute({
+  method: "post",
+  path: "/roadmaps",
+  description:
+    "Start a learning roadmap for a broad domain goal (ADR-019). Creates the roadmap and a session for its domain-level placement interview.",
+  request: { body: { content: { "application/json": { schema: StartRoadmap } } } },
+  responses: {
+    201: {
+      description: "The roadmap and its session",
+      content: { "application/json": { schema: z.object({ roadmap: RoadmapView, session: Session }) } },
+    },
+    400: errorResponse("Invalid goal or placement depth"),
+  },
+});
+
+const getRoadmapById = createRoute({
+  method: "get",
+  path: "/roadmaps/{id}",
+  description:
+    "A roadmap by its id (ADR-019), with derived node statuses, linked course summaries, and concept mastery state for any seed conceptKeys.",
+  request: { params: RoadmapParams },
+  responses: {
+    200: { description: "The roadmap view", content: { "application/json": { schema: RoadmapView } } },
+    404: errorResponse("Unknown roadmap"),
+  },
+});
+
+const getRoadmapBySession = createRoute({
+  method: "get",
+  path: "/sessions/{id}/roadmap",
+  description: "The roadmap backed by this session (ADR-019).",
+  request: { params: SessionParams },
+  responses: {
+    200: { description: "The roadmap view", content: { "application/json": { schema: RoadmapView } } },
+    404: errorResponse("Unknown session, or the session isn't a roadmap"),
+  },
+});
+
+const patchRoadmapNode = createRoute({
+  method: "patch",
+  path: "/roadmaps/{id}/nodes/{nodeId}",
+  description:
+    "Update a roadmap node in the active version (ADR-019): set or clear a learner assertion (`skipped` / `known` / null) and/or link or unlink an existing course.",
+  request: {
+    params: RoadmapNodeParams,
+    body: { content: { "application/json": { schema: PatchRoadmapNode } } },
+  },
+  responses: {
+    200: { description: "The updated roadmap view", content: { "application/json": { schema: RoadmapView } } },
+    400: errorResponse("Invalid update body"),
+    404: errorResponse("Unknown roadmap, node, or course"),
+    409: errorResponse("Node isn't in the active version, node already claimed, or course already linked to another node"),
   },
 });
 
@@ -1342,7 +1412,7 @@ const MAX_CHECK_BYTES = 4 * 1024 * 1024;
 
 const attemptErrorStatus = { not_found: 404, invalid: 400, conflict: 409, failed: 502 } as const;
 
-function toSessionJson(row: SessionRow & { courseId?: string | null; icon?: string | null }) {
+function toSessionJson(row: SessionRow & { courseId?: string | null; icon?: string | null; roadmapId?: string | null; roadmapNodeId?: string | null }) {
   return {
     id: row.id,
     title: row.title,
@@ -1351,6 +1421,77 @@ function toSessionJson(row: SessionRow & { courseId?: string | null; icon?: stri
     courseId: row.courseId ?? null,
     // Only a name from the fixed list leaves the server, whatever the column holds.
     icon: CourseIcon.safeParse(row.icon).data ?? null,
+    roadmapId: row.roadmapId ?? null,
+    roadmapNodeId: row.roadmapNodeId ?? null,
+  };
+}
+
+function toRoadmapJson(row: RoadmapRow, store: SessionStore, lessons: LessonStore, roadmaps: RoadmapStore): RoadmapView {
+  const session = store.findSession(row.sessionId);
+  const nodes = roadmaps.listNodes(row.id, row.activeVersion);
+  const edges = roadmaps.listEdges(row.id, row.activeVersion);
+  const linkedCourses = roadmaps.findLinkedCourses(nodes.map((n) => n.id));
+  const hasSeedConcepts = nodes.some((n) => n.conceptKeys.length > 0);
+  const masteryIndex = hasSeedConcepts ? masteryByConcept(globalMastery(store)) : undefined;
+  const parsedSummary = row.placementSummary ? RoadmapPlacementSummary.safeParse(row.placementSummary) : undefined;
+
+  return {
+    id: row.id,
+    sessionId: row.sessionId,
+    title: session?.title ?? row.goal.slice(0, 60),
+    goal: row.goal,
+    status: row.activeVersion > 0 ? "active" : "interviewing",
+    placementDepth: row.placementDepth,
+    placementSummary: parsedSummary?.success ? parsedSummary.data : null,
+    placementCompletedAt: row.placementCompletedAt?.toISOString() ?? null,
+    activeVersion: row.activeVersion,
+    interviewMessageId: roadmaps.interviewMessageId(row.id),
+    nodes: nodes.map((node) => {
+      const linked = linkedCourses.get(node.id);
+      let courseSummary: CourseSummaryView | null = null;
+      if (linked) {
+        const courseLessonsList = lessons.listLessons(linked.id);
+        const finished = new Set(courseLessonsList.filter((l) => l.status === "finished").map((l) => l.topicId));
+        const topics = store.latestSyllabus(linked.id)?.topics ?? [];
+        const lastFinish = courseLessonsList.reduce<Date | undefined>(
+          (latest, l) => (l.finishedAt && (!latest || l.finishedAt > latest) ? l.finishedAt : latest),
+          undefined,
+        );
+        courseSummary = {
+          id: linked.id,
+          sessionId: linked.sessionId,
+          title: linked.title,
+          icon: CourseIcon.safeParse(linked.icon).data ?? null,
+          kind: linked.kind,
+          status: linked.status,
+          lessonsFinished: topics.filter((t) => finished.has(t.id)).length,
+          topicCount: topics.length,
+          completedAt: linked.status === "complete" ? (lastFinish ?? linked.updatedAt).toISOString() : null,
+        };
+      }
+      const conceptState: Record<string, MasterySummary> = {};
+      if (masteryIndex) {
+        for (const rawKey of node.conceptKeys) {
+          const summary = masteryIndex.get(conceptKey(rawKey));
+          if (summary) conceptState[rawKey] = summary;
+        }
+      }
+      return {
+        id: node.id,
+        nodeKey: node.nodeKey,
+        title: node.title,
+        goal: node.goal,
+        suggestedKind: node.suggestedKind,
+        conceptKeys: node.conceptKeys,
+        conceptState,
+        assertion: node.assertion,
+        status: deriveRoadmapNodeStatus(linked?.status),
+        course: courseSummary,
+      };
+    }),
+    edges: edges.map((e) => ({ fromNodeKey: e.fromNodeKey, toNodeKey: e.toNodeKey })),
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
   };
 }
 
@@ -1425,7 +1566,7 @@ function toNoteJson(row: NoteRow & { tags: string[] }): NoteView {
 
 const uploadOf = (c: Context) => ({ body: c.req.raw.body, contentType: c.req.header("content-type"), contentLength: c.req.header("content-length") });
 
-export function createApp({ db, model, models: modelOptions = {}, security, providers = { credentials: memoryCredentials() }, plugins = [coreLearning, coreMemory, coreCourse, coreNotes], extractDocument, unzipVault }: AppDeps) {
+export function createApp({ db, model, models: modelOptions = {}, security, providers = { credentials: memoryCredentials() }, plugins = [coreLearning, coreMemory, coreCourse, coreRoadmap, coreNotes], extractDocument, unzipVault }: AppDeps) {
   const store = createSessionStore(db);
   const { credentials, check, isLocal = isLoopbackPeer, chatgpt, fetch: fetchImpl = fetch } = providers;
   const settingsStore = createSettingsStore(db);
@@ -1501,6 +1642,7 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
   store.recoverInterruptedRuns();
   const lessons = createLessonStore(db);
   lessons.recoverInterrupted();
+  const roadmaps = createRoadmapStore(db);
   const registry = createCapabilityRegistry(plugins);
   const noteStore = createNoteStore(db);
   // Usage accounting (issue #70): every model call is recorded, with the price known when it ended.
@@ -1520,7 +1662,7 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
   const usage = createUsageTracker({ store: usageStore, describe: describeModel });
   const knowledge = createKnowledgeStore(db);
   const flashcards = createFlashcardStore(db);
-  const turns = createTurnRunner({ store, registry, model: resolveModel, models: runModels, lessons, notes: noteStore, knowledge, usage });
+  const turns = createTurnRunner({ store, registry, model: resolveModel, models: runModels, lessons, roadmaps, notes: noteStore, knowledge, usage });
   const generator = createLessonGenerator({ store, lessons, registry, model: resolveModel, models: runModels, notes: noteStore, knowledge, usage });
   const reviewer = createMilestoneReviewer({ model: resolveModel, models: runModels, usage });
   /** A session's name on the Usage page, read now: usage records keep no titles, and a deleted chat has none. */
@@ -1621,7 +1763,18 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
       const row = store.renameSession(id, c.req.valid("json").title);
       if (!row) return c.json({ error: "Session not found" }, 404);
       const course = store.findCourseBySession(id);
-      return c.json(toSessionJson({ ...row, courseId: course?.id ?? null, icon: course?.icon ?? null }), 200);
+      const ownRoadmap = roadmaps.findRoadmapBySession(id);
+      const linkedNode = course?.roadmapNodeId ? roadmaps.findNode(course.roadmapNodeId) : undefined;
+      return c.json(
+        toSessionJson({
+          ...row,
+          courseId: course?.id ?? null,
+          icon: course?.icon ?? null,
+          roadmapId: ownRoadmap?.id ?? linkedNode?.roadmapId ?? null,
+          roadmapNodeId: course?.roadmapNodeId ?? null,
+        }),
+        200,
+      );
     }, (result, c) => {
       // The web UI shows `error` as is, so say what a title needs rather than return Zod's issues.
       if (!result.success) return c.json({ error: "A title needs 1 to 120 characters." }, 400);
@@ -1656,6 +1809,38 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
       const course = store.findCourse(c.req.valid("param").id);
       if (!course) return c.json({ error: "Course not found" }, 404);
       return c.json(toCourseJson(course, store, lessons), 200);
+    })
+    .openapi(startRoadmap, (c) => {
+      const { goal, placementDepth } = c.req.valid("json");
+      const { roadmap, session } = roadmaps.createRoadmap(goal, placementDepth);
+      return c.json(
+        {
+          roadmap: toRoadmapJson(roadmap, store, lessons, roadmaps),
+          session: toSessionJson({ ...session, roadmapId: roadmap.id }),
+        },
+        201,
+      );
+    })
+    .openapi(getRoadmapById, (c) => {
+      const roadmap = roadmaps.findRoadmap(c.req.valid("param").id);
+      if (!roadmap) return c.json({ error: "Roadmap not found" }, 404);
+      return c.json(toRoadmapJson(roadmap, store, lessons, roadmaps), 200);
+    })
+    .openapi(getRoadmapBySession, (c) => {
+      const roadmap = roadmaps.findRoadmapBySession(c.req.valid("param").id);
+      if (!roadmap) return c.json({ error: "This session isn't a roadmap" }, 404);
+      return c.json(toRoadmapJson(roadmap, store, lessons, roadmaps), 200);
+    })
+    .openapi(patchRoadmapNode, (c) => {
+      const { id, nodeId } = c.req.valid("param");
+      const patch = c.req.valid("json");
+      const result = roadmaps.updateNode(id, nodeId, patch);
+      if (!result.ok) {
+        return c.json({ error: result.error.message }, result.error.kind === "not_found" ? 404 : 409);
+      }
+      const updated = roadmaps.findRoadmap(id);
+      if (!updated) return c.json({ error: "Roadmap not found" }, 404);
+      return c.json(toRoadmapJson(updated, store, lessons, roadmaps), 200);
     })
     .openapi(getMastery, (c) => c.json(globalMastery(store), 200))
     .openapi(getCourseMastery, (c) => {

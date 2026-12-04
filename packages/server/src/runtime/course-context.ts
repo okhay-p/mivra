@@ -70,7 +70,7 @@ export function courseContext(
         ...skippedInterview(Boolean(project)),
       ].join("\n");
     }
-    const limit = PLACEMENT_QUESTION_LIMITS[course.placementDepth];
+    const limit = course.placementDepth === "thorough" ? PLACEMENT_QUESTION_LIMITS.thorough : PLACEMENT_QUESTION_LIMITS.quick;
     const howMany =
       course.placementDepth === "thorough"
         ? `The learner asked for a thorough placement: ask up to ${limit} in total, covering the goal's main areas, in one reply or a couple.`

@@ -4,6 +4,7 @@ import type { ZodType } from "zod";
 import type { KnowledgeStore } from "../store/knowledge-store.js";
 import type { LessonStore } from "../store/lesson-store.js";
 import type { NoteStore } from "../store/note-store.js";
+import type { RoadmapStore } from "../store/roadmap-store.js";
 import type { AttemptRow, SessionStore } from "../store/session-store.js";
 
 /** What a tool needs to know about the turn it runs in. */
@@ -12,6 +13,8 @@ export interface TurnContext {
   runId: string;
   store: SessionStore;
   lessons?: LessonStore;
+  /** Learning roadmaps (ADR-019), when available. */
+  roadmaps?: RoadmapStore;
   /** The learner's imported notes (ADR-014), when available for on-demand inspection. */
   notes?: NoteStore;
   /** The knowledge graph store (ADR-014), when available for recording concept relationships. */

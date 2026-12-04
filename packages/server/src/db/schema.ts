@@ -222,9 +222,101 @@ export const documentChunks = sqliteTable(
 );
 
 export const courseStatuses = ["interviewing", "active", "complete"] as const;
-export const placementDepths = ["quick", "thorough", "skip"] as const;
+export const placementDepths = ["quick", "thorough", "skip", "inherit"] as const;
 /** A course of lessons, or a project course whose topics are milestones checked in the learner's repository (ADR-016). */
 export const courseKinds = ["lessons", "project"] as const;
+export const roadmapPlacementDepths = ["quick", "thorough", "skip"] as const;
+export const roadmapAssertions = ["skipped", "known"] as const;
+export const roadmapVersionSources = ["interview", "tutor", "undo"] as const;
+
+/**
+ * A learning roadmap (ADR-019): a session-backed branching DAG of 4-15 course-sized nodes above courses.
+ * `active_version` is 0 during its domain-level placement interview and >= 1 once created.
+ */
+export const roadmaps = sqliteTable(
+  "roadmaps",
+  {
+    id: text("id").primaryKey(),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => sessions.id, { onDelete: "cascade" }),
+    goal: text("goal").notNull(),
+    placementDepth: text("placement_depth", { enum: roadmapPlacementDepths }).notNull().default("quick"),
+    /** Dated structured RoadmapPlacementSummary JSON captured from the domain-level placement interview. */
+    placementSummary: text("placement_summary", { mode: "json" }),
+    placementCompletedAt: integer("placement_completed_at", { mode: "timestamp_ms" }),
+    /** 0 while interviewing; >= 1 once version 1 is created. */
+    activeVersion: integer("active_version").notNull().default(0),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [uniqueIndex("roadmaps_session_idx").on(t.sessionId)],
+);
+
+/**
+ * One version of a roadmap (ADR-019): supports tutor structural edits and undo in Phase 4.
+ */
+export const roadmapVersions = sqliteTable(
+  "roadmap_versions",
+  {
+    id: text("id").primaryKey(),
+    roadmapId: text("roadmap_id")
+      .notNull()
+      .references(() => roadmaps.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    source: text("source", { enum: roadmapVersionSources }).notNull().default("interview"),
+    reason: text("reason"),
+    runId: text("run_id").references(() => runs.id, { onDelete: "set null" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [uniqueIndex("roadmap_versions_roadmap_version_idx").on(t.roadmapId, t.version)],
+);
+
+/**
+ * One course-sized node in a roadmap version (ADR-019). Progress (`not_started` / `in_progress` / `done`)
+ * is derived from any linked course rather than stored; only learner assertions (`skipped` / `known`) persist here.
+ */
+export const roadmapNodes = sqliteTable(
+  "roadmap_nodes",
+  {
+    id: text("id").primaryKey(),
+    roadmapId: text("roadmap_id")
+      .notNull()
+      .references(() => roadmaps.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    nodeKey: text("node_key").notNull(),
+    title: text("title").notNull(),
+    goal: text("goal").notNull(),
+    suggestedKind: text("suggested_kind", { enum: courseKinds }).notNull(),
+    conceptKeys: text("concept_keys", { mode: "json" }).$type<string[]>().notNull().default(sql`'[]'`),
+    assertion: text("assertion", { enum: roadmapAssertions }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [
+    uniqueIndex("roadmap_nodes_roadmap_version_key_idx").on(t.roadmapId, t.version, t.nodeKey),
+    index("roadmap_nodes_roadmap_version_idx").on(t.roadmapId, t.version),
+  ],
+);
+
+/**
+ * Directed advisory prerequisite edge (`from_node_key` recommended before `to_node_key`) within a roadmap version.
+ * Validated acyclic on write; never written into ADR-014's concept graph.
+ */
+export const roadmapEdges = sqliteTable(
+  "roadmap_edges",
+  {
+    roadmapId: text("roadmap_id")
+      .notNull()
+      .references(() => roadmaps.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    fromNodeKey: text("from_node_key").notNull(),
+    toNodeKey: text("to_node_key").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.roadmapId, t.version, t.fromNodeKey, t.toNodeKey] }),
+    index("roadmap_edges_roadmap_version_idx").on(t.roadmapId, t.version),
+  ],
+);
 
 /**
  * A course (ADR-011): one learning goal, taught in its own chat session. It starts with a placement
@@ -244,10 +336,17 @@ export const courses = sqliteTable(
     status: text("status", { enum: courseStatuses }).notNull(),
     /** The subject icon's Lucide name, from protocol's `courseIcons`, chosen by the tutor with the first syllabus; null until then. */
     icon: text("icon"),
+    /** Optional link to the roadmap node this course fulfills (ADR-019). Deleting the roadmap detaches the course (SET NULL). */
+    roadmapNodeId: text("roadmap_node_id").references(() => roadmapNodes.id, { onDelete: "set null" }),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
   },
-  (t) => [uniqueIndex("courses_session_idx").on(t.sessionId)],
+  (t) => [
+    uniqueIndex("courses_session_idx").on(t.sessionId),
+    uniqueIndex("courses_roadmap_node_idx")
+      .on(t.roadmapNodeId)
+      .where(sql`${t.roadmapNodeId} is not null`),
+  ],
 );
 
 /**

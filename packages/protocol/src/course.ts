@@ -18,9 +18,10 @@ export type CourseKind = z.infer<typeof CourseKind>;
 
 /**
  * How much the placement interview asks before the syllabus: `quick` (about 3 questions, the default), `thorough`
- * (up to 8), or `skip` (none: a beginner syllabus straight away; a project course still asks about its language).
+ * (up to 8), `skip` (none: a beginner syllabus straight away; a project course still asks about its language), or
+ * `inherit` (ADR-019: spawned from a roadmap node, opening with a single-turn confirmation of roadmap assumptions).
  */
-export const PLACEMENT_DEPTHS = ["quick", "thorough", "skip"] as const;
+export const PLACEMENT_DEPTHS = ["quick", "thorough", "skip", "inherit"] as const;
 export const PlacementDepth = z.enum(PLACEMENT_DEPTHS);
 export type PlacementDepth = z.infer<typeof PlacementDepth>;
 

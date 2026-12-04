@@ -4,7 +4,7 @@ import { and, asc, desc, eq, inArray, isNull, isNotNull, max, ne, or, sql } from
 import type { Db } from "../db/client.js";
 import type { ModelSelection } from "../model.js";
 import { dropPendingSessionConcepts, settleSessionConcepts } from "./knowledge-store.js";
-import { artifacts, attempts, courses, documentChunks, documents, lessons, memories, messages, notes, reviewSessions, runs, sessionDocuments, sessions, syllabusVersions, vaultImports, type RunStatus } from "../db/schema.js";
+import { artifacts, attempts, courses, documentChunks, documents, lessons, memories, messages, notes, reviewSessions, roadmapNodes, roadmaps, runs, sessionDocuments, sessions, syllabusVersions, vaultImports, type RunStatus } from "../db/schema.js";
 
 export type { RunStatus };
 
@@ -128,17 +128,35 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
       });
     },
 
-    /** Sessions, most recent first, with the course each one teaches, if any. A lesson's own session is hidden. */
-    listSessions(): (SessionRow & { courseId: string | null; icon: string | null })[] {
+    /**
+     * Sessions, most recent first, with any course or roadmap they back. A lesson's own session is hidden.
+     * For a course linked to a roadmap node, `roadmapId` is the parent roadmap's id and `roadmapNodeId` is that node's id.
+     */
+    listSessions(): (SessionRow & { courseId: string | null; icon: string | null; roadmapId: string | null; roadmapNodeId: string | null })[] {
       return db
-        .select({ session: sessions, courseId: courses.id, icon: courses.icon })
+        .select({
+          session: sessions,
+          courseId: courses.id,
+          icon: courses.icon,
+          ownRoadmapId: roadmaps.id,
+          courseRoadmapId: roadmapNodes.roadmapId,
+          roadmapNodeId: courses.roadmapNodeId,
+        })
         .from(sessions)
         .leftJoin(courses, eq(courses.sessionId, sessions.id))
+        .leftJoin(roadmaps, eq(roadmaps.sessionId, sessions.id))
+        .leftJoin(roadmapNodes, eq(roadmapNodes.id, courses.roadmapNodeId))
         .leftJoin(lessons, eq(lessons.sessionId, sessions.id))
         .where(isNull(lessons.id))
         .orderBy(desc(sessions.updatedAt))
         .all()
-        .map((row) => ({ ...row.session, courseId: row.courseId, icon: row.icon }));
+        .map((row) => ({
+          ...row.session,
+          courseId: row.courseId,
+          icon: row.icon,
+          roadmapId: row.ownRoadmapId ?? row.courseRoadmapId ?? null,
+          roadmapNodeId: row.roadmapNodeId ?? null,
+        }));
     },
 
     /** Starts a course in a new session of its own, titled after the goal. */
@@ -147,7 +165,7 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
         const now = clock();
         const session = { id: randomUUID(), title: goal.trim().slice(0, 60), titleSetByLearner: false, createdAt: now, updatedAt: now };
         tx.insert(sessions).values(session).run();
-        const course = { id: randomUUID(), sessionId: session.id, goal: goal.trim(), kind, placementDepth, status: "interviewing" as const, icon: null, createdAt: now, updatedAt: now };
+        const course = { id: randomUUID(), sessionId: session.id, goal: goal.trim(), kind, placementDepth, status: "interviewing" as const, icon: null, roadmapNodeId: null, createdAt: now, updatedAt: now };
         tx.insert(courses).values(course).run();
         return { course, session };
       });

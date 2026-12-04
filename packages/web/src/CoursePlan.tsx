@@ -79,6 +79,7 @@ const PLACEMENTS: { value: PlacementDepth; phrase: string; label: string; descri
 export function placementTail(depth: PlacementDepth, kind: CourseKind): string {
   if (depth === "quick") return " of about 3 questions";
   if (depth === "thorough") return " of up to 8 questions";
+  if (depth === "inherit") return " (from your roadmap)";
   return kind === "project" ? " (just which language you'll use)" : " (from the basics)";
 }
 
@@ -132,7 +133,7 @@ export function FormatMenu({ kind, disabled, onChange }: { kind: CourseKind; dis
 }
 
 export function PlacementMenu({ depth, kind, disabled, onChange }: { depth: PlacementDepth; kind: CourseKind; disabled?: boolean; onChange: (depth: PlacementDepth) => void }) {
-  const phrase = PLACEMENTS.find((p) => p.value === depth)!.phrase;
+  const phrase = PLACEMENTS.find((p) => p.value === depth)?.phrase ?? "from your roadmap";
   const choices = PLACEMENTS.map((p) => (p.value === "skip" && kind === "project" ? { ...p, description: "No quiz: Mivra only asks which language you'll use." } : p));
   return <ChoiceMenu name="Placement" value={depth} phrase={phrase} disabled={disabled} choices={choices} onChange={onChange} />;
 }
