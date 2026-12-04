@@ -1,6 +1,7 @@
 import { MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { deleteSession, renameSession, type Session } from "./api.js";
+import { isRoadmapSession } from "./session-groups.js";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -14,20 +15,39 @@ import {
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SidebarInput, SidebarMenuAction } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
+import { cn } from "@/lib/utils";
 
 /** The longest title the server accepts. */
 const MAX_TITLE = 120;
 
-/** The actions on one sidebar entry, behind a menu that shows on hover or focus. */
-export function SessionMenu({ onRename, onDelete }: { onRename: () => void; onDelete: () => void }) {
+/**
+ * The actions on one sidebar entry, behind a menu that shows on hover or focus. `sub` places it on an entry nested
+ * under a roadmap, where it shows on hovering that entry rather than the whole group.
+ */
+export function SessionMenu({ onRename, onDelete, sub }: { onRename: () => void; onDelete: () => void; sub?: boolean }) {
   // Rename moves focus into the title field, so the menu mustn't hand it back to its trigger on closing.
   const renaming = useRef(false);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <SidebarMenuAction showOnHover aria-label="Session actions">
-          <MoreHorizontal />
-        </SidebarMenuAction>
+        {sub ? (
+          <button
+            type="button"
+            aria-label="Session actions"
+            data-sidebar="menu-sub-action"
+            className={cn(
+              "text-sidebar-foreground ring-sidebar-ring hover:bg-sidebar-accent hover:text-sidebar-accent-foreground absolute top-1 right-1 flex aspect-square w-5 items-center justify-center rounded-md p-0 outline-hidden focus-visible:ring-2 [&>svg]:size-4 [&>svg]:shrink-0",
+              "group-focus-within/menu-sub-item:opacity-100 group-hover/menu-sub-item:opacity-100 data-[state=open]:opacity-100 md:pointer-fine:opacity-0",
+              "group-data-[collapsible=icon]:hidden",
+            )}
+          >
+            <MoreHorizontal />
+          </button>
+        ) : (
+          <SidebarMenuAction showOnHover aria-label="Session actions">
+            <MoreHorizontal />
+          </SidebarMenuAction>
+        )}
       </DropdownMenuTrigger>
       <DropdownMenuContent
         side="right"
@@ -168,7 +188,9 @@ export function DeleteSessionDialog({
         <AlertDialogHeader>
           <AlertDialogTitle className="font-heading wrap-anywhere">Delete “{session?.title}”?</AlertDialogTitle>
           <AlertDialogDescription>
-            {session?.courseId
+            {session && isRoadmapSession(session)
+              ? "This deletes the roadmap and its placement chat. It can't be undone. Its courses are kept, with their lessons and everything you've answered in them: they're only detached from the roadmap and move back into your list."
+              : session?.courseId
               ? "This deletes the course with its syllabus, lessons and every lesson's chat. It can't be undone. What Mivra remembers about you and your library sources are kept."
               : "This deletes the session and its messages. It can't be undone. What Mivra remembers about you and your library sources are kept."}
           </AlertDialogDescription>

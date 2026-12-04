@@ -1,4 +1,4 @@
-import { ArtifactView, CitationResolveResponse, ConceptSummary, FlashcardDeckSchedule, FlashcardSchedule, type FlashcardRating, CourseLessonsView, CourseSummaryView, CourseView, DistillationView, DocumentView, LessonView, DueReviewItem, DueReviewQueue, MasteryRecord, MAX_VAULT_BYTES, MemoryView, NoteGraphView, NoteSummary, NoteView, SourceView, VaultImportResult, VaultImportView, type CodeExerciseAnswer, type CourseKind, type InterviewContextAnswer, type MilestoneDisputeRequest, type PlacementAnswer, type PlacementDepth, type VaultFile } from "@mivra/protocol";
+import { ArtifactView, CitationResolveResponse, ConceptSummary, FlashcardDeckSchedule, FlashcardSchedule, type FlashcardRating, CourseLessonsView, CourseSummaryView, CourseView, DistillationView, DocumentView, LessonView, DueReviewItem, DueReviewQueue, MasteryRecord, MAX_VAULT_BYTES, MemoryView, NoteGraphView, RoadmapView, type PatchRoadmapNode, type RoadmapPlacementDepth, NoteSummary, NoteView, SourceView, VaultImportResult, VaultImportView, type CodeExerciseAnswer, type CourseKind, type InterviewContextAnswer, type MilestoneDisputeRequest, type PlacementAnswer, type PlacementDepth, type VaultFile } from "@mivra/protocol";
 import type { AppType } from "@mivra/server";
 import type { UIMessage } from "ai";
 import { hc, type InferResponseType } from "hono/client";
@@ -386,6 +386,30 @@ export const startCourse = (goal: string, kind: CourseKind = "lessons", placemen
       const body = (await res.json()) as { course: unknown; session: { id: string; title: string; updatedAt: string; courseId: string | null } };
       return { course: CourseView.parse(body.course), session: body.session };
     },
+  );
+
+/** Starts a learning roadmap for a broad goal (ADR-019); the server creates its session for the placement interview. */
+export const startRoadmap = (goal: string, placementDepth: RoadmapPlacementDepth = "quick") =>
+  request(
+    () => api.roadmaps.$post({ json: { goal, placementDepth } }),
+    async (res) => {
+      const body = (await res.json()) as { roadmap: unknown; session: Session };
+      return { roadmap: RoadmapView.parse(body.roadmap), session: body.session };
+    },
+  );
+
+/** The roadmap a session backs. */
+export const getRoadmap = (sessionId: string) =>
+  request(
+    () => api.sessions[":id"].roadmap.$get({ param: { id: sessionId } }),
+    async (res) => RoadmapView.parse(await res.json()),
+  );
+
+/** Sets or clears a node's assertion, or links or unlinks an existing course; answers with the whole roadmap. */
+export const updateRoadmapNode = (roadmapId: string, nodeId: string, patch: PatchRoadmapNode) =>
+  request(
+    () => api.roadmaps[":id"].nodes[":nodeId"].$patch({ param: { id: roadmapId, nodeId }, json: patch }),
+    async (res) => RoadmapView.parse(await res.json()),
   );
 
 export const getCourse = (sessionId: string) =>

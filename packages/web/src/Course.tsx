@@ -6,15 +6,15 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-import { attachLibraryDocument, createSessionTextDocument, getCourseMastery, startCourse, uploadDocument } from "./api.js";
+import { attachLibraryDocument, createSessionTextDocument, getCourseMastery, startCourse, startRoadmap, uploadDocument } from "./api.js";
 import { UsingChatGptPlan } from "./ChatGpt.js";
-import { FormatMenu, ModelPopover, PlacementMenu, SourceChips, SourcesPopover, placementTail, type PastedText, type SourceItem } from "./CoursePlan.js";
+import { FormatMenu, ModelPopover, type CourseFormat, PlacementMenu, SourceChips, SourcesPopover, placementTail, type PastedText, type SourceItem } from "./CoursePlan.js";
 import { MasteryGroups, hasMastery, recordEvidenceText } from "./Mastery.js";
 import { useModelPicker } from "./ModelPicker.js";
 import { EYEBROW } from "./paper.js";
 
 export interface StartedCourse {
-  session: { id: string; title: string; updatedAt: string; courseId: string | null };
+  session: { id: string; title: string; updatedAt: string; courseId: string | null; roadmapId?: string | null };
   goal: string;
   /** Documents uploaded or attached with the course, read before the first message is sent, which they're shown with. */
   documentIds: string[];
@@ -23,7 +23,8 @@ export interface StartedCourse {
 /** Unfinished course plan kept by the app while the learner opens another view (e.g. Memory). */
 export interface CoursePlanDraft {
   goal: string;
-  kind: CourseKind;
+  /** A course's kind, or a learning roadmap (ADR-019). */
+  kind: CourseFormat;
   depth: PlacementDepth;
   files: SourceItem[];
 }
@@ -62,7 +63,10 @@ export function StartCourseForm({
     };
   }, []);
   const [goal, setGoal] = useState(initial?.goal ?? "");
-  const [kind, setKind] = useState<CourseKind>(initial?.kind ?? "lessons");
+  const [kind, setKind] = useState<CourseFormat>(initial?.kind ?? "lessons");
+  const roadmap = kind === "roadmap";
+  // A roadmap's placement is domain-level: quick, thorough or skipped, never inherited.
+  const courseKind: CourseKind = roadmap ? "lessons" : kind;
   const [depth, setDepth] = useState<PlacementDepth>(initial?.depth ?? "quick");
   const [files, setFiles] = useState<SourceItem[]>(() =>
     initial?.files.map((f) => ({ ...f, status: "waiting", error: undefined, documentId: undefined })) ?? [],
@@ -153,7 +157,7 @@ export function StartCourseForm({
     setError(undefined);
     let course = created;
     if (!course) {
-      const result = await startCourse(text, kind, depth);
+      const result = roadmap ? await startRoadmap(text, depth === "inherit" ? "quick" : depth) : await startCourse(text, kind, depth);
       if (!mounted.current) return;
       if (!result.ok) {
         setBusy(false);
@@ -198,7 +202,7 @@ export function StartCourseForm({
           value={goal}
           onChange={(e) => setGoal(e.target.value)}
           maxLength={MAX_GOAL_CHARS}
-          placeholder="Calculus for machine learning"
+          placeholder={roadmap ? "Systems programming" : "Calculus for machine learning"}
           disabled={locked}
           autoFocus
           className={cn(
@@ -231,14 +235,15 @@ export function StartCourseForm({
         )}
       >
         <h3 id={`${goalId}-plan`} className={EYEBROW}>
-          Your course
+          {roadmap ? "Your roadmap" : "Your course"}
         </h3>
         <p className="font-heading text-foreground/90 text-[1.2rem] leading-[1.75] sm:text-[1.35rem]">
-          Mivra will teach this as <FormatMenu kind={kind} disabled={locked} onChange={setKind} />, starting with{" "}
-          <PlacementMenu depth={depth} kind={kind} disabled={locked} onChange={setDepth} />
-          {placementTail(depth, kind)}, built from{" "}
+          {roadmap ? "Mivra will plan this as " : "Mivra will teach this as "}
+          <FormatMenu kind={kind} disabled={locked} onChange={setKind} />
+          {roadmap ? " of course-sized steps" : ""}, starting with <PlacementMenu depth={depth} kind={courseKind} disabled={locked} onChange={setDepth} />
+          {placementTail(depth, courseKind)}, built from{" "}
           <SourcesPopover items={files} disabled={busy || recovering} onChooseFile={() => fileInput.current?.click()} onDropFiles={addFiles} onPickLibrary={addLibrarySource} onPasteText={addPastedText} />
-          , taught by <ModelPopover state={modelPicker} disabled={locked} />.
+          , {roadmap ? "planned by" : "taught by"} <ModelPopover state={modelPicker} disabled={locked} />.
         </p>
         <input
           ref={fileInput}
@@ -297,7 +302,7 @@ export function StartCourseForm({
           </div>
           <Button type="submit" className="h-10 px-5 max-sm:w-full sm:ml-auto" disabled={!hasGoal || busy || failed.length > 0}>
             {busy && <Spinner aria-hidden="true" />}
-            {busy ? (created ? "Reading files…" : "Starting…") : "Start course"}
+            {busy ? (created ? "Reading files…" : "Starting…") : roadmap ? "Start roadmap" : "Start course"}
             {!busy && <ArrowRight aria-hidden />}
           </Button>
         </div>

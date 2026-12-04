@@ -4,8 +4,8 @@ import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport, type UIMessage } from "ai";
 import type { ArtifactView, CourseLessonsView, CourseView, LessonView } from "@mivra/protocol";
 import { CHATGPT_USAGE_LIMIT_ERROR } from "@mivra/protocol";
-import { BarChart3, BookOpen, Brain, GraduationCap, KeyRound, Library, MessageSquare, MessagesSquare, Plus, Settings, SquarePlus, Waypoints } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
+import { BarChart3, BookOpen, Brain, ChevronRight, GraduationCap, KeyRound, Library, MessageSquare, MessagesSquare, Plus, Route, Settings, SquarePlus, Waypoints } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
 import { OPEN_SETTINGS, OPEN_USAGE, addToLesson, attachLibraryDocument, createSessionTextDocument, deleteSession, undoSyllabusChange, api, authHeaders, createSession, errorMessage, type Session, getCourse, getDueReviews, getProviderKeys, listCourseLessons, loadMessages, startLesson, token } from "./api.js";
 import { ArtifactPart } from "./artifacts/ArtifactPart.js";
 import { artifactData, artifactViewsIn, isReplyInProgress, mergeViews } from "./chat-artifacts.js";
@@ -26,12 +26,14 @@ import { UsagePanel } from "./UsagePanel.js";
 import { ChatGptWelcome, UsageLimitNotice } from "./ChatGpt.js";
 import { ThemeToggle } from "./ThemeToggle.js";
 import { useTheme, type ThemeChoice } from "./theme.js";
-import { groupSessions } from "./session-groups.js";
+import { RoadmapSession, type LinkableCourse } from "./Roadmap.js";
+import { autoExpandedRoadmaps, groupSessions, isRoadmapSession, sidebarEntries } from "./session-groups.js";
 import { DeleteSessionDialog, SessionMenu, SessionTitleEditor } from "./SessionActions.js";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Empty, EmptyHeader, EmptyTitle, EmptyDescription, EmptyMedia } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import {
@@ -43,9 +45,13 @@ import {
   SidebarHeader,
   SidebarInset,
   SidebarMenu,
+  SidebarMenuAction,
   SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarMenuSub,
+  SidebarMenuSubButton,
+  SidebarMenuSubItem,
   SidebarProvider,
   SidebarRail,
   SidebarTrigger,
@@ -155,7 +161,11 @@ export function App() {
   const [deleting, setDeleting] = useState<Session>();
   const deleted = (session: Session) => {
     setDeleting(undefined);
-    setSessions((prev) => prev.filter((s) => s.id !== session.id));
+    // A roadmap's courses are kept, detached from it (ADR-019): they move back into the chronological list.
+    const roadmapId = isRoadmapSession(session) ? session.roadmapId : undefined;
+    setSessions((prev) =>
+      prev.filter((s) => s.id !== session.id).map((s) => (roadmapId && s.roadmapId === roadmapId ? { ...s, roadmapId: null, roadmapNodeId: null } : s)),
+    );
     delete sessionDrafts.current[session.id];
     if (start?.sessionId === session.id) setStart(undefined);
     if (activeId === session.id) setPane({ kind: "start" });
@@ -266,6 +276,9 @@ export function App() {
             key={activeId}
             sessionId={activeId}
             course={Boolean(active?.courseId)}
+            roadmap={active ? isRoadmapSession(active) : false}
+            linkableCourses={sessions.flatMap((s) => (s.courseId && !s.roadmapNodeId ? [{ courseId: s.courseId, title: s.title, icon: s.icon }] : []))}
+            onOpenSession={(id) => showPane({ kind: "session", id })}
             start={start?.sessionId === activeId ? start : undefined}
             onStartUsed={() => setStart(undefined)}
             getDraft={() => sessionDrafts.current[activeId] ?? ""}
@@ -355,6 +368,26 @@ function SessionSidebar({
   const closeOnMobile = () => {
     if (isMobile) setOpenMobile(false);
   };
+  const select = (id: string) => {
+    onSelect(id);
+    closeOnMobile();
+  };
+  // Roadmaps group the courses linked to their nodes (ADR-019), placed by the latest activity across them.
+  const entries = useMemo(() => sidebarEntries(sessions), [sessions]);
+  const autoOpen = useMemo(() => autoExpandedRoadmaps(entries, activeId), [entries, activeId]);
+  // Groups the learner opened or closed by hand, by roadmap id; the rest follow `autoOpen`.
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  // Opening a course always shows it: its group drops any earlier choice to stay closed.
+  useEffect(() => {
+    const holder = entries.find((e) => e.kind === "roadmap" && e.courses.some((c) => c.id === activeId));
+    if (holder?.kind !== "roadmap") return;
+    setExpanded((prev) => {
+      if (prev[holder.roadmapId] !== false) return prev;
+      const next = { ...prev };
+      delete next[holder.roadmapId];
+      return next;
+    });
+  }, [activeId, entries]);
 
   return (
     <Sidebar collapsible="icon">
@@ -395,33 +428,95 @@ function SessionSidebar({
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
-        {groupSessions(sessions).map((group) => (
+        {groupSessions(entries).map((group) => (
           <SidebarGroup key={group.label}>
             <SidebarGroupLabel>{group.label}</SidebarGroupLabel>
             <SidebarMenu>
-              {group.sessions.map((s) => (
-                <SidebarMenuItem key={s.id}>
-                  {renamingId === s.id ? (
-                    <SessionTitleEditor session={s} onRenamed={onRenamed} onDone={() => doneRenaming(s.id)} />
-                  ) : (
-                    <>
-                      <SidebarMenuButton
-                        data-session-id={s.id}
-                        isActive={s.id === activeId}
-                        tooltip={s.title}
-                        onClick={() => {
-                          onSelect(s.id);
-                          closeOnMobile();
-                        }}
-                      >
-                        {s.courseId ? <CourseIcon icon={s.icon} aria-label="Course" /> : <MessageSquare />}
-                        <span>{s.title}</span>
-                      </SidebarMenuButton>
-                      <SessionMenu onRename={() => setRenamingId(s.id)} onDelete={() => onDelete(s)} />
-                    </>
-                  )}
-                </SidebarMenuItem>
-              ))}
+              {group.sessions.map((entry) => {
+                const s = entry.session;
+                if (entry.kind === "session") {
+                  return (
+                    <SidebarMenuItem key={s.id}>
+                      {renamingId === s.id ? (
+                        <SessionTitleEditor session={s} onRenamed={onRenamed} onDone={() => doneRenaming(s.id)} />
+                      ) : (
+                        <>
+                          <SidebarMenuButton data-session-id={s.id} isActive={s.id === activeId} tooltip={s.title} onClick={() => select(s.id)}>
+                            {s.courseId ? <CourseIcon icon={s.icon} aria-label="Course" /> : <MessageSquare />}
+                            <span>{s.title}</span>
+                          </SidebarMenuButton>
+                          <SessionMenu onRename={() => setRenamingId(s.id)} onDelete={() => onDelete(s)} />
+                        </>
+                      )}
+                    </SidebarMenuItem>
+                  );
+                }
+                const open = expanded[entry.roadmapId] ?? autoOpen.has(entry.roadmapId);
+                // A collapsed group still shows where the learner is.
+                const holdsActive = s.id === activeId || (!open && entry.courses.some((c) => c.id === activeId));
+                return (
+                  <Collapsible
+                    key={s.id}
+                    asChild
+                    open={open}
+                    onOpenChange={(next) => setExpanded((prev) => ({ ...prev, [entry.roadmapId]: next }))}
+                  >
+                    <SidebarMenuItem data-roadmap-id={entry.roadmapId}>
+                      {renamingId === s.id ? (
+                        <SessionTitleEditor session={s} onRenamed={onRenamed} onDone={() => doneRenaming(s.id)} />
+                      ) : (
+                        <>
+                          {/* Opens the roadmap page, also when the sidebar is collapsed to icons and its courses are hidden. */}
+                          <SidebarMenuButton
+                            data-session-id={s.id}
+                            isActive={holdsActive}
+                            tooltip={s.title}
+                            className="group-has-data-[sidebar=menu-action]/menu-item:pr-14"
+                            onClick={() => select(s.id)}
+                          >
+                            <Route aria-label="Roadmap" />
+                            <span>{s.title}</span>
+                          </SidebarMenuButton>
+                          {entry.courses.length > 0 && (
+                            <CollapsibleTrigger asChild>
+                              <SidebarMenuAction
+                                className="right-7 data-[state=open]:rotate-90"
+                                aria-label={`${open ? "Hide" : "Show"} courses in ${s.title}`}
+                              >
+                                <ChevronRight />
+                              </SidebarMenuAction>
+                            </CollapsibleTrigger>
+                          )}
+                          <SessionMenu onRename={() => setRenamingId(s.id)} onDelete={() => onDelete(s)} />
+                        </>
+                      )}
+                      {entry.courses.length > 0 && (
+                        <CollapsibleContent>
+                          <SidebarMenuSub aria-label={`Courses in ${s.title}`}>
+                            {entry.courses.map((c) => (
+                              <SidebarMenuSubItem key={c.id}>
+                                {renamingId === c.id ? (
+                                  <SessionTitleEditor session={c} onRenamed={onRenamed} onDone={() => doneRenaming(c.id)} />
+                                ) : (
+                                  <>
+                                    <SidebarMenuSubButton asChild isActive={c.id === activeId}>
+                                      <button type="button" data-session-id={c.id} className="w-full pr-7 text-left" onClick={() => select(c.id)}>
+                                        <CourseIcon icon={c.icon} aria-label="Course" />
+                                        <span>{c.title}</span>
+                                      </button>
+                                    </SidebarMenuSubButton>
+                                    <SessionMenu sub onRename={() => setRenamingId(c.id)} onDelete={() => onDelete(c)} />
+                                  </>
+                                )}
+                              </SidebarMenuSubItem>
+                            ))}
+                          </SidebarMenuSub>
+                        </CollapsibleContent>
+                      )}
+                    </SidebarMenuItem>
+                  </Collapsible>
+                );
+              })}
             </SidebarMenu>
           </SidebarGroup>
         ))}
@@ -560,7 +655,24 @@ interface SessionProps {
   placeholder?: string;
 }
 
-function SessionView({ course, ...props }: SessionProps & { course: boolean }) {
+function SessionView({
+  course,
+  roadmap,
+  linkableCourses,
+  onOpenSession,
+  ...props
+}: SessionProps & { course: boolean; roadmap: boolean; linkableCourses: LinkableCourse[]; onOpenSession: (id: string) => void }) {
+  if (roadmap) {
+    return (
+      <RoadmapSession
+        sessionId={props.sessionId}
+        courses={linkableCourses}
+        onChanged={props.onReply}
+        onOpenSession={onOpenSession}
+        renderChat={(options) => <SessionLoader {...props} {...options} />}
+      />
+    );
+  }
   return course ? <CourseSession {...props} /> : <SessionLoader {...props} />;
 }
 
