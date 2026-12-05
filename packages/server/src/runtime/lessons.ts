@@ -120,6 +120,7 @@ export function lessonView(lesson: LessonRow, { store, lessons, registry }: Pick
     // Only messages that name a fix are shown; others can hold provider detail, which stays on the server.
     error: lesson.status === "failed" ? (lesson.errorAction ? lesson.error : null) ?? "The lesson stopped before it was finished." : null,
     errorAction: lesson.status === "failed" ? lesson.errorAction : null,
+    model: store.latestRun(lesson.sessionId)?.model ?? null,
     createdAt: lesson.createdAt.toISOString(),
     finishedAt: lesson.finishedAt?.toISOString() ?? null,
   };
@@ -198,7 +199,7 @@ export function lessonResults(lesson: LessonRow, { store, lessons, registry }: P
 
 /** Changes whenever what the learner would see does, so a waiting client knows to update. */
 export const lessonRevision = (view: LessonView) =>
-  [view.status, view.version, view.outline ? 1 : 0, view.sections.length, view.checks.answered, view.syllabusVersion, repeatedChecks(view)].join(":");
+  [view.status, view.version, view.outline ? 1 : 0, view.sections.length, view.checks.answered, view.syllabusVersion, view.model ?? "", repeatedChecks(view)].join(":");
 
 /**
  * Changes with each new result of a repeatable check (a milestone's `mivra check`), which replaces the last one, with
@@ -482,6 +483,7 @@ export function createLessonGenerator({ store, lessons, registry, model, models,
       const imported = notes && lessonNoteContext(notes, topic ?? { title: lesson.topicTitle }, knowledge);
       const documents = courseDocumentContext(lesson, topic);
       runId = store.startRun(session, message, selection);
+      changed(lesson.id);
       let streamError: unknown;
       const result = streamText({
         model: typeof languageModel === "string" ? languageModel : wrapLanguageModel({

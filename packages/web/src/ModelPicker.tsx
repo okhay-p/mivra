@@ -1,6 +1,7 @@
 import { Check, ChevronsUpDown, Star } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  MODEL_CHANGED,
   PROVIDERS_CHANGED,
   getModelPicker,
   selectModel,
@@ -130,6 +131,9 @@ export function useModelPicker() {
   // Starts from the last one loaded and refreshes at once, so the controls don't move when it arrives.
   const [view, setView] = useState<ModelPickerView | undefined>(cachedPicker);
   const [error, setError] = useState<string>();
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const requestSeq = useRef(0);
   useEffect(() => {
     if (!view) return;
     try {
@@ -141,7 +145,9 @@ export function useModelPicker() {
   }, [view]);
 
   const refresh = useCallback(async () => {
+    const seq = ++requestSeq.current;
     const result = await getModelPicker();
+    if (seq !== requestSeq.current) return;
     if (result.ok) {
       setView(result.value);
       setError(undefined);
@@ -151,8 +157,24 @@ export function useModelPicker() {
     void refresh();
     // A key saved or removed in settings changes which models are listed, and maybe the default.
     const reload = () => void refresh();
+    // Another mounted picker (composer, course form, or Settings) changed the main model.
+    const sync = (event: Event) => {
+      const next = (event as CustomEvent<ModelSelection | undefined>).detail;
+      if (!next || !viewRef.current) return void refresh();
+      requestSeq.current++;
+      setError(undefined);
+      setView((prev) => {
+        if (!prev) return prev;
+        if (prev.current.model === next.model && prev.current.effort === next.effort && !prev.unavailable) return prev;
+        return { ...prev, current: next, unavailable: null };
+      });
+    };
     window.addEventListener(PROVIDERS_CHANGED, reload);
-    return () => window.removeEventListener(PROVIDERS_CHANGED, reload);
+    window.addEventListener(MODEL_CHANGED, sync);
+    return () => {
+      window.removeEventListener(PROVIDERS_CHANGED, reload);
+      window.removeEventListener(MODEL_CHANGED, sync);
+    };
   }, [refresh]);
 
   const choose = useCallback(
@@ -161,7 +183,9 @@ export function useModelPicker() {
       const result = await selectModel(selection);
       if (!result.ok) return setError(result.error);
       // The server accepted it, so it's one that can run.
+      requestSeq.current++;
       setView((prev) => (prev ? { ...prev, current: result.value, unavailable: null } : prev));
+      window.dispatchEvent(new CustomEvent<ModelSelection>(MODEL_CHANGED, { detail: result.value }));
     },
     [],
   );
@@ -372,7 +396,7 @@ export function ModelPicker({
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" disabled={disabled}
-              aria-label={`${main ? "Reasoning effort" : `${label} reasoning effort`}: ${view.current.effort ? EFFORT_LABELS[view.current.effort] : "the model's default"}. Change effort`}>
+              aria-label={`${label === "Model" ? "Reasoning effort" : `${label} reasoning effort`}: ${view.current.effort ? EFFORT_LABELS[view.current.effort] : "the model's default"}. Change effort`}>
               {view.current.effort ? EFFORT_LABELS[view.current.effort] : "Default effort"}
               <ChevronsUpDown aria-hidden />
             </Button>

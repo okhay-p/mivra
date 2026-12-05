@@ -604,7 +604,7 @@ const listModels = createRoute({
 const selectModel = createRoute({
   method: "put",
   path: "/settings/model",
-  description: "Choose the main model and reasoning effort for every later run: chat, syllabus, and lessons unless their task is overridden (`/settings/tasks`). A null effort uses the model's default. A run already streaming keeps its model.",
+  description: "Choose the main model and reasoning effort for every later run: chat, syllabus, and background tasks unless overridden (`/settings/tasks`). A null effort uses the model's default. A run already streaming keeps its model.",
   request: { body: { content: { "application/json": { schema: SelectionInput } } } },
   responses: {
     200: { description: "The saved selection", content: { "application/json": { schema: Selection } } },
@@ -626,7 +626,7 @@ const TaskParams = z.object({ task: z.enum(modelTasks) });
 const listModelTasks = createRoute({
   method: "get",
   path: "/settings/tasks",
-  description: "Background tasks' models (ADR-012, option D): each uses the main model unless overridden. Only lesson generation can be overridden; chat and syllabus generation always use the main model.",
+  description: "Background tasks' models (ADR-012, option D): each uses the main model unless overridden. Lesson generation (`lesson`), reading imported notes (`notes`) and code reviews (`review`) can be overridden; chat and syllabus generation always use the main model.",
   responses: { 200: { description: "Each task's model", content: { "application/json": { schema: z.object({ tasks: z.array(ModelTaskView) }) } } } },
 });
 
@@ -1658,6 +1658,11 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
     const override = models.override(task);
     return { id: task, override, effective: override ?? models.current(), unavailable: override ? await taskProblem(override) : null };
   };
+  const taskErrorCopy: Record<ModelTask, { forWhat: string; modelLabel: string }> = {
+    lesson: { forWhat: "lessons", modelLabel: "lesson model" },
+    notes: { forWhat: "reading imported notes", modelLabel: "note-reading model" },
+    review: { forWhat: "code reviews", modelLabel: "code review model" },
+  };
   const runModels = {
     forRun: () => withEndpoint(models.forRun()),
     /**
@@ -1669,8 +1674,9 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
       if (!override) return runModels.forRun();
       const problem = await taskProblem(override);
       if (problem) {
+        const { forWhat, modelLabel } = taskErrorCopy[task];
         throw new TaskModelError(
-          `The model chosen for lessons in Settings (${override.model}) can't be used: ${problem} Choose another lesson model under Settings → Models, or set it back to Use main model.`,
+          `The model chosen for ${forWhat} in Settings (${override.model}) can't be used: ${problem} Choose another ${modelLabel} under Settings → Models, or set it back to Use main model.`,
         );
       }
       return withEndpoint(override);

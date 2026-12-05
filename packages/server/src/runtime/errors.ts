@@ -2,6 +2,7 @@ import { APICallError, LoadAPIKeyError, NoSuchModelError, RetryError, StreamProv
 import { CHATGPT_USAGE_LIMIT_ERROR } from "@mivra/protocol";
 import { ChatGptError, errorCode } from "../chatgpt/oauth.js";
 import { CustomProviderError } from "../models/custom-providers.js";
+import { TaskModelError } from "../models/selection.js";
 
 /** Full error detail. Server-side only: stored in runs.error, never sent to a client. */
 export function errorText(error: unknown): string {
@@ -66,6 +67,8 @@ export function publicErrorText(error: unknown): string {
   if (error instanceof ChatGptError) return error.message;
   // So do custom providers' configuration errors, such as a removed provider (issue #69).
   if (error instanceof CustomProviderError) return error.message;
+  // So do task model overrides that can't run (ADR-012, option D).
+  if (error instanceof TaskModelError) return error.message;
   const code = openAiErrorCode(error);
   if (code && code in CHATGPT_ERRORS) return CHATGPT_ERRORS[code]!;
   // Configuration problems the learner can fix.

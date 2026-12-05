@@ -2,7 +2,7 @@ import { RecordFromNotesInput, type DistillationView } from "@mivra/protocol";
 import { randomUUID } from "node:crypto";
 import { stepCountIs, streamText, tool, wrapLanguageModel, type LanguageModel, type ModelMessage } from "ai";
 import { callOptionsFor, type ModelSelection } from "../model.js";
-import type { ModelSettings } from "../models/selection.js";
+import type { ModelTask } from "../models/selection.js";
 import { DISTIL_INSTRUCTIONS, distilPrompt, groupNotes, validateProposal, type NoteGroup } from "../notes/distil.js";
 import { resolveGraph, yieldToEventLoop } from "../notes/vault-import.js";
 import type { KnowledgeStore } from "../store/knowledge-store.js";
@@ -21,8 +21,8 @@ export interface DistillerDeps {
   notes: NoteStore;
   knowledge: KnowledgeStore;
   model: (selection: ModelSelection) => LanguageModel;
-  /** Distilling uses the app-wide model, as chat and lessons do (ADR-012). */
-  models: Pick<ModelSettings, "forRun">;
+  /** The note-reading model (ADR-012): the main selection unless overridden in Settings (`notes` task). */
+  models: { forTask(task: ModelTask): Promise<ModelSelection> };
   /** Records each model call's token usage as background note reading (issue #70), with no session. */
   usage?: Pick<UsageTracker, "middleware">;
 }
@@ -56,13 +56,18 @@ export function createDistiller({ notes, knowledge, model, models, usage }: Dist
    * Reads one group of notes. True once record_from_notes saved what they yielded (even nothing), and the notes are
    * marked distilled; false if the model never recorded, after one call to correct itself, and the notes stay waiting.
    */
-  async function distilGroup(group: NoteGroup, { tags, other }: RunContext, signal: AbortSignal, job: Job): Promise<boolean> {
+  async function distilGroup(
+    group: NoteGroup,
+    { tags, other }: RunContext,
+    selection: ModelSelection,
+    languageModel: LanguageModel,
+    signal: AbortSignal,
+    job: Job,
+  ): Promise<boolean> {
     const nodes = knowledge.conceptNodes();
     const existing = [...new Set([...nodes.map((n) => n.name), ...other])];
     const { text, refs } = distilPrompt(group, { existing, tags });
     const read = new Map(group.notes.map((n) => [n.id, n.hash]));
-    const selection = models.forRun();
-    const languageModel = model(selection);
     // One usage run per group: its recording call and any correcting call.
     const wrapped = usage && typeof languageModel !== "string"
       ? wrapLanguageModel({ model: languageModel, middleware: usage.middleware({ kind: "distillation", selection, runId: randomUUID() }) })
@@ -129,6 +134,10 @@ export function createDistiller({ notes, knowledge, model, models, usage }: Dist
       // Reading a large import's notes and links takes a while; each step lets other requests through after it.
       const pending = knowledge.pendingNotes(importId);
       if (pending.length === 0) return;
+      // Read once: the whole job uses this model and effort, whatever changes in Settings meanwhile (ADR-012).
+      const selection = await models.forTask("notes");
+      if (controller.signal.aborted) return;
+      const languageModel = model(selection);
       await yieldToEventLoop();
       const graph = resolveGraph(notes.importGraph(importId));
       const links = graph.links.flatMap((l) => (l.to ? [{ from: l.from, to: l.to }] : []));
@@ -144,7 +153,7 @@ export function createDistiller({ notes, knowledge, model, models, usage }: Dist
         await yieldToEventLoop();
         if (controller.signal.aborted) return;
         // A group the model didn't record stays waiting, and the run goes on: the next group may well work.
-        if (await distilGroup(group, context, controller.signal, job)) job.groupsDone++;
+        if (await distilGroup(group, context, selection, languageModel, controller.signal, job)) job.groupsDone++;
         else if (!controller.signal.aborted) unrecorded++;
       }
       if (unrecorded > 0) {

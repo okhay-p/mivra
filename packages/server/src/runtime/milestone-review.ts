@@ -12,7 +12,7 @@ import {
 import { stepCountIs, streamText, tool, wrapLanguageModel, type LanguageModel, type ModelMessage } from "ai";
 import type { ZodType } from "zod";
 import { callOptionsFor, type ModelSelection } from "../model.js";
-import type { ModelSettings } from "../models/selection.js";
+import type { ModelTask } from "../models/selection.js";
 import type { UsageTracker } from "../usage/tracker.js";
 
 /**
@@ -26,7 +26,8 @@ import type { UsageTracker } from "../usage/tracker.js";
 
 export interface ReviewerDeps {
   model: (selection: ModelSelection) => LanguageModel;
-  models: Pick<ModelSettings, "forRun">;
+  /** The code review model (ADR-012): the main selection unless overridden in Settings (`review` task). */
+  models: { forTask(task: ModelTask): Promise<ModelSelection> };
   usage?: Pick<UsageTracker, "middleware">;
 }
 
@@ -123,7 +124,7 @@ async function callForTool<I, T>(
     signal?: AbortSignal;
   },
 ): Promise<{ value: T; model: string } | undefined> {
-  const selection = models.forRun();
+  const selection = await models.forTask("review");
   const languageModel = model(selection);
   const wrapped =
     usage && typeof languageModel !== "string"
