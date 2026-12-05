@@ -61,7 +61,8 @@ export function useLesson(lessonId: string) {
  */
 function useLessonModel(lesson: LessonView | undefined) {
   const picker = useModelPicker();
-  const recorded = lesson?.model ?? null;
+  // A failed lesson is carried on by the lesson model as it is now, not the one that wrote its earlier sections.
+  const recorded = lesson?.status === "failed" ? null : (lesson?.model ?? null);
   const needsTask = Boolean(lesson && !recorded);
   const [taskModel, setTaskModel] = useState<string>();
 
@@ -223,12 +224,12 @@ export function LessonPage({
   const changeable = lesson.status === "ready";
   const changed = new Set(lesson.changedSectionIds);
   const pending = lesson.outline ? lesson.outline.sections.slice(lesson.sections.length) : [];
-  const modelLine = lesson.model
-    ? generating
-      ? `Writing with ${lessonModel}`
-      : `Written by ${lessonModel}`
-    : lesson.status === "failed"
-      ? `Lesson model: ${lessonModel}`
+  const modelLine = lesson.status === "failed"
+    ? `Lesson model: ${lessonModel}`
+    : lesson.model
+      ? generating
+        ? `Writing with ${lessonModel}`
+        : `Written by ${lessonModel}`
       : `Will be written by ${lessonModel}`;
   const run = async (action: () => Promise<{ ok: true; value: { lesson: LessonView; revision: string } } | { ok: false; error: string }>) => {
     setBusy(true);

@@ -152,6 +152,9 @@ describe("LessonPage", () => {
     expect(await screen.findByText("The lesson stopped before it was finished.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Continue writing" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Lesson model settings" })).toBeNull();
+    // Carrying on uses the lesson model as it is now, not the one the stopped attempt ran on.
+    expect(await screen.findByText("Lesson model: Cheap")).toBeTruthy();
+    expect(screen.queryByText(/Written by/)).toBeNull();
   });
 
   it("links to Settings when the lesson model chosen there can't be used", async () => {

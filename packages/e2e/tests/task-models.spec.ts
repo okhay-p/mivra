@@ -30,7 +30,9 @@ test("Settings changes the main model in sync with the composer, and overrides t
   await expect(notesRow).toContainText("Follows the main model, now Thinker");
   await expect(reviewRow).toContainText("Follows the main model, now Thinker");
 
-  await page.keyboard.press("Escape");
+  // The Close button, not Escape: on a fast runner an Escape can reach the model list while it's still closing.
+  await expect(page.getByRole("option")).toHaveCount(0);
+  await panel.getByRole("button", { name: "Close" }).click();
   await expect(panel).toBeHidden();
   await expect(composerPicker).toHaveAccessibleName("Model: Thinker. Change model");
 

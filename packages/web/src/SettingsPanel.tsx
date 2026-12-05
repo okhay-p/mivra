@@ -19,7 +19,7 @@ const TASKS: Record<ModelTaskId, { title: string; label: string; description: st
   review: {
     title: "Code reviews",
     label: "Code review model",
-    description: "Reviews your project milestones and decides whether they pass.",
+    description: "Reviews your project milestones, decides whether they pass, and settles disputes about a review or a test case.",
     note: "A weaker model grades less reliably.",
   },
 };
