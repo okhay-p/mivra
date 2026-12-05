@@ -123,6 +123,8 @@ export const LessonView = z
     error: z.string().nullable(),
     /** A failure the learner fixes elsewhere: "lesson-model" means the lesson model chosen in Settings can't be used. */
     errorAction: z.enum(["lesson-model"]).nullable(),
+    /** The model that wrote (or is writing) this lesson, recorded on its run; null before any run starts. */
+    model: z.string().nullable(),
     createdAt: z.string().datetime(),
     finishedAt: z.string().datetime().nullable(),
   })

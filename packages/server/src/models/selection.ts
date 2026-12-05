@@ -60,7 +60,7 @@ const KEYS = { current: "model.current", recent: "model.recent", pinned: "model.
  * uses the main model until overridden. Only tasks that exist are listed: syllabus generation runs inside a chat
  * turn, so it always uses the main model.
  */
-export const modelTasks = ["lesson"] as const;
+export const modelTasks = ["lesson", "notes", "review"] as const;
 export type ModelTask = (typeof modelTasks)[number];
 const taskKey = (task: ModelTask) => `model.task.${task}`;
 

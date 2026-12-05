@@ -19,8 +19,14 @@ async function startFirstLesson(page: Page, word: string) {
 
 test("the sidebar stops spinning once a lesson is written, without a reload", async ({ page, request }) => {
   const entry = await startFirstLesson(page, "lessonhold");
+  const article = page.getByRole("article");
+  await expect(article.locator("[data-lesson-model]")).toContainText("Writing with scripted");
   await request.post("/e2e/release");
   await expect(page.getByRole("article", { name: "What a limit is" }).getByRole("button", { name: "Finish lesson" })).toBeVisible();
+  await expect(article.locator("[data-lesson-model]")).toContainText("Written by scripted");
+  await article.getByRole("button", { name: "Model settings" }).click();
+  await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+  await page.keyboard.press("Escape");
   await expect(entry.locator(".animate-spin")).toHaveCount(0);
   await expect(entry).toHaveAccessibleName("1. Limits (started)");
 });

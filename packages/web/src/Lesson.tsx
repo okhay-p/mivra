@@ -7,11 +7,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import { OPEN_SETTINGS, finishLesson, getLesson, retryLesson } from "./api.js";
+import { MODEL_CHANGED, MODEL_TASKS_CHANGED, OPEN_SETTINGS, PROVIDERS_CHANGED, finishLesson, getLesson, getModelTasks, retryLesson, type ModelTaskView } from "./api.js";
 import { ArtifactPart } from "./artifacts/ArtifactPart.js";
 import { MilestoneCourseContext, MilestonePracticeContext } from "./artifacts/ProjectMilestone.js";
 import { mergeViews } from "./chat-artifacts.js";
 import { MathText } from "./MathText.js";
+import { modelLabel, useModelPicker } from "./ModelPicker.js";
 
 /**
  * Follows a lesson on the server: loads it, then keeps asking for the next change, which the server
@@ -52,6 +53,52 @@ export function useLesson(lessonId: string) {
   }, [lessonId, apply]);
 
   return { lesson, error, apply };
+}
+
+/**
+ * The model label for a lesson's header: the model recorded on its run once generation has started,
+ * or the lesson task's effective model from Settings before any run exists.
+ */
+function useLessonModel(lesson: LessonView | undefined) {
+  const picker = useModelPicker();
+  // A failed lesson is carried on by the lesson model as it is now, not the one that wrote its earlier sections.
+  const recorded = lesson?.status === "failed" ? null : (lesson?.model ?? null);
+  const needsTask = Boolean(lesson && !recorded);
+  const [taskModel, setTaskModel] = useState<string>();
+
+  useEffect(() => {
+    if (!needsTask) return;
+    let stale = false;
+    let seq = 0;
+    const load = () => {
+      const id = ++seq;
+      void getModelTasks().then((result) => {
+        if (stale || id !== seq || !result.ok) return;
+        const task = result.value.find((t) => t.id === "lesson");
+        if (task) setTaskModel(task.effective.model);
+      });
+    };
+    const onTask = (event: Event) => {
+      const task = (event as CustomEvent<ModelTaskView | undefined>).detail;
+      if (!task) return load();
+      if (task.id !== "lesson") return;
+      seq++;
+      setTaskModel(task.effective.model);
+    };
+    load();
+    window.addEventListener(MODEL_CHANGED, load);
+    window.addEventListener(MODEL_TASKS_CHANGED, onTask);
+    window.addEventListener(PROVIDERS_CHANGED, load);
+    return () => {
+      stale = true;
+      window.removeEventListener(MODEL_CHANGED, load);
+      window.removeEventListener(MODEL_TASKS_CHANGED, onTask);
+      window.removeEventListener(PROVIDERS_CHANGED, load);
+    };
+  }, [needsTask]);
+
+  const id = recorded || taskModel;
+  return id ? modelLabel(id, picker.view?.models, picker.view?.providers) : undefined;
 }
 
 /** How the topic list announces a lesson's state to a screen reader. */
@@ -152,6 +199,7 @@ export function LessonPage({
   onStartNext: (topicId: string) => Promise<void>;
 }) {
   const { lesson, error, apply } = useLesson(lessonId);
+  const lessonModel = useLessonModel(lesson);
   const [updatedViews, setUpdatedViews] = useState<Record<string, ArtifactView>>({});
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string>();
@@ -176,6 +224,13 @@ export function LessonPage({
   const changeable = lesson.status === "ready";
   const changed = new Set(lesson.changedSectionIds);
   const pending = lesson.outline ? lesson.outline.sections.slice(lesson.sections.length) : [];
+  const modelLine = lesson.status === "failed"
+    ? `Lesson model: ${lessonModel}`
+    : lesson.model
+      ? generating
+        ? `Writing with ${lessonModel}`
+        : `Written by ${lessonModel}`
+      : `Will be written by ${lessonModel}`;
   const run = async (action: () => Promise<{ ok: true; value: { lesson: LessonView; revision: string } } | { ok: false; error: string }>) => {
     setBusy(true);
     setActionError(undefined);
@@ -195,6 +250,21 @@ export function LessonPage({
         <h2 id="lesson-title" className="font-heading text-2xl font-semibold">
           {lesson.outline?.title ?? lesson.topicTitle}
         </h2>
+        {lessonModel && (
+          <p className="text-muted-foreground flex flex-wrap items-center gap-x-1.5 text-xs" data-lesson-model>
+            <span>{modelLine}</span>
+            <span aria-hidden="true">·</span>
+            <Button
+              type="button"
+              variant="link"
+              size="xs"
+              className="text-muted-foreground hover:text-foreground h-auto p-0 text-xs font-normal"
+              onClick={() => window.dispatchEvent(new Event(OPEN_SETTINGS))}
+            >
+              Model settings
+            </Button>
+          </p>
+        )}
         {lesson.status === "finished" && <p className="text-muted-foreground text-sm">Finished. This lesson won't change.</p>}
         {lesson.changeReason && lesson.version && lesson.version > 1 && (
           <p className="text-muted-foreground text-sm" role="status">

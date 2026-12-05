@@ -193,6 +193,41 @@ describe("ModelPicker", () => {
     // The selection didn't change.
     expect(screen.getByRole("button", { name: "Model: Claude Sonnet 5.5. Change model" })).toBeTruthy();
   });
+
+  it("keeps multiple mounted pickers in sync via MODEL_CHANGED without refetching", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (init?.method === "PUT" || (input instanceof Request && input.method === "PUT")) {
+        const body = JSON.parse(String(init?.body ?? (await (input as Request).text())));
+        return json(body);
+      }
+      return json(picker({ current: { model: sonnet.id, effort: "high" } }));
+    });
+    function Pair() {
+      return (
+        <>
+          <div data-testid="first"><ModelPicker state={useModelPicker()} label="Model" /></div>
+          <div data-testid="second"><ModelPicker state={useModelPicker()} label="Main model" /></div>
+        </>
+      );
+    }
+    render(<Pair />);
+    const first = screen.getByTestId("first");
+    const second = screen.getByTestId("second");
+    await within(first).findByRole("button", { name: "Model: Claude Sonnet 5.5. Change model" });
+    await within(second).findByRole("button", { name: "Main model: Claude Sonnet 5.5. Change model" });
+    const getsBefore = fetchSpy.mock.calls.filter(([u, init]) => String(u instanceof Request ? u.url : u).includes("/api/models") && (init?.method ?? "GET") === "GET").length;
+
+    // Opening the popover refreshes once; choosing saves and syncs the other picker with zero extra GETs.
+    fireEvent.click(within(second).getByRole("button", { name: "Main model: Claude Sonnet 5.5. Change model" }));
+    fireEvent.click(await screen.findByRole("option", { name: /Gemini 3.8 Flash/ }));
+
+    await within(second).findByRole("button", { name: "Main model: Gemini 3.8 Flash. Change model" });
+    await within(first).findByRole("button", { name: "Model: Gemini 3.8 Flash. Change model" });
+    const getsAfter = fetchSpy.mock.calls.filter(([u, init]) => String(u instanceof Request ? u.url : u).includes("/api/models") && (init?.method ?? "GET") === "GET").length;
+    // Only the single refresh on popover open — neither picker refetched on MODEL_CHANGED.
+    expect(getsAfter - getsBefore).toBe(1);
+  });
 });
 
 describe("cachedPicker", () => {

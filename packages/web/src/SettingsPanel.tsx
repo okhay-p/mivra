@@ -4,16 +4,27 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
-import { OPEN_USAGE, getModelTasks, resetModelTask, setModelTask, type ModelSelection, type ModelTaskId, type ModelTaskView } from "./api.js";
+import { MODEL_CHANGED, OPEN_USAGE, PROVIDERS_CHANGED, getModelTasks, resetModelTask, setModelTask, type ModelSelection, type ModelTaskId, type ModelTaskView } from "./api.js";
 import { ConnectCli } from "./ConnectCli.js";
 import { ModelPicker, modelLabel, useModelPicker, type ModelPickerState } from "./ModelPicker.js";
 
 /** What each overridable task does, as Settings describes it. */
-const TASKS: Record<ModelTaskId, { title: string; label: string; description: string }> = {
+const TASKS: Record<ModelTaskId, { title: string; label: string; description: string; note?: string }> = {
   lesson: { title: "Lesson generation", label: "Lesson model", description: "Writes each lesson's outline and sections in the background." },
+  notes: {
+    title: "Reading imported notes",
+    label: "Note-reading model",
+    description: "Reads notes you import and records the concepts and memories they cover. A cheaper model usually works well here.",
+  },
+  review: {
+    title: "Code reviews",
+    label: "Code review model",
+    description: "Reviews your project milestones, decides whether they pass, and settles disputes about a review or a test case.",
+    note: "A weaker model grades less reliably.",
+  },
 };
 
-/** App-wide settings. Its Models section sets background tasks' models apart from the main one (issue #71). */
+/** App-wide settings. Its Models section sets the main model and background tasks' overrides (issue #71). */
 export function SettingsPanel({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -28,7 +39,7 @@ export function SettingsPanel({ open, onOpenChange }: { open: boolean; onOpenCha
       >
         <SheetHeader>
           <SheetTitle className="font-heading">Settings</SheetTitle>
-          <SheetDescription>Settings apply from the next reply or lesson; anything already being written keeps its model.</SheetDescription>
+          <SheetDescription>Settings apply from the next reply, lesson or background job; anything already running keeps its model.</SheetDescription>
         </SheetHeader>
         {open && <ModelsSection />}
         {open && (
@@ -57,13 +68,32 @@ function ModelsSection() {
 
   useEffect(() => {
     let stale = false;
-    void getModelTasks().then((result) => {
-      if (stale) return;
-      if (result.ok) setTasks(result.value);
-      else setError(result.error);
-    });
+    let loaded = false;
+    let seq = 0;
+    const load = () => {
+      const id = ++seq;
+      void getModelTasks().then((result) => {
+        if (stale || id !== seq) return;
+        if (result.ok) {
+          loaded = true;
+          setTasks(result.value);
+          setError(undefined);
+        } else setError(result.error);
+      });
+    };
+    const syncMain = (event: Event) => {
+      const next = (event as CustomEvent<ModelSelection | undefined>).detail;
+      if (!next || !loaded) return load();
+      seq++;
+      setTasks((prev) => prev?.map((t) => (t.override ? t : { ...t, effective: next })));
+    };
+    load();
+    window.addEventListener(MODEL_CHANGED, syncMain);
+    window.addEventListener(PROVIDERS_CHANGED, load);
     return () => {
       stale = true;
+      window.removeEventListener(MODEL_CHANGED, syncMain);
+      window.removeEventListener(PROVIDERS_CHANGED, load);
     };
   }, []);
 
@@ -74,15 +104,34 @@ function ModelsSection() {
       <div className="flex flex-col gap-1">
         <h3 id="settings-models" className="font-heading text-base font-medium">Models</h3>
         <p className="text-muted-foreground text-sm">
-          The picker under the message box sets the main model, which chat and new syllabuses always use. A task uses the main model too, and follows it when it
-          changes, unless you choose one for it here.
+          Choose the main model here or in the picker under the message box. Background tasks follow it unless you give them their own model below.
         </p>
       </div>
+      <MainModelRow picker={picker} />
       {error && <p className="text-destructive text-sm" role="alert">{error}</p>}
       {/* The tasks are known up front, so each takes its row's place while loading and the sections below stay put. */}
       {!tasks && !error && (Object.keys(TASKS) as ModelTaskId[]).map((id) => <TaskRowLoading key={id} id={id} />)}
       {tasks?.map((task) => <TaskRow key={task.id} task={task} picker={picker} onChange={replace} />)}
     </section>
+  );
+}
+
+/** The app-wide main model, kept in sync with the picker under the chat composer. */
+function MainModelRow({ picker }: { picker: ModelPickerState }) {
+  return (
+    <div role="group" aria-labelledby="model-main" className="flex flex-col gap-2 rounded-md border p-3">
+      <h4 id="model-main" className="text-sm font-medium">Main model</h4>
+      <p className="text-muted-foreground text-sm">
+        Used for chat, new courses and syllabuses, and any task left on "Uses main model".
+      </p>
+      {picker.view ? (
+        <ModelPicker state={picker} label="Main model" />
+      ) : picker.error ? (
+        <p className="text-destructive text-sm" role="alert">{picker.error}</p>
+      ) : (
+        <Skeleton className="h-9 w-48" />
+      )}
+    </div>
   );
 }
 
@@ -103,7 +152,7 @@ function TaskRowLoading({ id }: { id: ModelTaskId }) {
 }
 
 function TaskRow({ task, picker, onChange }: { task: ModelTaskView; picker: ModelPickerState; onChange: (task: ModelTaskView) => void }) {
-  const { title, label, description } = TASKS[task.id];
+  const { title, label, description, note } = TASKS[task.id];
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const view = picker.view;
@@ -125,6 +174,7 @@ function TaskRow({ task, picker, onChange }: { task: ModelTaskView; picker: Mode
         <Badge variant={task.override ? "default" : "secondary"}>{task.override ? "Own model" : "Uses main model"}</Badge>
       </div>
       <p className="text-muted-foreground text-sm">{description}</p>
+      {note && <p className="text-muted-foreground text-xs">{note}</p>}
       {task.override ? (
         <p className="text-sm">Always uses the model below, whatever the main model is.</p>
       ) : (

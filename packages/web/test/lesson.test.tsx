@@ -1,10 +1,25 @@
 import type { LessonView } from "@mivra/protocol";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { MODEL_TASKS_CHANGED, type ModelPickerView, type ModelTaskView } from "../src/api.js";
 import { LessonPage, TopicList } from "../src/Lesson.js";
 import { question } from "./fixtures.js";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+const pickerView: ModelPickerView = {
+  current: { model: "openrouter:vendor/main", effort: null },
+  recent: [],
+  pinned: [],
+  suggested: [],
+  models: [
+    { id: "openrouter:vendor/main", name: "Vendor: Main", contextLength: 1000, price: null, reasoning: null },
+    { id: "openrouter:vendor/cheap", name: "Vendor: Cheap", contextLength: 1000, price: null, reasoning: null },
+  ],
+  catalog: "fresh",
+  providers: [],
+  unavailable: null,
+};
 
 const base: LessonView = {
   id: "l1",
@@ -29,6 +44,7 @@ const base: LessonView = {
   canFinish: false,
   error: null,
   errorAction: null,
+  model: "openrouter:vendor/main",
   createdAt: "2026-11-03T00:00:00.000Z",
   finishedAt: null,
 };
@@ -40,10 +56,15 @@ const ready: LessonView = {
 };
 
 /** Serves lesson views in order; each long-poll after the last one never resolves, like a held request. */
-function serve(views: LessonView[]) {
+function serve(views: LessonView[], lessonTaskModel = "openrouter:vendor/cheap") {
   let i = 0;
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
-    if (String(url).includes("/finish")) return json({ lesson: { ...ready, status: "finished", checks: { total: 1, answered: 1 } }, revision: "f" });
+    const target = String(url);
+    if (target.includes("/api/models")) return json(pickerView);
+    if (target.includes("/api/settings/tasks")) {
+      return json({ tasks: [{ id: "lesson", override: null, effective: { model: lessonTaskModel, effort: null }, unavailable: null }] });
+    }
+    if (target.includes("/finish")) return json({ lesson: { ...ready, status: "finished", checks: { total: 1, answered: 1 } }, revision: "f" });
     const view = views[i++];
     if (!view) return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
     return json({ lesson: view, revision: `r${i}` });
@@ -57,7 +78,40 @@ describe("LessonPage", () => {
     expect(await screen.findByRole("heading", { name: "What a limit is" })).toBeTruthy();
     // Each later request waits for the next change after the revision it has.
     await screen.findByRole("region", { name: "Check" });
-    expect(String(fetch.mock.calls[1]![0])).toContain("after=r1");
+    const lessonCalls = fetch.mock.calls.map(([u]) => String(u)).filter((u) => u.includes("/lessons/"));
+    expect(lessonCalls[1]).toContain("after=r1");
+  });
+
+  it("shows the recorded model while generating and once written, with a link to Model settings", async () => {
+    const opened = vi.fn();
+    window.addEventListener("mivra:open-settings", opened);
+    serve([base]);
+    const { unmount } = render(<LessonPage lessonId="l1" nextTopic={undefined} onFinished={() => {}} onStartNext={async () => {}} />);
+    expect(await screen.findByText("Writing with Main")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Model settings" }));
+    expect(opened).toHaveBeenCalledOnce();
+    unmount();
+    cleanupFetch();
+
+    serve([{ ...ready, model: "openrouter:vendor/cheap" }]);
+    render(<LessonPage lessonId="l1" nextTopic={undefined} onFinished={() => {}} onStartNext={async () => {}} />);
+    expect(await screen.findByText("Written by Cheap")).toBeTruthy();
+    window.removeEventListener("mivra:open-settings", opened);
+  });
+
+  it("falls back to the lesson task's effective model before a run starts, and updates when it changes", async () => {
+    serve([{ ...base, model: null }], "openrouter:vendor/cheap");
+    render(<LessonPage lessonId="l1" nextTopic={undefined} onFinished={() => {}} onStartNext={async () => {}} />);
+    expect(await screen.findByText("Will be written by Cheap")).toBeTruthy();
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent<ModelTaskView>(MODEL_TASKS_CHANGED, {
+          detail: { id: "lesson", override: { model: "openrouter:vendor/main", effort: null }, effective: { model: "openrouter:vendor/main", effort: null }, unavailable: null },
+        }),
+      );
+    });
+    expect(await screen.findByText("Will be written by Main")).toBeTruthy();
   });
 
   it("marks a section still being written", async () => {
@@ -98,6 +152,9 @@ describe("LessonPage", () => {
     expect(await screen.findByText("The lesson stopped before it was finished.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Continue writing" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Lesson model settings" })).toBeNull();
+    // Carrying on uses the lesson model as it is now, not the one the stopped attempt ran on.
+    expect(await screen.findByText("Lesson model: Cheap")).toBeTruthy();
+    expect(screen.queryByText(/Written by/)).toBeNull();
   });
 
   it("links to Settings when the lesson model chosen there can't be used", async () => {

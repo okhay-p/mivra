@@ -492,12 +492,18 @@ export type ModelTaskId = ModelTaskView["id"];
 
 export const getModelTasks = () => request(() => api.settings.tasks.$get(), async (res) => ((await res.json()) as { tasks: ModelTaskView[] }).tasks);
 
+const readModelTask = async (res: Response) => {
+  const view = (await res.json()) as ModelTaskView;
+  window.dispatchEvent(new CustomEvent<ModelTaskView>(MODEL_TASKS_CHANGED, { detail: view }));
+  return view;
+};
+
 export const setModelTask = (task: ModelTaskId, selection: ModelSelection) =>
-  request(() => api.settings.tasks[":task"].$put({ param: { task }, json: selection }), async (res) => (await res.json()) as ModelTaskView);
+  request(() => api.settings.tasks[":task"].$put({ param: { task }, json: selection }), readModelTask);
 
 /** Back to the main model, followed from then on. */
 export const resetModelTask = (task: ModelTaskId) =>
-  request(() => api.settings.tasks[":task"].$delete({ param: { task } }), async (res) => (await res.json()) as ModelTaskView);
+  request(() => api.settings.tasks[":task"].$delete({ param: { task } }), readModelTask);
 
 /** Recorded token usage and costs (issue #70), added up for the page. Only Mivra's own calls, never account-wide usage. */
 export type UsageView = InferResponseType<typeof api.usage.$get, 200>;
@@ -530,6 +536,12 @@ export type ProviderId = ProviderKey["id"];
 
 /** Fired after a key is saved or removed, so the model picker reloads the providers it lists. */
 export const PROVIDERS_CHANGED = "mivra:providers-changed";
+
+/** Fired after the main model or effort changes, so every open picker and task row stays in sync. */
+export const MODEL_CHANGED = "mivra:model-changed";
+
+/** Fired after a background task's model override changes or resets, so open views (such as lessons) update. */
+export const MODEL_TASKS_CHANGED = "mivra:model-tasks-changed";
 
 const readProviderKeys = async (res: Response) => {
   window.dispatchEvent(new Event(PROVIDERS_CHANGED));
