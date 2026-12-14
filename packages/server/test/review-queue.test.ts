@@ -8,7 +8,11 @@ import { createApp } from "../src/app.js";
 import { openDb, type Db } from "../src/db/client.js";
 import { artifacts, attempts, reviewSessions, runs } from "../src/db/schema.js";
 import { MAX_DUE_ITEMS, REVIEW_INTERVAL_DAYS, dueReviewQueue, dueSchedules, intervalDays, reviewContext, scheduleConcepts, startReview } from "../src/runtime/review-queue.js";
+import { deriveConceptState } from "../src/runtime/learner-context.js";
+import { globalMastery } from "../src/runtime/mastery.js";
+import { createKnowledgeStore } from "../src/store/knowledge-store.js";
 import { createLessonStore } from "../src/store/lesson-store.js";
+import { createRoadmapStore } from "../src/store/roadmap-store.js";
 import { createSessionStore, type EvidenceRow } from "../src/store/session-store.js";
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -117,6 +121,73 @@ describe("due reasons and order", () => {
     expect(s).toHaveLength(1);
     expect(s[0]).toMatchObject({ concept: "Binary  Search", reason: "missed" });
   });
+
+  it("excludes placement_question attempts so they never start, reset, or extend a schedule", () => {
+    // Placement-only concepts (correct, incorrect, or unsure) never enter the schedule.
+    expect(
+      scheduleConcepts([
+        row("process isolation", false, daysAgo(0), { artifactKind: "placement_question" }),
+        row("race conditions", false, daysAgo(0), { unsure: true, artifactKind: "placement_question" }),
+        row("dynamic programming", true, daysAgo(5), { artifactKind: "placement_question" }),
+      ]),
+    ).toEqual([]);
+
+    // Newer incorrect or unsure placement attempts do not reset an existing retention streak.
+    const retention = scheduleConcepts([
+      row("Heaps", false, daysAgo(0), { artifactKind: "placement_question", sessionId: "placement-1" }),
+      row("Heaps", false, daysAgo(0), { unsure: true, artifactKind: "placement_question", sessionId: "placement-2" }),
+      row("heaps", true, daysAgo(1), { artifactKind: "multiple_choice", sessionId: "lesson-1" }),
+      row("heaps", true, daysAgo(4), { artifactKind: "multiple_choice", sessionId: "lesson-1" }),
+    ]);
+    expect(retention).toEqual([
+      {
+        key: "heaps",
+        concept: "heaps",
+        reason: "retention",
+        streak: 2,
+        intervalDays: 3,
+        lastAt: daysAgo(1),
+        dueAt: daysAgo(-2),
+        sessionIds: ["lesson-1"],
+      },
+    ]);
+
+    // A newer correct placement attempt does not extend a retention streak or move dueAt forward.
+    const notExtended = scheduleConcepts([
+      row("tries", true, daysAgo(0), { artifactKind: "placement_question", sessionId: "placement-1" }),
+      row("tries", true, daysAgo(2), { artifactKind: "multiple_choice", sessionId: "lesson-1" }),
+    ]);
+    expect(notExtended).toEqual([
+      {
+        key: "tries",
+        concept: "tries",
+        reason: "retention",
+        streak: 1,
+        intervalDays: 1,
+        lastAt: daysAgo(2),
+        dueAt: daysAgo(1),
+        sessionIds: ["lesson-1"],
+      },
+    ]);
+
+    // A newer correct placement attempt does not clear an existing missed concept.
+    const stillMissed = scheduleConcepts([
+      row("closures", true, daysAgo(0), { artifactKind: "placement_question", sessionId: "placement-1" }),
+      row("closures", false, daysAgo(2), { artifactKind: "multiple_choice", sessionId: "lesson-1" }),
+    ]);
+    expect(stillMissed).toEqual([
+      {
+        key: "closures",
+        concept: "closures",
+        reason: "missed",
+        streak: 0,
+        intervalDays: 0,
+        lastAt: daysAgo(2),
+        dueAt: daysAgo(2),
+        sessionIds: ["lesson-1"],
+      },
+    ]);
+  });
 });
 
 const userMessage = (text: string): UIMessage => ({ id: crypto.randomUUID(), role: "user", parts: [{ type: "text", text }] });
@@ -127,11 +198,18 @@ function setup(db: Db = openDb(":memory:")) {
   const lessons = createLessonStore(db);
   let call = 0;
   /** Records a graded answer in a session, backdated to `at`. */
-  const answer = (sessionId: string, concept: string, correct: boolean, at: Date, customSpec: Record<string, unknown> = spec) => {
+  const answer = (
+    sessionId: string,
+    concept: string,
+    correct: boolean,
+    at: Date,
+    customSpec: Record<string, unknown> = spec,
+    options: { kind?: string; grade?: Record<string, unknown> } = {},
+  ) => {
     const runId = store.startRun(store.findSession(sessionId)!, userMessage("hi"));
-    const artifact = store.createArtifact({ sessionId, runId, toolCallId: `t${call++}`, kind: "multiple_choice", version: 1, spec: customSpec });
+    const artifact = store.createArtifact({ sessionId, runId, toolCallId: `t${call++}`, kind: options.kind ?? "multiple_choice", version: 1, spec: customSpec });
     store.finishRun(runId, sessionId, "completed");
-    const attempt = store.createAttempt({ artifactId: artifact.id, sessionId, answer: {}, grade: {}, correct, concept });
+    const attempt = store.createAttempt({ artifactId: artifact.id, sessionId, answer: {}, grade: options.grade ?? {}, correct, concept });
     db.update(attempts).set({ createdAt: at }).where(eq(attempts.id, attempt.id)).run();
     return artifact;
   };
@@ -173,6 +251,66 @@ describe("dueReviewQueue", () => {
     const q = dueReviewQueue({ store, lessons }, NOW);
     expect(q.items).toHaveLength(MAX_DUE_ITEMS);
     expect(q.total).toBe(count);
+  });
+
+  it("ignores placement_question attempts in the review queue while keeping placement evidence for planning and recommendations", () => {
+    const { db, store, lessons, answer } = setup();
+    const knowledge = createKnowledgeStore(db);
+    const { course, session: courseSession } = store.createCourse("Systems Programming");
+    store.writeFirstSyllabus(course.id, null, { topics: [{ title: "Memory", summary: "s", reason: "r", requestedByLearner: false, concepts: ["pointers"] }], known: [] });
+    const lesson = lessons.createLesson({ courseId: course.id, topicId: store.latestSyllabus(course.id)!.topics[0]!.id, topicTitle: "Memory", position: 0 }).lesson;
+    const { session: roadmapSession } = createRoadmapStore(db).createRoadmap("Systems Roadmap");
+
+    // Placement-only concepts from course and roadmap placement (missed, unsure, and correct).
+    answer(roadmapSession.id, "process isolation", false, daysAgo(0), spec, { kind: "placement_question", grade: { result: "incorrect" } });
+    answer(roadmapSession.id, "race conditions", false, daysAgo(0), spec, { kind: "placement_question", grade: { result: "unsure" } });
+    answer(courseSession.id, "dynamic programming", true, daysAgo(5), spec, { kind: "placement_question", grade: { result: "correct" } });
+
+    // Already-studied concepts from a lesson, followed by newer placement questions on the same concepts.
+    answer(lesson.sessionId, "pointers", true, daysAgo(1), spec, { kind: "multiple_choice" });
+    answer(lesson.sessionId, "pointers", true, daysAgo(4), spec, { kind: "multiple_choice" });
+    answer(roadmapSession.id, "pointers", false, daysAgo(0), spec, { kind: "placement_question", grade: { result: "incorrect" } });
+
+    answer(lesson.sessionId, "stack frames", true, daysAgo(2), spec, { kind: "multiple_choice" });
+    answer(courseSession.id, "stack frames", true, daysAgo(0), spec, { kind: "placement_question", grade: { result: "correct" } });
+
+    // Link a prerequisite edge to verify placement evidence still drives prerequisite recommendations.
+    const linked = knowledge.saveSessionEdge({ sessionId: roadmapSession.id, from: "race conditions", to: "process isolation", kind: "prerequisite" });
+    if (!linked.ok) throw new Error(linked.reason);
+
+    const q = DueReviewQueue.parse(dueReviewQueue({ store, lessons, knowledge }, NOW));
+    // Only "stack frames" is due (1-day interval from its 2-day-old lesson check; newer placement answer didn't extend it).
+    // "pointers" stays on its 3-day retention schedule (not due yet; newer wrong placement answer didn't reset it).
+    // Placement-only concepts do not appear at all.
+    expect(q.total).toBe(1);
+    expect(q.items).toEqual([
+      {
+        concept: "stack frames",
+        reason: "retention",
+        lastAttemptAt: daysAgo(2).toISOString(),
+        streak: 1,
+        intervalDays: 1,
+        dueAt: daysAgo(1).toISOString(),
+        overdueDays: 1,
+        course: { id: course.id, title: "Systems Programming" },
+      },
+    ]);
+    // Prerequisite recommendations still use placement evidence intact.
+    expect(q.recommendations).toEqual([{ concept: "process isolation", prerequisite: "race conditions", prerequisiteStatus: "unsure" }]);
+
+    // Placement-only concepts cannot be started in a review session.
+    expect(startReview({ concepts: ["process isolation", "race conditions", "dynamic programming"] }, { store, lessons }, NOW)).toEqual({
+      ok: false,
+      message: "None of those concepts is due for review",
+    });
+
+    // Placement evidence remains intact for deriveConceptState and globalMastery.
+    const evidence = store.listRecentEvidence(100, { withConcept: true });
+    expect(evidence.filter((e) => e.artifactKind === "placement_question")).toHaveLength(5);
+    expect(deriveConceptState(evidence).map((c) => c.concept)).toEqual(expect.arrayContaining(["process isolation", "race conditions", "dynamic programming"]));
+    const mastery = globalMastery(store, NOW);
+    expect(mastery.focus.map((c) => c.concept)).toContain("process isolation");
+    expect(mastery.unsure.map((c) => c.concept)).toContain("race conditions");
   });
 });
 
