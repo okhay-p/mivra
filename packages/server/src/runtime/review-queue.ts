@@ -11,7 +11,9 @@ import { prerequisiteRecommendations } from "./recommendations.js";
  * Spaced review (Phase 2A): which concepts are due for a fresh check, worked out from graded attempts on every request
  * and never stored (ADR-009). Only verdicts count, never the learner rating themselves:
  *
- * - The latest answer was a placement "Not sure": `unsure`, due at once. It isn't a mistake, so it stays its own reason.
+ * - Diagnostic `placement_question` attempts are excluded: course and roadmap placement never starts, resets, or
+ *   extends a spaced-review schedule (issue #193), while staying intact for placement, planning, and recommendations.
+ * - The latest non-placement answer was "Not sure": `unsure`, due at once. It isn't a mistake, so it stays its own reason.
  * - The latest scored answer (the grader's, or a milestone review's) was wrong: `missed`, due at once.
  * - Otherwise `retention`: each right answer from the grader in a row lengthens the wait before the next check
  *   (REVIEW_INTERVAL_DAYS), counted from the latest attempt. The longest wait is shorter than mastery's strength
@@ -53,7 +55,7 @@ export interface ConceptSchedule {
 export function scheduleConcepts(rows: EvidenceRow[]): ConceptSchedule[] {
   const byKey = new Map<string, EvidenceRow[]>();
   for (const row of rows) {
-    if (!row.concept) continue;
+    if (!row.concept || row.artifactKind === "placement_question") continue;
     const key = conceptKey(row.concept);
     if (!key) continue;
     const list = byKey.get(key);
