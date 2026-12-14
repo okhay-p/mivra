@@ -1101,19 +1101,19 @@ function Chat({
     },
   });
 
-  // A prompt from the lesson page: Explain sends at once, Change waits for the learner to finish it.
+  // A prompt from the lesson or roadmap page: Explain sends at once, Change waits for the learner to finish it.
   const appliedPrompt = useRef(0);
   useEffect(() => {
     if (!prompt || prompt.nonce === appliedPrompt.current) return;
     appliedPrompt.current = prompt.nonce;
     onPromptUsed?.();
     if (prompt.send && !chatState.current.busy) {
-      void sendMessage({ text: prompt.text }, { body: { documentIds: [] } });
+      void sendTurnRef.current(prompt.text, []);
     } else {
       setInput(prompt.text);
       requestAnimationFrame(() => messageInput.current?.focus());
     }
-  }, [prompt, sendMessage, onPromptUsed]);
+  }, [prompt, onPromptUsed]);
 
   // A new session's start: a course's goal or a draft's text is sent, a draft's file uploaded.
   const started = useRef(false);
@@ -1123,8 +1123,8 @@ function Chat({
     started.current = true;
     onStartUsed();
     if (start.file) void upload(start.file);
-    if (start.message) void sendMessage({ text: start.message }, { body: { documentIds: start.documentIds ?? [] } });
-  }, [start, initialMessages.length, onStartUsed, sendMessage, upload]);
+    if (start.message) void sendTurnRef.current(start.message, start.documentIds ?? []);
+  }, [start, initialMessages.length, onStartUsed, upload]);
 
   useEffect(() => {
     const scroll = conversation.scrollRef.current;
@@ -1223,10 +1223,11 @@ function Chat({
   };
   const checkRef = useRef(checkContinuation);
   checkRef.current = checkContinuation;
-  // A session opened to send its first message has no continuation to find, and checking for one
-  // would race that send: resuming replaces the SDK's active request before its status says busy, so
-  // the 204 would end the chat's reply on screen while it still runs on the server.
-  const sendsFirst = useRef(Boolean(start?.message) && initialMessages.length === 0);
+  // A session opened to send a message immediately (a new course/draft's first message, or an
+  // Explain prompt opening the tutor drawer) has no continuation to check on mount, and checking
+  // would race that send: resuming replaces the SDK's active request before its status says busy,
+  // and its 204 reconciliation can overwrite the newly appended user message.
+  const sendsFirst = useRef(Boolean((start?.message && initialMessages.length === 0) || prompt?.send));
   useEffect(() => {
     mounted.current = true;
     const check = () => { if (document.visibilityState === "visible") void checkRef.current(); };
@@ -1245,27 +1246,33 @@ function Chat({
     // The attempt may have succeeded even when its response was lost.
     void checkContinuation(true);
   };
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    const text = input.trim();
-    if (!text || busy) return;
+  const sendTurn = async (text: string, documentIds: string[]) => {
     stopRequested.current = false;
     setStopError(undefined);
     setContinuationFailure(undefined);
-    generation.current++;
+    const expected = ++generation.current;
     checkVersion.current++;
     pendingCheck.current = false;
-    // An idle resume check can still be in flight when Send is pressed.
+    // An idle resume check can still be in flight when a turn is sent.
     reconnecting.current = true;
-    await stop();
+    await chatState.current.stop();
+    if (!mounted.current || generation.current !== expected) return false;
     checking.current = false;
     reconnecting.current = false;
     continuationResponse.current = false;
     continuationStopId.current = undefined;
     void conversation.scrollToBottom("instant");
-    const documentIds = documents.documents.filter(d => d.messageId === null).map(d => d.id);
     void sendMessage({ text }, { body: { documentIds } });
-    setInput("");
+    return true;
+  };
+  const sendTurnRef = useRef(sendTurn);
+  sendTurnRef.current = sendTurn;
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const text = input.trim();
+    if (!text || busy) return;
+    const documentIds = documents.documents.filter(d => d.messageId === null).map(d => d.id);
+    if (await sendTurn(text, documentIds)) setInput("");
   };
 
   // Messages up to the reply that wrote the syllabus are the placement interview (-1: nothing to fold).
