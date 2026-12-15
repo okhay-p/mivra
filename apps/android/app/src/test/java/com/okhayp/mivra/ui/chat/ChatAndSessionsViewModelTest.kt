@@ -278,28 +278,59 @@ class ChatAndSessionsViewModelTest {
     }
 
     @Test
+    fun rejectedChatRequestRemovesOptimisticMessageAndRestoresDraft() = runTest(testDispatcher) {
+        val fakeClient = FakeMivraChatClient(
+            streamEvents = listOf(
+                ChatStreamEvent.Failure(
+                    message = "A reply is already in progress for this session.",
+                    statusCode = 409,
+                ),
+            ),
+        )
+        val vm = ChatViewModel(fakeClient, idGenerator = { "u-rejected" })
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+
+        vm.onComposerChanged("My carefully written question")
+        vm.sendMessage()
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isStreaming)
+        assertTrue(vm.uiState.value.messages.isEmpty())
+        assertEquals("My carefully written question", vm.uiState.value.composerText)
+        assertEquals(
+            "A reply is already in progress for this session.",
+            vm.uiState.value.errorMessage,
+        )
+    }
+
+    @Test
     fun delayedModelCatalogDoesNotRevertNewerModelSelection() = runTest(testDispatcher) {
-        val listModelsGate = CompletableDeferred<Unit>()
-        val fakeClient = FakeMivraChatClient(listModelsGate = listModelsGate)
+        val fakeClient = FakeMivraChatClient()
         val vm = ChatViewModel(fakeClient)
         vm.openSession(connection, sampleSession)
         advanceUntilIdle()
+        assertEquals("google:gemini-4-neon", vm.uiState.value.modelPicker?.current?.model)
+
+        // Switching sessions triggers a fresh catalog GET; hold it while user picks a new model.
+        val listModelsGate = CompletableDeferred<Unit>()
+        fakeClient.listModelsGate = listModelsGate
+        vm.openSession(connection, sampleSession.copy(id = "sess-2", title = "Second"))
+        advanceUntilIdle()
         assertTrue(vm.uiState.value.isLoadingModels)
 
-        // User selects a new model before the initial catalog GET finishes.
         vm.selectModel("openai:gpt-6-luna", "high")
         advanceUntilIdle()
         assertFalse(vm.uiState.value.isUpdatingModel)
+        assertFalse(vm.uiState.value.isLoadingModels)
 
-        // Stale catalog response arrives afterwards with the old selection.
+        // Release the stale catalog GET that captured the old model.
         listModelsGate.complete(Unit)
         advanceUntilIdle()
 
-        // Catalog GET was cancelled on PUT success (or merged without reverting current).
-        assertTrue(
-            vm.uiState.value.modelPicker == null ||
-                vm.uiState.value.modelPicker?.current?.model == "openai:gpt-6-luna",
-        )
+        assertEquals("openai:gpt-6-luna", vm.uiState.value.modelPicker?.current?.model)
+        assertEquals("high", vm.uiState.value.modelPicker?.current?.effort)
+        assertFalse(vm.uiState.value.isLoadingModels)
     }
 
     private class FakeMivraChatClient(
@@ -308,7 +339,7 @@ class ChatAndSessionsViewModelTest {
         private val customStreamFlow: Flow<ChatStreamEvent>? = null,
         private val createGate: CompletableDeferred<Unit>? = null,
         private val listMessagesGate: CompletableDeferred<Unit>? = null,
-        private val listModelsGate: CompletableDeferred<Unit>? = null,
+        var listModelsGate: CompletableDeferred<Unit>? = null,
         private val selectModelGate: CompletableDeferred<Unit>? = null,
     ) : MivraChatClient {
         private val storedMessages = mutableListOf<UiMessage>()

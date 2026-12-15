@@ -29,6 +29,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -156,8 +157,12 @@ fun ModelPickerSheet(
             )
 
             val query = searchQuery.trim().lowercase()
-            val sections = remember(picker, query, modelsById) {
-                buildModelSections(picker, modelsById, query)
+            var showAllModels by remember { mutableStateOf(false) }
+            val providersById = remember(picker.providers) {
+                picker.providers.associateBy { it.id }
+            }
+            val sections = remember(picker, query, modelsById, showAllModels) {
+                buildModelSections(picker, modelsById, query, showAllModels)
             }
 
             LazyColumn(
@@ -182,6 +187,7 @@ fun ModelPickerSheet(
                     }
                     items(items = items, key = { "$header:${it.id}" }) { model ->
                         val isSelected = model.id == picker.current.model
+                        val supporting = modelSupportingLabel(model, providersById)
                         ListItem(
                             headlineContent = {
                                 Text(
@@ -192,7 +198,7 @@ fun ModelPickerSheet(
                             },
                             supportingContent = {
                                 Text(
-                                    text = model.id,
+                                    text = supporting,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -220,6 +226,16 @@ fun ModelPickerSheet(
                         )
                     }
                 }
+                if (query.isEmpty() && !showAllModels && picker.models.size > sections.sumOf { it.second.size }) {
+                    item(key = "show-all-models") {
+                        TextButton(
+                            onClick = { showAllModels = true },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Browse all ${picker.models.size} models")
+                        }
+                    }
+                }
             }
             Spacer(modifier = Modifier.height(8.dp))
         }
@@ -230,6 +246,7 @@ private fun buildModelSections(
     picker: ModelPickerState,
     modelsById: Map<String, CatalogModel>,
     query: String,
+    showAllModels: Boolean,
 ): List<Pair<String, List<CatalogModel>>> {
     if (query.isNotEmpty()) {
         val matches = picker.models.filter {
@@ -251,9 +268,33 @@ private fun buildModelSections(
     addSection("Pinned", picker.pinned)
     addSection("Recent", picker.recent)
     addSection("Suggested", picker.suggested)
-    val remaining = picker.models.filter { seen.add(it.id) }
-    if (remaining.isNotEmpty()) result.add("All models" to remaining)
+
+    // Group custom-provider models separately (ADR-012) when not already in Pinned/Recent.
+    val customModels = picker.models.filter { it.id.startsWith("custom:") && seen.add(it.id) }
+    if (customModels.isNotEmpty()) result.add("Custom providers" to customModels)
+
+    if (showAllModels || result.isEmpty()) {
+        val remaining = picker.models.filter { seen.add(it.id) }
+        if (remaining.isNotEmpty()) result.add("All models" to remaining)
+    }
     return result
+}
+
+private fun modelSupportingLabel(
+    model: CatalogModel,
+    providersById: Map<String, com.okhayp.mivra.data.CustomProviderName>,
+): String {
+    if (!model.id.startsWith("custom:")) return model.id
+    val rest = model.id.removePrefix("custom:")
+    val providerId = rest.substringBefore(':', missingDelimiterValue = "")
+    val providerName = providersById[providerId]?.name ?: providerId.ifEmpty { "Custom" }
+    val verification = when (model.verification) {
+        "verified" -> " · verified"
+        "failed" -> " · check failed"
+        "unverified" -> " · unverified"
+        else -> ""
+    }
+    return "$providerName$verification · ${model.id}"
 }
 
 fun shortModelLabel(picker: ModelPickerState?): String {

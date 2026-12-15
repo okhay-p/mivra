@@ -184,6 +184,8 @@ class ChatViewModel(
         streamJob?.cancel()
         streamJob = viewModelScope.launch {
             var streamError: String? = null
+            var receivedAnyChunk = false
+            var rejectedBeforeStream = false
             try {
                 apiClient.streamChat(conn, sessionId, userMessage).collect { event ->
                     if (expectedSessionGen != sessionGeneration || expectedStreamGen != streamGeneration) {
@@ -191,6 +193,7 @@ class ChatViewModel(
                     }
                     when (event) {
                         is ChatStreamEvent.Chunk -> {
+                            receivedAnyChunk = true
                             val snapshot = accumulator.apply(event.chunk)
                             if (event.chunk is UiMessageStreamChunk.Error) {
                                 streamError = event.chunk.errorText
@@ -204,6 +207,9 @@ class ChatViewModel(
                         }
                         is ChatStreamEvent.Failure -> {
                             streamError = event.message
+                            if (!receivedAnyChunk) {
+                                rejectedBeforeStream = true
+                            }
                             _uiState.update { it.copy(errorMessage = event.message) }
                         }
                         ChatStreamEvent.Closed -> Unit
@@ -215,17 +221,27 @@ class ChatViewModel(
                 if (expectedSessionGen == sessionGeneration && expectedStreamGen == streamGeneration) {
                     val finalizedMessage = accumulator.snapshot().message
                     _uiState.update { state ->
-                        val updatedMessages = if (finalizedMessage.parts.isNotEmpty()) {
-                            state.messages + finalizedMessage
+                        if (rejectedBeforeStream) {
+                            state.copy(
+                                messages = state.messages.filterNot { it.id == userMessageId },
+                                streamingMessage = null,
+                                isStreaming = false,
+                                composerText = state.composerText.ifBlank { text },
+                                errorMessage = streamError ?: state.errorMessage,
+                            )
                         } else {
-                            state.messages
+                            val updatedMessages = if (finalizedMessage.parts.isNotEmpty()) {
+                                state.messages + finalizedMessage
+                            } else {
+                                state.messages
+                            }
+                            state.copy(
+                                messages = updatedMessages,
+                                streamingMessage = null,
+                                isStreaming = false,
+                                errorMessage = streamError ?: state.errorMessage,
+                            )
                         }
-                        state.copy(
-                            messages = updatedMessages,
-                            streamingMessage = null,
-                            isStreaming = false,
-                            errorMessage = streamError ?: state.errorMessage,
-                        )
                     }
                     activeUserMessageId = null
                 }
@@ -280,10 +296,10 @@ class ChatViewModel(
                     _uiState.update { state ->
                         val updatedPicker = state.modelPicker?.copy(
                             current = result.data,
-                            recent = (listOf(result.data.model) + state.modelPicker.recent).distinct(),
                             unavailable = null,
                         )
                         state.copy(
+                            isLoadingModels = false,
                             isUpdatingModel = false,
                             modelPicker = updatedPicker,
                             isModelPickerOpen = if (closeAfter) false else state.isModelPickerOpen,
@@ -389,7 +405,6 @@ class ChatViewModel(
                             val newerSelection = state.modelPicker.current
                             result.data.copy(
                                 current = newerSelection,
-                                recent = (listOf(newerSelection.model) + result.data.recent).distinct(),
                                 unavailable = null,
                             )
                         } else {
