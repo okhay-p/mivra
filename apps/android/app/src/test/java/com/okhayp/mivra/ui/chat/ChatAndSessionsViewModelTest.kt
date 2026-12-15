@@ -1,0 +1,251 @@
+package com.okhayp.mivra.ui.chat
+
+import com.okhayp.mivra.data.ApiResult
+import com.okhayp.mivra.data.CatalogModel
+import com.okhayp.mivra.data.CatalogModelReasoning
+import com.okhayp.mivra.data.ChatStreamEvent
+import com.okhayp.mivra.data.MivraChatClient
+import com.okhayp.mivra.data.ModelPickerState
+import com.okhayp.mivra.data.ModelSelection
+import com.okhayp.mivra.data.ServerConnection
+import com.okhayp.mivra.data.SessionSummary
+import com.okhayp.mivra.protocol.UiMessage
+import com.okhayp.mivra.protocol.UiMessageMetadata
+import com.okhayp.mivra.protocol.UiMessagePart
+import com.okhayp.mivra.protocol.UiMessageRole
+import com.okhayp.mivra.protocol.UiMessageStreamChunk
+import com.okhayp.mivra.ui.sessions.SessionsViewModel
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ChatAndSessionsViewModelTest {
+
+    private val testDispatcher = StandardTestDispatcher()
+    private val connection = ServerConnection(url = "https://mivra.example.com", token = "tok")
+    private val sampleSession = SessionSummary(
+        id = "sess-1",
+        title = "Calculus",
+        createdAt = "2026-12-16T00:00:00.000Z",
+        updatedAt = "2026-12-16T01:00:00.000Z",
+    )
+
+    @BeforeTest
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @AfterTest
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun sessionsViewModelLoadsCreatesRenamesAndDeletes() = runTest(testDispatcher) {
+        val fakeClient = FakeMivraChatClient(
+            sessions = mutableListOf(sampleSession),
+        )
+        val vm = SessionsViewModel(fakeClient)
+        vm.bindConnection(connection)
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isLoading)
+        assertEquals(1, vm.uiState.value.sessions.size)
+
+        var opened: SessionSummary? = null
+        vm.createSession { opened = it }
+        advanceUntilIdle()
+        assertEquals("sess-new", opened?.id)
+        assertEquals(2, vm.uiState.value.sessions.size)
+
+        vm.confirmRename("sess-1", "Multivariable Calculus")
+        advanceUntilIdle()
+        assertEquals(
+            "Multivariable Calculus",
+            vm.uiState.value.sessions.first { it.id == "sess-1" }.title,
+        )
+
+        vm.confirmDelete("sess-new")
+        advanceUntilIdle()
+        assertEquals(1, vm.uiState.value.sessions.size)
+    }
+
+    @Test
+    fun chatViewModelStreamsReplyAndSwitchesModel() = runTest(testDispatcher) {
+        val fakeClient = FakeMivraChatClient(
+            streamEvents = listOf(
+                ChatStreamEvent.Chunk(UiMessageStreamChunk.Start("asst-1", UiMessageMetadata(model = "google:gemini-4-neon"))),
+                ChatStreamEvent.Chunk(UiMessageStreamChunk.TextStart("t-1")),
+                ChatStreamEvent.Chunk(UiMessageStreamChunk.TextDelta("t-1", "Derivative of \$x^2\$ is \$2x\$.")),
+                ChatStreamEvent.Chunk(UiMessageStreamChunk.TextEnd("t-1")),
+                ChatStreamEvent.Chunk(UiMessageStreamChunk.Finish("stop")),
+                ChatStreamEvent.Chunk(UiMessageStreamChunk.Done),
+            ),
+        )
+        var nextId = 0
+        val vm = ChatViewModel(fakeClient, idGenerator = { "id-${++nextId}" })
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isLoadingMessages)
+        assertEquals("google:gemini-4-neon", vm.uiState.value.modelPicker?.current?.model)
+
+        vm.onComposerChanged("What is d/dx of x^2?")
+        vm.sendMessage()
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isStreaming)
+        assertNull(vm.uiState.value.streamingMessage)
+        assertEquals(2, vm.uiState.value.messages.size)
+        val replyText = (vm.uiState.value.messages[1].parts.first() as UiMessagePart.Text).text
+        assertEquals("Derivative of \$x^2\$ is \$2x\$.", replyText)
+
+        vm.openModelPicker()
+        assertTrue(vm.uiState.value.isModelPickerOpen)
+        vm.selectModel("openai:gpt-6-luna", "high")
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isModelPickerOpen)
+        assertEquals("openai:gpt-6-luna", vm.uiState.value.modelPicker?.current?.model)
+        assertEquals("high", vm.uiState.value.modelPicker?.current?.effort)
+    }
+
+    @Test
+    fun chatViewModelStopStreamingCancelsAndNotifiesServer() = runTest(testDispatcher) {
+        val liveFlow = MutableSharedFlow<ChatStreamEvent>()
+        val fakeClient = FakeMivraChatClient(customStreamFlow = liveFlow)
+        val vm = ChatViewModel(fakeClient, idGenerator = { "user-msg-99" })
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+
+        vm.onComposerChanged("Explain Fourier series")
+        vm.sendMessage()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.isStreaming)
+
+        vm.stopStreaming()
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isStreaming)
+        assertEquals("sess-1" to "user-msg-99", fakeClient.lastStopped)
+    }
+
+    private class FakeMivraChatClient(
+        private val sessions: MutableList<SessionSummary> = mutableListOf(),
+        private val streamEvents: List<ChatStreamEvent> = emptyList(),
+        private val customStreamFlow: Flow<ChatStreamEvent>? = null,
+    ) : MivraChatClient {
+        private val storedMessages = mutableListOf<UiMessage>()
+        var lastStopped: Pair<String, String>? = null
+        private var currentSelection = ModelSelection("google:gemini-4-neon", "medium")
+
+        override suspend fun listSessions(connection: ServerConnection): ApiResult<List<SessionSummary>> =
+            ApiResult.Success(sessions.toList())
+
+        override suspend fun createSession(connection: ServerConnection, title: String?): ApiResult<SessionSummary> {
+            val created = SessionSummary(
+                id = "sess-new",
+                title = title ?: "New chat",
+                createdAt = "2026-12-16T03:00:00.000Z",
+                updatedAt = "2026-12-16T03:00:00.000Z",
+            )
+            sessions.add(0, created)
+            return ApiResult.Success(created)
+        }
+
+        override suspend fun renameSession(
+            connection: ServerConnection,
+            sessionId: String,
+            title: String,
+        ): ApiResult<SessionSummary> {
+            val idx = sessions.indexOfFirst { it.id == sessionId }
+            val updated = sessions[idx].copy(title = title)
+            sessions[idx] = updated
+            return ApiResult.Success(updated)
+        }
+
+        override suspend fun deleteSession(connection: ServerConnection, sessionId: String): ApiResult<Unit> {
+            sessions.removeAll { it.id == sessionId }
+            return ApiResult.Success(Unit)
+        }
+
+        override suspend fun listMessages(connection: ServerConnection, sessionId: String): ApiResult<List<UiMessage>> =
+            ApiResult.Success(storedMessages.toList())
+
+        override suspend fun stopChat(
+            connection: ServerConnection,
+            sessionId: String,
+            messageId: String,
+        ): ApiResult<Unit> {
+            lastStopped = sessionId to messageId
+            return ApiResult.Success(Unit)
+        }
+
+        override suspend fun listModels(connection: ServerConnection): ApiResult<ModelPickerState> =
+            ApiResult.Success(
+                ModelPickerState(
+                    current = currentSelection,
+                    suggested = listOf("google:gemini-4-neon", "openai:gpt-6-luna"),
+                    models = listOf(
+                        CatalogModel(
+                            id = "google:gemini-4-neon",
+                            name = "Gemini 4 Neon",
+                            reasoning = CatalogModelReasoning(efforts = listOf("low", "medium", "high"), defaultEffort = "medium"),
+                        ),
+                        CatalogModel(
+                            id = "openai:gpt-6-luna",
+                            name = "GPT-6 Luna",
+                            reasoning = CatalogModelReasoning(efforts = listOf("low", "medium", "high"), defaultEffort = "high"),
+                        ),
+                    ),
+                ),
+            )
+
+        override suspend fun selectModel(
+            connection: ServerConnection,
+            selection: ModelSelection,
+        ): ApiResult<ModelSelection> {
+            currentSelection = selection
+            return ApiResult.Success(selection)
+        }
+
+        override fun streamChat(
+            connection: ServerConnection,
+            sessionId: String,
+            userMessage: UiMessage,
+        ): Flow<ChatStreamEvent> {
+            storedMessages.add(userMessage)
+            if (customStreamFlow != null) return customStreamFlow
+            val assistantText = streamEvents
+                .filterIsInstance<ChatStreamEvent.Chunk>()
+                .map { it.chunk }
+                .filterIsInstance<UiMessageStreamChunk.TextDelta>()
+                .joinToString("") { it.delta }
+            if (assistantText.isNotEmpty()) {
+                storedMessages.add(
+                    UiMessage(
+                        id = "asst-1",
+                        role = UiMessageRole.Assistant,
+                        metadata = UiMessageMetadata(model = currentSelection.model),
+                        parts = listOf(UiMessagePart.Text(text = assistantText, state = "done")),
+                    ),
+                )
+            }
+            return flowOf(*streamEvents.toTypedArray())
+        }
+    }
+}
