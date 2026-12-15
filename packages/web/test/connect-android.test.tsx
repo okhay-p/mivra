@@ -40,7 +40,7 @@ describe("pairing helpers", () => {
     expect(normalizePairingUrl("https://mivra.tail.ts.net#hash").ok).toBe(false);
   });
 
-  it("prefers non-loopback current origin and configured MIVRA_ALLOWED_HOSTS", () => {
+  it("prefers non-loopback HTTPS current origin and configured MIVRA_ALLOWED_HOSTS", () => {
     expect(candidatePairingUrls(["mivra.tail.ts.net", "100.64.0.5", "localhost"], "http://localhost:4096")).toEqual([
       "https://mivra.tail.ts.net",
       "https://100.64.0.5",
@@ -50,7 +50,19 @@ describe("pairing helpers", () => {
       "https://mivra.tail.ts.net:8443",
       "https://other.ts.net",
     ]);
+    // A plain HTTP remote origin must not take precedence over configured HTTPS hosts.
+    expect(candidatePairingUrls(["mivra.tail.ts.net"], "http://192.168.1.10:4096")).toEqual(["https://mivra.tail.ts.net"]);
+    expect(defaultPairingUrl(["mivra.tail.ts.net"], "http://192.168.1.10:4096")).toBe("https://mivra.tail.ts.net");
     expect(defaultPairingUrl([], "http://localhost:4096")).toBe("http://localhost:4096");
+  });
+
+  it("renders a 4-module quiet zone and finder pattern in the SVG path", () => {
+    const { size, path } = qrSvgPath(buildPairingPayload("https://mivra.tail.ts.net", "tok"));
+    expect(size).toBeGreaterThan(21 + 8);
+    // Quiet zone (rows/cols 0..3) has no dark modules; top-left finder pattern starts at (4, 4).
+    expect(path).not.toContain("M0 ");
+    expect(path).not.toContain("M3 ");
+    expect(path).toContain("M4 4h1v1h-1z");
   });
 
   it("builds the ADR-020 JSON pairing payload", () => {
@@ -92,7 +104,7 @@ describe("ConnectAndroid", () => {
     expect(within(dialog).getByTestId("android-pairing-qr").querySelector("path")?.getAttribute("d")).toBe(expectedSecond.path);
   });
 
-  it("warns on loopback URLs, plain HTTP, unlisted hosts, and invalid URLs", async () => {
+  it("warns on loopback URLs, blocks remote plain HTTP, and validates URLs", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ allowedHosts: [] }));
 
     render(<ConnectAndroid authToken="tok" />);
@@ -102,11 +114,18 @@ describe("ConnectAndroid", () => {
     // Default origin in jsdom is localhost, so the loopback warning appears.
     expect(await within(dialog).findByText("Your phone can't reach this address")).toBeTruthy();
 
+    // Remote plain HTTP is blocked and suppresses the QR code (ADR-020 requires HTTPS).
     const urlInput = within(dialog).getByLabelText("Server URL");
     fireEvent.change(urlInput, { target: { value: "http://192.168.1.20:4096" } });
     expect(within(dialog).queryByText("Your phone can't reach this address")).toBeNull();
-    expect(within(dialog).getByText("Unencrypted HTTP address")).toBeTruthy();
+    expect(within(dialog).getByText("HTTPS is required for remote pairing")).toBeTruthy();
+    expect(within(dialog).queryByTestId("android-pairing-qr")).toBeNull();
     expect(dialog.textContent).toContain("Make sure 192.168.1.20 is listed in MIVRA_ALLOWED_HOSTS");
+
+    // Switching to HTTPS generates the QR code.
+    fireEvent.change(urlInput, { target: { value: "https://192.168.1.20:4096" } });
+    expect(within(dialog).queryByText("HTTPS is required for remote pairing")).toBeNull();
+    expect(within(dialog).getByTestId("android-pairing-qr")).toBeTruthy();
 
     fireEvent.change(urlInput, { target: { value: "not a url" } });
     expect(within(dialog).getByText("Enter a full URL starting with https:// or http://.")).toBeTruthy();

@@ -77,19 +77,19 @@ function PairingDialog({ open, onOpenChange, authToken }: { open: boolean; onOpe
     parsed.ok && !loopback && allowedHosts !== undefined && parsed.hostname !== currentHost && !allowedSet.has(parsed.hostname);
 
   const qr = useMemo(() => {
-    if (!parsed.ok || !authToken) return null;
+    if (!parsed.ok || plainHttp || !authToken) return null;
     try {
       return qrSvgPath(buildPairingPayload(parsed.url, authToken));
     } catch {
       return null;
     }
-  }, [parsed, authToken]);
+  }, [parsed, plainHttp, authToken]);
 
   const loading = open && allowedHosts === undefined;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle className="font-heading flex items-center gap-2">
             <Smartphone className="size-4" aria-hidden="true" />
@@ -140,7 +140,7 @@ function PairingDialog({ open, onOpenChange, authToken }: { open: boolean; onOpe
               }}
               placeholder="https://mivra.your-tailnet.ts.net"
               className="font-mono text-base md:text-xs"
-              aria-invalid={!parsed.ok}
+              aria-invalid={!parsed.ok || plainHttp}
             />
             {!parsed.ok && (
               <p className="text-destructive text-xs" role="alert">
@@ -169,11 +169,14 @@ function PairingDialog({ open, onOpenChange, authToken }: { open: boolean; onOpe
           )}
 
           {plainHttp && (
-            <Alert>
+            <Alert variant="destructive">
               <AlertTriangle className="size-4" aria-hidden="true" />
-              <AlertTitle>Unencrypted HTTP address</AlertTitle>
+              <AlertTitle>HTTPS is required for remote pairing</AlertTitle>
               <AlertDescription>
-                <p>Plain HTTP sends your access token unencrypted. Prefer HTTPS (such as <code className="font-mono text-xs">tailscale serve</code>) over a network.</p>
+                <p>
+                  Plain HTTP would send your access token unencrypted. Use an HTTPS address (such as <code className="font-mono text-xs">tailscale serve</code>)
+                  to generate a pairing QR code.
+                </p>
               </AlertDescription>
             </Alert>
           )}
@@ -207,7 +210,9 @@ function PairingDialog({ open, onOpenChange, authToken }: { open: boolean; onOpe
               </div>
             ) : (
               <div className="bg-sunken text-muted-foreground flex size-56 items-center justify-center rounded-lg border p-4 text-center text-sm">
-                Enter a valid http:// or https:// server URL to generate a QR code.
+                {plainHttp
+                  ? "Use an https:// server URL to generate a pairing QR code."
+                  : "Enter a valid https:// server URL to generate a QR code."}
               </div>
             )}
           </div>

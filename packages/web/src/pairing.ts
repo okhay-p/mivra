@@ -48,14 +48,14 @@ function hostToHttpsUrl(host: string): string {
 }
 
 /**
- * Reachable non-loopback candidate URLs for pairing: the current browser origin first (when it isn't loopback),
- * followed by `https://<host>` for each non-loopback hostname in `MIVRA_ALLOWED_HOSTS`.
+ * Reachable non-loopback HTTPS candidate URLs for pairing: the current browser origin first (when it is HTTPS and
+ * not loopback), followed by `https://<host>` for each non-loopback hostname in `MIVRA_ALLOWED_HOSTS`.
  */
 export function candidatePairingUrls(allowedHosts: string[], currentOrigin: string): string[] {
   const candidates: string[] = [];
   const seenHosts = new Set<string>();
   const current = normalizePairingUrl(currentOrigin);
-  if (current.ok && !isLoopbackHost(current.hostname)) {
+  if (current.ok && !isLoopbackHost(current.hostname) && current.protocol === "https:") {
     candidates.push(current.url);
     seenHosts.add(current.hostname);
   }
