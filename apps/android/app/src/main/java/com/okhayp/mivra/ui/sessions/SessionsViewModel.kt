@@ -39,8 +39,8 @@ class SessionsViewModel(
     private var deleteJob: Job? = null
 
     fun bindConnection(connection: ServerConnection) {
-        if (currentConnection == connection && !_uiState.value.isLoading) return
-        val connectionChanged = currentConnection != connection
+        if (currentConnection == connection) return
+        val connectionChanged = currentConnection != null
         currentConnection = connection
         if (connectionChanged) {
             connectionGeneration += 1L

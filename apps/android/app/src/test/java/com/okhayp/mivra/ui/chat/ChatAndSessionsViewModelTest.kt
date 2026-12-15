@@ -244,12 +244,71 @@ class ChatAndSessionsViewModelTest {
         assertEquals("openai:gpt-6-luna", vm.uiState.value.modelPicker?.current?.model)
     }
 
+    @Test
+    fun syncConnectionWithSameServerPreservesActiveStreamAndDraft() = runTest(testDispatcher) {
+        val liveFlow = MutableSharedFlow<ChatStreamEvent>()
+        val fakeClient = FakeMivraChatClient(customStreamFlow = liveFlow)
+        val vm = ChatViewModel(fakeClient, idGenerator = { "u-rot" })
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+
+        vm.onComposerChanged("Unsent draft before streaming")
+        vm.syncConnection(connection)
+        assertEquals("Unsent draft before streaming", vm.uiState.value.composerText)
+
+        vm.sendMessage()
+        advanceUntilIdle()
+        liveFlow.emit(ChatStreamEvent.Chunk(UiMessageStreamChunk.TextDelta("t-1", "Streaming chunk")))
+        advanceUntilIdle()
+
+        // Simulate Activity recreation with the exact same server connection.
+        vm.syncConnection(connection)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.isStreaming)
+        assertEquals("sess-1", vm.uiState.value.sessionId)
+        val partial = (vm.uiState.value.streamingMessage?.parts?.first() as UiMessagePart.Text).text
+        assertEquals("Streaming chunk", partial)
+
+        // Switching to a different server must clear active session and stream state.
+        vm.syncConnection(ServerConnection(url = "https://other.example.com", token = "tok-2"))
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isStreaming)
+        assertEquals("", vm.uiState.value.sessionId)
+        assertTrue(vm.uiState.value.messages.isEmpty())
+    }
+
+    @Test
+    fun delayedModelCatalogDoesNotRevertNewerModelSelection() = runTest(testDispatcher) {
+        val listModelsGate = CompletableDeferred<Unit>()
+        val fakeClient = FakeMivraChatClient(listModelsGate = listModelsGate)
+        val vm = ChatViewModel(fakeClient)
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.isLoadingModels)
+
+        // User selects a new model before the initial catalog GET finishes.
+        vm.selectModel("openai:gpt-6-luna", "high")
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isUpdatingModel)
+
+        // Stale catalog response arrives afterwards with the old selection.
+        listModelsGate.complete(Unit)
+        advanceUntilIdle()
+
+        // Catalog GET was cancelled on PUT success (or merged without reverting current).
+        assertTrue(
+            vm.uiState.value.modelPicker == null ||
+                vm.uiState.value.modelPicker?.current?.model == "openai:gpt-6-luna",
+        )
+    }
+
     private class FakeMivraChatClient(
         private val sessions: MutableList<SessionSummary> = mutableListOf(),
         private val streamEvents: List<ChatStreamEvent> = emptyList(),
         private val customStreamFlow: Flow<ChatStreamEvent>? = null,
         private val createGate: CompletableDeferred<Unit>? = null,
         private val listMessagesGate: CompletableDeferred<Unit>? = null,
+        private val listModelsGate: CompletableDeferred<Unit>? = null,
         private val selectModelGate: CompletableDeferred<Unit>? = null,
     ) : MivraChatClient {
         private val storedMessages = mutableListOf<UiMessage>()
@@ -301,10 +360,12 @@ class ChatAndSessionsViewModelTest {
             return ApiResult.Success(Unit)
         }
 
-        override suspend fun listModels(connection: ServerConnection): ApiResult<ModelPickerState> =
-            ApiResult.Success(
+        override suspend fun listModels(connection: ServerConnection): ApiResult<ModelPickerState> {
+            val snapshotSelection = currentSelection
+            listModelsGate?.await()
+            return ApiResult.Success(
                 ModelPickerState(
-                    current = currentSelection,
+                    current = snapshotSelection,
                     suggested = listOf("google:gemini-4-neon", "openai:gpt-6-luna"),
                     models = listOf(
                         CatalogModel(
@@ -320,6 +381,7 @@ class ChatAndSessionsViewModelTest {
                     ),
                 ),
             )
+        }
 
         override suspend fun selectModel(
             connection: ServerConnection,

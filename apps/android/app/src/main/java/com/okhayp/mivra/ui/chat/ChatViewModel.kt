@@ -57,6 +57,21 @@ class ChatViewModel(
     private var connectionGeneration: Long = 0L
     private var sessionGeneration: Long = 0L
     private var streamGeneration: Long = 0L
+    private var modelSelectionGeneration: Long = 0L
+
+    /**
+     * Synchronizes connection changes without disrupting an active session or stream when
+     * the Activity is recreated with the same paired server.
+     */
+    fun syncConnection(newConnection: ServerConnection?) {
+        if (newConnection == null) {
+            clearConnection()
+            return
+        }
+        if (connection != null && connection != newConnection) {
+            clearConnection()
+        }
+    }
 
     fun openSession(connection: ServerConnection, session: SessionSummary) {
         val connectionChanged = this.connection != connection
@@ -110,6 +125,7 @@ class ChatViewModel(
         connectionGeneration += 1L
         sessionGeneration += 1L
         streamGeneration += 1L
+        modelSelectionGeneration += 1L
         streamJob?.cancel()
         streamJob = null
         loadMessagesJob?.cancel()
@@ -258,6 +274,9 @@ class ChatViewModel(
             when (val result = apiClient.selectModel(conn, ModelSelection(model = modelId, effort = effort))) {
                 is ApiResult.Success -> {
                     if (expectedConnectionGen != connectionGeneration) return@launch
+                    modelSelectionGeneration += 1L
+                    loadModelsJob?.cancel()
+                    loadModelsJob = null
                     _uiState.update { state ->
                         val updatedPicker = state.modelPicker?.copy(
                             current = result.data,
@@ -357,21 +376,33 @@ class ChatViewModel(
     private fun loadModels() {
         val conn = connection ?: return
         val expectedConnection = conn
+        val expectedConnectionGen = connectionGeneration
+        val expectedSelectionGen = modelSelectionGeneration
         loadModelsJob?.cancel()
         loadModelsJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingModels = true) }
             when (val result = apiClient.listModels(conn)) {
                 is ApiResult.Success -> {
-                    if (connection != expectedConnection) return@launch
-                    _uiState.update {
-                        it.copy(
+                    if (connection != expectedConnection || expectedConnectionGen != connectionGeneration) return@launch
+                    _uiState.update { state ->
+                        val mergedPicker = if (expectedSelectionGen != modelSelectionGeneration && state.modelPicker != null) {
+                            val newerSelection = state.modelPicker.current
+                            result.data.copy(
+                                current = newerSelection,
+                                recent = (listOf(newerSelection.model) + result.data.recent).distinct(),
+                                unavailable = null,
+                            )
+                        } else {
+                            result.data
+                        }
+                        state.copy(
                             isLoadingModels = false,
-                            modelPicker = result.data,
+                            modelPicker = mergedPicker,
                         )
                     }
                 }
                 is ApiResult.Failure -> {
-                    if (connection != expectedConnection) return@launch
+                    if (connection != expectedConnection || expectedConnectionGen != connectionGeneration) return@launch
                     _uiState.update { it.copy(isLoadingModels = false) }
                 }
             }

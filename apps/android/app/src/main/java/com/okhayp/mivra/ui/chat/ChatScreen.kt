@@ -3,6 +3,7 @@ package com.okhayp.mivra.ui.chat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -50,8 +52,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -94,7 +100,43 @@ fun ChatScreen(
         state.messages
     }
 
-    // Keep the viewport anchored near the latest message while messages arrive or stream.
+    var isFollowingBottom by rememberSaveable(state.sessionId) { mutableStateOf(true) }
+    var isUserDragging by remember { mutableStateOf(false) }
+    val currentIsStreaming by rememberUpdatedState(state.isStreaming)
+
+    LaunchedEffect(listState.interactionSource) {
+        listState.interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is DragInteraction.Start -> {
+                    isUserDragging = true
+                    isFollowingBottom = false
+                }
+                is DragInteraction.Stop, is DragInteraction.Cancel -> {
+                    isUserDragging = false
+                    if (!listState.isScrollInProgress) {
+                        isFollowingBottom = !listState.canScrollForward
+                    }
+                }
+            }
+        }
+    }
+
+    // Resume following when a scroll/fling settles at the bottom, and disengage if it settles away.
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }
+            .distinctUntilChanged()
+            .collect { (inProgress, canScrollForward) ->
+                if (!inProgress && !isUserDragging) {
+                    if (!canScrollForward) {
+                        isFollowingBottom = true
+                    } else if (isFollowingBottom && !currentIsStreaming) {
+                        isFollowingBottom = false
+                    }
+                }
+            }
+    }
+
+    // Keep the viewport anchored to the bottom sentinel while following, without overriding manual scroll.
     val streamingContentLength = state.streamingMessage?.parts?.sumOf { part ->
         when (part) {
             is UiMessagePart.Text -> part.text.length
@@ -102,13 +144,10 @@ fun ChatScreen(
             else -> 1
         }
     } ?: 0
-    LaunchedEffect(displayedMessages.size, streamingContentLength) {
-        if (displayedMessages.isNotEmpty()) {
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            val nearBottom = lastVisible >= (displayedMessages.lastIndex - 2).coerceAtLeast(0)
-            if (nearBottom || state.isStreaming) {
-                listState.scrollToItem(displayedMessages.lastIndex)
-            }
+    val bottomSentinelIndex = displayedMessages.size
+    LaunchedEffect(displayedMessages.size, streamingContentLength, isFollowingBottom) {
+        if (displayedMessages.isNotEmpty() && isFollowingBottom && !isUserDragging) {
+            listState.scrollToItem(bottomSentinelIndex)
         }
     }
 
@@ -160,7 +199,10 @@ fun ChatScreen(
                 isStreaming = state.isStreaming,
                 errorMessage = state.errorMessage,
                 onTextChanged = viewModel::onComposerChanged,
-                onSend = viewModel::sendMessage,
+                onSend = {
+                    isFollowingBottom = true
+                    viewModel.sendMessage()
+                },
                 onStop = viewModel::stopStreaming,
                 onDismissError = viewModel::clearError,
             )
@@ -222,6 +264,9 @@ fun ChatScreen(
                                 message = message,
                                 isStreaming = isActiveStreaming,
                             )
+                        }
+                        item(key = "chat-bottom-sentinel") {
+                            Spacer(modifier = Modifier.height(1.dp))
                         }
                     }
                 }
