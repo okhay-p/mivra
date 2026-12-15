@@ -176,9 +176,9 @@ class MarkdownParserTest {
     @Test
     fun hostileRepeatedDelimitersCompleteInLinearTime() {
         val startNs = System.nanoTime()
-        val unmatchedBrackets = "[".repeat(20_000)
-        val bracketsWithTail = "[".repeat(20_000) + "](https://example.com)"
-        val unmatchedStars = "*".repeat(20_000)
+        val unmatchedBrackets = "[".repeat(99_000)
+        val bracketsWithTail = "[".repeat(99_000) + "](https://example.com)"
+        val unmatchedStars = "*".repeat(99_000)
 
         assertEquals(1, MarkdownParser.parse(unmatchedBrackets).size)
         assertEquals(1, MarkdownParser.parse(bracketsWithTail).size)

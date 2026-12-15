@@ -32,22 +32,27 @@ class SessionsViewModel(
     val uiState: StateFlow<SessionsUiState> = _uiState.asStateFlow()
 
     private var currentConnection: ServerConnection? = null
+    private var connectionGeneration: Long = 0L
     private var loadJob: Job? = null
+    private var createJob: Job? = null
+    private var renameJob: Job? = null
+    private var deleteJob: Job? = null
 
     fun bindConnection(connection: ServerConnection) {
         if (currentConnection == connection && !_uiState.value.isLoading) return
         val connectionChanged = currentConnection != connection
         currentConnection = connection
         if (connectionChanged) {
-            loadJob?.cancel()
+            connectionGeneration += 1L
+            cancelActiveJobs()
             _uiState.value = SessionsUiState(isLoading = true)
         }
         loadSessions(isInitial = true)
     }
 
     fun clearConnection() {
-        loadJob?.cancel()
-        loadJob = null
+        connectionGeneration += 1L
+        cancelActiveJobs()
         currentConnection = null
         _uiState.value = SessionsUiState(isLoading = true)
     }
@@ -60,10 +65,13 @@ class SessionsViewModel(
     fun createSession(onCreated: (SessionSummary) -> Unit) {
         val connection = currentConnection ?: return
         if (_uiState.value.isCreating) return
-        viewModelScope.launch {
+        val expectedGen = connectionGeneration
+        createJob?.cancel()
+        createJob = viewModelScope.launch {
             _uiState.update { it.copy(isCreating = true, errorMessage = null) }
             when (val result = apiClient.createSession(connection)) {
                 is ApiResult.Success -> {
+                    if (expectedGen != connectionGeneration) return@launch
                     _uiState.update { state ->
                         state.copy(
                             isCreating = false,
@@ -73,6 +81,7 @@ class SessionsViewModel(
                     onCreated(result.data)
                 }
                 is ApiResult.Failure -> {
+                    if (expectedGen != connectionGeneration) return@launch
                     _uiState.update { it.copy(isCreating = false, errorMessage = result.message) }
                 }
             }
@@ -91,10 +100,13 @@ class SessionsViewModel(
         val connection = currentConnection ?: return
         val trimmed = newTitle.trim()
         if (trimmed.isEmpty()) return
-        viewModelScope.launch {
+        val expectedGen = connectionGeneration
+        renameJob?.cancel()
+        renameJob = viewModelScope.launch {
             _uiState.update { it.copy(renamingSession = null, errorMessage = null) }
             when (val result = apiClient.renameSession(connection, sessionId, trimmed)) {
                 is ApiResult.Success -> {
+                    if (expectedGen != connectionGeneration) return@launch
                     _uiState.update { state ->
                         state.copy(
                             sessions = state.sessions.map { if (it.id == sessionId) result.data else it },
@@ -102,6 +114,7 @@ class SessionsViewModel(
                     }
                 }
                 is ApiResult.Failure -> {
+                    if (expectedGen != connectionGeneration) return@launch
                     _uiState.update { it.copy(errorMessage = result.message) }
                 }
             }
@@ -118,15 +131,19 @@ class SessionsViewModel(
 
     fun confirmDelete(sessionId: String) {
         val connection = currentConnection ?: return
-        viewModelScope.launch {
+        val expectedGen = connectionGeneration
+        deleteJob?.cancel()
+        deleteJob = viewModelScope.launch {
             _uiState.update { it.copy(deletingSession = null, errorMessage = null) }
             when (val result = apiClient.deleteSession(connection, sessionId)) {
                 is ApiResult.Success -> {
+                    if (expectedGen != connectionGeneration) return@launch
                     _uiState.update { state ->
                         state.copy(sessions = state.sessions.filterNot { it.id == sessionId })
                     }
                 }
                 is ApiResult.Failure -> {
+                    if (expectedGen != connectionGeneration) return@launch
                     _uiState.update { it.copy(errorMessage = result.message) }
                 }
             }
@@ -137,8 +154,20 @@ class SessionsViewModel(
         _uiState.update { it.copy(errorMessage = null) }
     }
 
+    private fun cancelActiveJobs() {
+        loadJob?.cancel()
+        loadJob = null
+        createJob?.cancel()
+        createJob = null
+        renameJob?.cancel()
+        renameJob = null
+        deleteJob?.cancel()
+        deleteJob = null
+    }
+
     private fun loadSessions(isInitial: Boolean) {
         val connection = currentConnection ?: return
+        val expectedGen = connectionGeneration
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             _uiState.update { state ->
@@ -150,6 +179,7 @@ class SessionsViewModel(
             }
             when (val result = apiClient.listSessions(connection)) {
                 is ApiResult.Success -> {
+                    if (expectedGen != connectionGeneration) return@launch
                     _uiState.update {
                         it.copy(
                             isLoading = false,
@@ -160,6 +190,7 @@ class SessionsViewModel(
                     }
                 }
                 is ApiResult.Failure -> {
+                    if (expectedGen != connectionGeneration) return@launch
                     _uiState.update {
                         it.copy(
                             isLoading = false,

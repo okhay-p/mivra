@@ -22,6 +22,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -173,10 +174,83 @@ class ChatAndSessionsViewModelTest {
         )
     }
 
+    @Test
+    fun delayedSessionCreateAfterRePairingDoesNotInvokeCallbackOrMutateNewServer() = runTest(testDispatcher) {
+        val createGate = CompletableDeferred<Unit>()
+        val fakeClient = FakeMivraChatClient(
+            sessions = mutableListOf(sampleSession),
+            createGate = createGate,
+        )
+        val vm = SessionsViewModel(fakeClient)
+        vm.bindConnection(connection)
+        advanceUntilIdle()
+
+        var callbackInvoked = false
+        vm.createSession { callbackInvoked = true }
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.isCreating)
+
+        val secondServer = ServerConnection(url = "https://other.example.com", token = "tok-2")
+        vm.clearConnection()
+        vm.bindConnection(secondServer)
+        createGate.complete(Unit)
+        advanceUntilIdle()
+
+        assertFalse(callbackInvoked)
+        assertFalse(vm.uiState.value.isCreating)
+        assertTrue(vm.uiState.value.sessions.none { it.id == "sess-new" })
+    }
+
+    @Test
+    fun delayedHistoryLoadDoesNotOverwriteMessageSentDuringLoad() = runTest(testDispatcher) {
+        val listMessagesGate = CompletableDeferred<Unit>()
+        val liveFlow = MutableSharedFlow<ChatStreamEvent>()
+        val fakeClient = FakeMivraChatClient(
+            listMessagesGate = listMessagesGate,
+            customStreamFlow = liveFlow,
+        )
+        val vm = ChatViewModel(fakeClient, idGenerator = { "u-early" })
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.isLoadingMessages)
+
+        vm.onComposerChanged("Sent while loading")
+        vm.sendMessage()
+        listMessagesGate.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.isStreaming)
+        assertEquals(1, vm.uiState.value.messages.size)
+        assertEquals("u-early", vm.uiState.value.messages.first().id)
+    }
+
+    @Test
+    fun switchingSessionsDuringModelUpdateClearsUpdatingFlagOnCompletion() = runTest(testDispatcher) {
+        val selectModelGate = CompletableDeferred<Unit>()
+        val fakeClient = FakeMivraChatClient(selectModelGate = selectModelGate)
+        val vm = ChatViewModel(fakeClient)
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+
+        vm.selectModel("openai:gpt-6-luna", "high")
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.isUpdatingModel)
+
+        vm.openSession(connection, sampleSession.copy(id = "sess-2", title = "Second"))
+        selectModelGate.complete(Unit)
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isUpdatingModel)
+        assertEquals("openai:gpt-6-luna", vm.uiState.value.modelPicker?.current?.model)
+    }
+
     private class FakeMivraChatClient(
         private val sessions: MutableList<SessionSummary> = mutableListOf(),
         private val streamEvents: List<ChatStreamEvent> = emptyList(),
         private val customStreamFlow: Flow<ChatStreamEvent>? = null,
+        private val createGate: CompletableDeferred<Unit>? = null,
+        private val listMessagesGate: CompletableDeferred<Unit>? = null,
+        private val selectModelGate: CompletableDeferred<Unit>? = null,
     ) : MivraChatClient {
         private val storedMessages = mutableListOf<UiMessage>()
         var lastStopped: Pair<String, String>? = null
@@ -186,6 +260,7 @@ class ChatAndSessionsViewModelTest {
             ApiResult.Success(sessions.toList())
 
         override suspend fun createSession(connection: ServerConnection, title: String?): ApiResult<SessionSummary> {
+            createGate?.await()
             val created = SessionSummary(
                 id = "sess-new",
                 title = title ?: "New chat",
@@ -212,8 +287,10 @@ class ChatAndSessionsViewModelTest {
             return ApiResult.Success(Unit)
         }
 
-        override suspend fun listMessages(connection: ServerConnection, sessionId: String): ApiResult<List<UiMessage>> =
-            ApiResult.Success(storedMessages.toList())
+        override suspend fun listMessages(connection: ServerConnection, sessionId: String): ApiResult<List<UiMessage>> {
+            listMessagesGate?.await()
+            return ApiResult.Success(storedMessages.toList())
+        }
 
         override suspend fun stopChat(
             connection: ServerConnection,
@@ -248,6 +325,7 @@ class ChatAndSessionsViewModelTest {
             connection: ServerConnection,
             selection: ModelSelection,
         ): ApiResult<ModelSelection> {
+            selectModelGate?.await()
             currentSelection = selection
             return ApiResult.Success(selection)
         }

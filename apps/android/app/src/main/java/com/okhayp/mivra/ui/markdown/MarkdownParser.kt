@@ -291,8 +291,9 @@ object MarkdownParser {
         val result = mutableListOf<MarkdownInline>()
         val literal = StringBuilder()
 
-        // Memoize failed scans to EOF so repeated unmatched delimiters stay strictly O(N).
-        var linkScanExhausted = false
+        // Precompute the last possible link boundary once and budget total link scan steps to stay O(N).
+        val lastLinkBoundary = text.lastIndexOf("](")
+        var remainingLinkScanBudget = maxOf(4096, text.length * 2)
         var doubleDollarExhausted = false
         val failedMultiDelims = mutableSetOf<String>()
         val failedSingleDelims = mutableSetOf<Char>()
@@ -399,17 +400,15 @@ object MarkdownParser {
             }
 
             // Link [label](url)
-            if (ch == '[' && !linkScanExhausted) {
-                val parsedLink = tryParseLink(text, i, depth)
+            if (ch == '[' && i < lastLinkBoundary && remainingLinkScanBudget > 0) {
+                val parsedLink = tryParseLink(text, i, depth) { consumed ->
+                    remainingLinkScanBudget -= consumed
+                }
                 if (parsedLink != null) {
                     flushLiteral()
                     result.add(parsedLink.first)
                     i = parsedLink.second
                     continue
-                }
-                // If no `](` exists anywhere ahead, no later `[` can form a link either.
-                if (text.indexOf("](", i + 1) == -1) {
-                    linkScanExhausted = true
                 }
             }
 
@@ -605,7 +604,12 @@ object MarkdownParser {
         return !beforeIsWord && !afterIsWord
     }
 
-    private fun tryParseLink(text: String, openBracket: Int, depth: Int): Pair<MarkdownInline, Int>? {
+    private inline fun tryParseLink(
+        text: String,
+        openBracket: Int,
+        depth: Int,
+        onScanned: (Int) -> Unit,
+    ): Pair<MarkdownInline, Int>? {
         val labelLimit = minOf(text.length, openBracket + 1 + MAX_LINK_LABEL_CHARS)
         var i = openBracket + 1
         var bracketDepth = 1
@@ -618,6 +622,7 @@ object MarkdownParser {
             else if (text[i] == ']') bracketDepth--
             i++
         }
+        onScanned(i - openBracket)
         if (bracketDepth != 0) return null
         val closeBracket = i - 1
         if (closeBracket + 1 >= text.length || text[closeBracket + 1] != '(') return null
@@ -634,6 +639,7 @@ object MarkdownParser {
             else if (text[j] == ')') parenDepth--
             j++
         }
+        onScanned(j - closeBracket)
         if (parenDepth != 0) return null
         val closeParen = j - 1
         val rawUrl = text.substring(closeBracket + 2, closeParen).trim()

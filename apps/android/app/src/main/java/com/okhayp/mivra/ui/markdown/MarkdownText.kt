@@ -72,19 +72,18 @@ fun MarkdownText(
     textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
     textColor: Color = MaterialTheme.colorScheme.onSurface,
 ) {
-    val blocks by produceState(
-        initialValue = if (markdown.length < ASYNC_PARSE_THRESHOLD_CHARS) {
-            MarkdownParser.parse(markdown)
-        } else {
-            emptyList()
-        },
-        key1 = markdown,
-    ) {
-        if (markdown.length >= ASYNC_PARSE_THRESHOLD_CHARS) {
+    val blocks = if (markdown.length < ASYNC_PARSE_THRESHOLD_CHARS) {
+        remember(markdown) { MarkdownParser.parse(markdown) }
+    } else {
+        val asyncBlocks by produceState(
+            initialValue = emptyList<MarkdownBlock>(),
+            key1 = markdown,
+        ) {
             value = withContext(Dispatchers.Default) {
                 MarkdownParser.parse(markdown)
             }
         }
+        asyncBlocks
     }
     Column(
         modifier = modifier,
@@ -295,13 +294,16 @@ private fun DisplayMathBlock(
             displayMode = true,
         )
     }
-    val rendered by produceState<LatexRenderResult>(
-        initialValue = cached ?: LatexRenderResult.Fallback(tex),
-        key1 = tex,
-        key2 = textSizePx,
-        key3 = colorArgb,
-    ) {
-        if (cached == null) {
+    val current = if (cached != null) {
+        cached
+    } else {
+        val asyncResult by produceState<LatexRenderResult>(
+            initialValue = LatexRenderResult.Fallback(tex),
+            key1 = tex,
+            key2 = textSizePx,
+            key3 = colorArgb,
+        ) {
+            value = LatexRenderResult.Fallback(tex)
             value = LatexBitmapRenderer.renderAsync(
                 context = context,
                 tex = tex,
@@ -310,9 +312,10 @@ private fun DisplayMathBlock(
                 displayMode = true,
             )
         }
+        asyncResult
     }
 
-    when (val current = rendered) {
+    when (current) {
         is LatexRenderResult.Success -> {
             val widthDp = with(density) { current.widthPx.toDp() }
             val heightDp = with(density) { current.heightPx.toDp() }
@@ -435,26 +438,31 @@ private fun RichInlineText(
             }
         }
     }
-    val renderedFormulas by produceState(
-        initialValue = initialMap,
-        key1 = formulas,
-        key2 = textSizePx,
-        key3 = colorArgb,
-    ) {
-        val missing = formulas.filter { it !in value }
-        if (missing.isNotEmpty()) {
-            val updated = value.toMutableMap()
-            for (tex in missing) {
-                updated[tex] = LatexBitmapRenderer.renderAsync(
-                    context = context,
-                    tex = tex,
-                    textSizePx = textSizePx,
-                    colorArgb = colorArgb,
-                    displayMode = false,
-                )
+    val renderedFormulas = if (formulas.isEmpty() || initialMap.size == formulas.size) {
+        initialMap
+    } else {
+        val asyncFormulas by produceState(
+            initialValue = initialMap,
+            key1 = formulas,
+            key2 = textSizePx,
+            key3 = colorArgb,
+        ) {
+            value = initialMap
+            val updated = initialMap.toMutableMap()
+            for (tex in formulas) {
+                if (tex !in updated) {
+                    updated[tex] = LatexBitmapRenderer.renderAsync(
+                        context = context,
+                        tex = tex,
+                        textSizePx = textSizePx,
+                        colorArgb = colorArgb,
+                        displayMode = false,
+                    )
+                }
             }
             value = updated
         }
+        asyncFormulas
     }
 
     val (annotated, inlineContent) = remember(inlines, renderedFormulas, textSizePx, colorArgb, colorScheme) {
