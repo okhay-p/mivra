@@ -99,14 +99,24 @@ fun MarkdownText(
     }
 }
 
+const val MAX_LAZY_TABLE_COLUMNS = 20
+
 /**
  * Flattened unit for virtualized [androidx.compose.foundation.lazy.LazyColumn] rendering of
- * long or hostile Markdown documents (e.g. imported notes with tens of thousands of list rows).
+ * long or hostile Markdown documents (e.g. imported notes with tens of thousands of list or table rows).
  */
 sealed interface LazyMarkdownItem {
     data class Block(val block: MarkdownBlock) : LazyMarkdownItem
     data class BulletEntry(val inlines: List<MarkdownInline>) : LazyMarkdownItem
     data class OrderedEntry(val number: Int, val inlines: List<MarkdownInline>) : LazyMarkdownItem
+    data class TableHeader(
+        val cells: List<List<MarkdownInline>>,
+        val truncatedColumns: Boolean = false,
+    ) : LazyMarkdownItem
+    data class TableRow(
+        val cells: List<List<MarkdownInline>>,
+        val truncatedColumns: Boolean = false,
+    ) : LazyMarkdownItem
     data class Quoted(val inner: LazyMarkdownItem) : LazyMarkdownItem
 }
 
@@ -122,6 +132,24 @@ fun flattenMarkdownBlocksForLazyList(blocks: List<MarkdownBlock>): List<LazyMark
             is MarkdownBlock.OrderedList -> {
                 block.items.forEachIndexed { idx, item ->
                     out.add(LazyMarkdownItem.OrderedEntry(block.start + idx, item))
+                }
+            }
+            is MarkdownBlock.Table -> {
+                val truncated = block.headers.size > MAX_LAZY_TABLE_COLUMNS ||
+                    block.rows.any { it.size > MAX_LAZY_TABLE_COLUMNS }
+                out.add(
+                    LazyMarkdownItem.TableHeader(
+                        cells = block.headers.take(MAX_LAZY_TABLE_COLUMNS),
+                        truncatedColumns = truncated,
+                    ),
+                )
+                for (row in block.rows) {
+                    out.add(
+                        LazyMarkdownItem.TableRow(
+                            cells = row.take(MAX_LAZY_TABLE_COLUMNS),
+                            truncatedColumns = truncated,
+                        ),
+                    )
                 }
             }
             is MarkdownBlock.BlockQuote -> {
@@ -186,6 +214,60 @@ fun LazyMarkdownItemView(
                     textColor = textColor,
                     modifier = Modifier.weight(1f),
                 )
+            }
+        }
+        is LazyMarkdownItem.TableHeader -> {
+            Column(
+                modifier = modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    for (cell in item.cells) {
+                        RichInlineText(
+                            inlines = cell,
+                            textStyle = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            textColor = textColor,
+                            modifier = Modifier.width(120.dp),
+                        )
+                    }
+                    if (item.truncatedColumns) {
+                        Text(
+                            text = "…",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                HorizontalDivider()
+            }
+        }
+        is LazyMarkdownItem.TableRow -> {
+            Row(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                for (cell in item.cells) {
+                    RichInlineText(
+                        inlines = cell,
+                        textStyle = MaterialTheme.typography.bodyMedium,
+                        textColor = textColor,
+                        modifier = Modifier.width(120.dp),
+                    )
+                }
+                if (item.truncatedColumns) {
+                    Text(
+                        text = "…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
         is LazyMarkdownItem.Quoted -> {

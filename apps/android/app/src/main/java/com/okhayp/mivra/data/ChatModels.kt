@@ -77,6 +77,10 @@ sealed interface ApiResult<out T> {
 }
 
 sealed interface ChatStreamEvent {
+    data class ContinuationOpened(
+        val stopId: String? = null,
+        val errorHeader: String? = null,
+    ) : ChatStreamEvent
     data class Chunk(val chunk: UiMessageStreamChunk) : ChatStreamEvent
     data class Failure(
         val message: String,

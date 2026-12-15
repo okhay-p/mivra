@@ -497,6 +497,7 @@ class ChatAndSessionsViewModelTest {
         }
 
         var continuationEvents: List<ChatStreamEvent> = emptyList()
+        var customContinuationFlow: Flow<ChatStreamEvent>? = null
         var gradedAttemptHandler: ((String, JsonElement) -> ApiResult<ArtifactView>)? = null
 
         override suspend fun submitArtifactAttempt(
@@ -512,6 +513,7 @@ class ChatAndSessionsViewModelTest {
             connection: ServerConnection,
             sessionId: String,
         ): Flow<ChatStreamEvent> {
+            customContinuationFlow?.let { return it }
             val contText = continuationEvents
                 .filterIsInstance<ChatStreamEvent.Chunk>()
                 .map { it.chunk }
@@ -619,6 +621,120 @@ class ChatAndSessionsViewModelTest {
         assertTrue(
             vm.uiState.value.messages.any { msg ->
                 msg.parts.filterIsInstance<UiMessagePart.Text>().any { it.text.contains("Chain rule is cleared") }
+            },
+        )
+    }
+
+    @Test
+    fun stopStreamingCancelsLiveContinuationWithServerStopId() = runTest(testDispatcher) {
+        val ungradedMc = MultipleChoiceArtifactView(
+            id = "mc-stop-1",
+            createdAt = "2026-12-16T00:00:00.000Z",
+            spec = MultipleChoicePublic(
+                concept = "chain rule",
+                question = "Derivative of sin(x^2)?",
+                options = listOf(PublicChoiceOption("cos(x^2)"), PublicChoiceOption("2x cos(x^2)")),
+            ),
+        )
+        val liveCont = MutableSharedFlow<ChatStreamEvent>(replay = 0)
+        val fakeClient = FakeMivraChatClient()
+        fakeClient.storedMessages.add(
+            UiMessage(
+                id = "asst-1",
+                role = UiMessageRole.Assistant,
+                parts = listOf(UiMessagePart.DataArtifact(id = "mc-stop-1", data = ungradedMc)),
+            ),
+        )
+        fakeClient.gradedAttemptHandler = { _, _ ->
+            ApiResult.Success(
+                ungradedMc.copy(
+                    latestAttempt = MultipleChoiceAttempt(
+                        answer = MultipleChoiceAnswer(1),
+                        grade = MultipleChoiceGrade(true, 1, "Correct"),
+                        createdAt = "2026-12-16T00:01:00.000Z",
+                    ),
+                ),
+            )
+        }
+        fakeClient.customContinuationFlow = liveCont
+
+        val vm = ChatViewModel(fakeClient)
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+
+        vm.submitMultipleChoice("mc-stop-1", 1)
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(vm.uiState.value.isStreaming)
+
+        liveCont.emit(ChatStreamEvent.ContinuationOpened(stopId = "cont-stop-99"))
+        liveCont.emit(ChatStreamEvent.Chunk(UiMessageStreamChunk.TextDelta("t1", "Working...")))
+        testDispatcher.scheduler.runCurrent()
+
+        vm.stopStreaming()
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isStreaming)
+        assertEquals(sampleSession.id to "cont-stop-99", fakeClient.lastStopped)
+    }
+
+    @Test
+    fun clean204ContinuationStillReconcilesCompletedTutorReply() = runTest(testDispatcher) {
+        val ungradedMc = MultipleChoiceArtifactView(
+            id = "mc-fast-1",
+            createdAt = "2026-12-16T00:00:00.000Z",
+            spec = MultipleChoicePublic(
+                concept = "chain rule",
+                question = "Derivative of sin(x^2)?",
+                options = listOf(PublicChoiceOption("cos(x^2)"), PublicChoiceOption("2x cos(x^2)")),
+            ),
+        )
+        val fakeClient = FakeMivraChatClient()
+        fakeClient.storedMessages.add(
+            UiMessage(
+                id = "asst-1",
+                role = UiMessageRole.Assistant,
+                parts = listOf(UiMessagePart.DataArtifact(id = "mc-fast-1", data = ungradedMc)),
+            ),
+        )
+        fakeClient.gradedAttemptHandler = { _, _ ->
+            val graded = ungradedMc.copy(
+                latestAttempt = MultipleChoiceAttempt(
+                    answer = MultipleChoiceAnswer(1),
+                    grade = MultipleChoiceGrade(true, 1, "Correct"),
+                    createdAt = "2026-12-16T00:01:00.000Z",
+                ),
+            )
+            // Simulate continuation already persisted before Android subscribes (so GET /continuation returns 204).
+            fakeClient.storedMessages.clear()
+            fakeClient.storedMessages.add(
+                UiMessage(
+                    id = "asst-1",
+                    role = UiMessageRole.Assistant,
+                    parts = listOf(UiMessagePart.DataArtifact(id = "mc-fast-1", data = graded)),
+                ),
+            )
+            fakeClient.storedMessages.add(
+                UiMessage(
+                    id = "cont-persisted",
+                    role = UiMessageRole.Assistant,
+                    parts = listOf(UiMessagePart.Text(text = "Already finished continuation reply.")),
+                ),
+            )
+            ApiResult.Success(graded)
+        }
+        fakeClient.continuationEvents = listOf(ChatStreamEvent.Closed)
+
+        val vm = ChatViewModel(fakeClient)
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+
+        vm.submitMultipleChoice("mc-fast-1", 1)
+        advanceUntilIdle()
+
+        assertTrue(
+            vm.uiState.value.messages.any { msg ->
+                msg.parts.filterIsInstance<UiMessagePart.Text>()
+                    .any { it.text.contains("Already finished continuation reply.") }
             },
         )
     }

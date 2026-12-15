@@ -46,6 +46,7 @@ import com.okhayp.mivra.ui.courses.CourseOverviewViewModel
 import com.okhayp.mivra.ui.courses.CoursesViewModel
 import com.okhayp.mivra.ui.courses.LessonReaderViewModel
 import com.okhayp.mivra.ui.markdown.LazyMarkdownItem
+import com.okhayp.mivra.ui.markdown.MAX_LAZY_TABLE_COLUMNS
 import com.okhayp.mivra.ui.markdown.MarkdownParser
 import com.okhayp.mivra.ui.markdown.flattenMarkdownBlocksForLazyList
 import com.okhayp.mivra.ui.notes.MemoryKindFilter
@@ -338,6 +339,31 @@ class LearningViewModelsTest {
 
         assertEquals(20_000, lazyItems.size)
         assertTrue(lazyItems.all { it is LazyMarkdownItem.BulletEntry })
+
+        // Dense 20,000-row table also flattens into individual virtualized row items.
+        val denseTable = buildString {
+            append("a|b\n")
+            append("---|---\n")
+            repeat(20_000) { append("a|b\n") }
+        }
+        val tableItems = flattenMarkdownBlocksForLazyList(MarkdownParser.parse(denseTable))
+        assertEquals(20_001, tableItems.size)
+        assertTrue(tableItems.first() is LazyMarkdownItem.TableHeader)
+        assertTrue(tableItems.drop(1).all { it is LazyMarkdownItem.TableRow })
+
+        // Oversized column count is bounded to MAX_LAZY_TABLE_COLUMNS.
+        val wideHeader = (1..40).joinToString("|") { "c$it" }
+        val wideSep = (1..40).joinToString("|") { "---" }
+        val wideRow = (1..40).joinToString("|") { "v$it" }
+        val wideItems = flattenMarkdownBlocksForLazyList(
+            MarkdownParser.parse("$wideHeader\n$wideSep\n$wideRow\n"),
+        )
+        val header = wideItems[0] as LazyMarkdownItem.TableHeader
+        val row = wideItems[1] as LazyMarkdownItem.TableRow
+        assertEquals(MAX_LAZY_TABLE_COLUMNS, header.cells.size)
+        assertEquals(MAX_LAZY_TABLE_COLUMNS, row.cells.size)
+        assertTrue(header.truncatedColumns)
+        assertTrue(row.truncatedColumns)
     }
 
     private class FakeLearningClient : MivraLearningClient {

@@ -388,6 +388,20 @@ class MivraApiClient(
                 return true
             }
 
+            override fun onOpen(eventSource: EventSource, response: Response) {
+                val stopId = response.header("x-mivra-continuation-stop-id")?.takeIf { it.isNotBlank() }
+                val errorHeader = response.header("x-mivra-continuation-error")?.takeIf { it.isNotBlank() }
+                if (stopId != null || errorHeader != null) {
+                    deliver(
+                        eventSource,
+                        ChatStreamEvent.ContinuationOpened(
+                            stopId = stopId,
+                            errorHeader = errorHeader,
+                        ),
+                    )
+                }
+            }
+
             override fun onEvent(
                 eventSource: EventSource,
                 id: String?,
@@ -422,7 +436,19 @@ class MivraApiClient(
                 // HTTP 204 means no continuation is currently running for this session.
                 if (completed.get() || response?.code == 204) {
                     completed.set(true)
-                    deliver(eventSource, ChatStreamEvent.Closed)
+                    val continuationError = response?.header("x-mivra-continuation-error")
+                        ?.takeIf { it.isNotBlank() }
+                    if (continuationError != null) {
+                        deliver(
+                            eventSource,
+                            ChatStreamEvent.Failure(
+                                message = continuationError,
+                                statusCode = response.code,
+                            ),
+                        )
+                    } else {
+                        deliver(eventSource, ChatStreamEvent.Closed)
+                    }
                     close()
                     return
                 }

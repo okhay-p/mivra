@@ -230,7 +230,7 @@ class ChatViewModel(
                             }
                             _uiState.update { it.copy(errorMessage = event.message) }
                         }
-                        ChatStreamEvent.Closed -> Unit
+                        is ChatStreamEvent.ContinuationOpened, ChatStreamEvent.Closed -> Unit
                     }
                 }
             } catch (e: CancellationException) {
@@ -361,6 +361,15 @@ class ChatViewModel(
                         return@collect
                     }
                     when (event) {
+                        is ChatStreamEvent.ContinuationOpened -> {
+                            if (!event.stopId.isNullOrBlank()) {
+                                activeUserMessageId = event.stopId
+                            }
+                            if (!event.errorHeader.isNullOrBlank()) {
+                                streamError = event.errorHeader
+                                _uiState.update { it.copy(errorMessage = event.errorHeader) }
+                            }
+                        }
                         is ChatStreamEvent.Chunk -> {
                             receivedAnyChunk = true
                             val snapshot = accumulator.apply(event.chunk)
@@ -399,14 +408,11 @@ class ChatViewModel(
                             errorMessage = streamError ?: state.errorMessage,
                         )
                     }
+                    activeUserMessageId = null
                 }
             }
 
-            if (streamError == null &&
-                receivedAnyChunk &&
-                expectedSessionGen == sessionGeneration &&
-                expectedStreamGen == streamGeneration
-            ) {
+            if (expectedSessionGen == sessionGeneration && expectedStreamGen == streamGeneration) {
                 refreshMessagesSilently(conn, sessionId, expectedSessionGen)
             }
         }

@@ -229,10 +229,13 @@ class MivraChatApiClientTest {
             MockResponse()
                 .setResponseCode(200)
                 .setHeader("Content-Type", "text/event-stream")
+                .setHeader("x-mivra-continuation-stop-id", "stop-cont-42")
                 .setBody(ssePayload),
         )
 
         val events = client.streamContinuation(connection, "s-rev").toList()
+        val opened = assertIs<ChatStreamEvent.ContinuationOpened>(events.first())
+        assertEquals("stop-cont-42", opened.stopId)
         val deltas = events
             .filterIsInstance<ChatStreamEvent.Chunk>()
             .map { it.chunk }
@@ -247,5 +250,14 @@ class MivraChatApiClientTest {
         val noContEvents = client.streamContinuation(connection, "s-rev").toList()
         assertTrue(noContEvents.none { it is ChatStreamEvent.Failure })
         assertTrue(noContEvents.any { it is ChatStreamEvent.Closed })
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(204)
+                .setHeader("x-mivra-continuation-error", "The model request failed."),
+        )
+        val failed204Events = client.streamContinuation(connection, "s-rev").toList()
+        val failure = assertIs<ChatStreamEvent.Failure>(failed204Events.first())
+        assertEquals("The model request failed.", failure.message)
     }
 }
