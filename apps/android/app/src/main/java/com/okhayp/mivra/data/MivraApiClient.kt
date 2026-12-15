@@ -12,6 +12,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -271,6 +272,16 @@ class MivraApiClient(
         val completed = AtomicBoolean(false)
         val factory = EventSources.createFactory(streamingClient)
         val listener = object : EventSourceListener() {
+            private fun deliver(eventSource: EventSource, event: ChatStreamEvent): Boolean {
+                val result = trySendBlocking(event)
+                if (result.isFailure) {
+                    completed.set(true)
+                    eventSource.cancel()
+                    return false
+                }
+                return true
+            }
+
             override fun onEvent(
                 eventSource: EventSource,
                 id: String?,
@@ -284,7 +295,7 @@ class MivraApiClient(
                 ) {
                     completed.set(true)
                 }
-                trySend(ChatStreamEvent.Chunk(chunk))
+                if (!deliver(eventSource, ChatStreamEvent.Chunk(chunk))) return
                 if (chunk is UiMessageStreamChunk.Done) {
                     eventSource.cancel()
                     close()
@@ -293,7 +304,7 @@ class MivraApiClient(
 
             override fun onClosed(eventSource: EventSource) {
                 completed.set(true)
-                trySend(ChatStreamEvent.Closed)
+                deliver(eventSource, ChatStreamEvent.Closed)
                 close()
             }
 
@@ -303,7 +314,7 @@ class MivraApiClient(
                 response: Response?,
             ) {
                 if (completed.get()) {
-                    trySend(ChatStreamEvent.Closed)
+                    deliver(eventSource, ChatStreamEvent.Closed)
                     close()
                     return
                 }
@@ -318,7 +329,8 @@ class MivraApiClient(
                     !t?.message.isNullOrBlank() -> t!!.message!!
                     else -> "Lost connection to server while streaming."
                 }
-                trySend(
+                deliver(
+                    eventSource,
                     ChatStreamEvent.Failure(
                         message = message,
                         statusCode = statusCode,

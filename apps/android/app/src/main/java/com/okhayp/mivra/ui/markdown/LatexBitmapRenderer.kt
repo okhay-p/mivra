@@ -10,6 +10,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import ru.noties.jlatexmath.JLatexMathAndroid
 import ru.noties.jlatexmath.JLatexMathDrawable
 
@@ -18,6 +20,7 @@ sealed interface LatexRenderResult {
         val bitmap: ImageBitmap,
         val widthPx: Int,
         val heightPx: Int,
+        val byteCount: Int,
     ) : LatexRenderResult
 
     data class Fallback(val rawTex: String) : LatexRenderResult
@@ -33,20 +36,53 @@ private data class LatexCacheKey(
 /**
  * Native offline LaTeX math renderer backed by JLaTeXMath (ADR-020, no WebView).
  *
- * Caches rendered [ImageBitmap]s in an LRU cache so streaming deltas don't re-rasterize unchanged formulas,
- * and falls back cleanly to [LatexRenderResult.Fallback] when an unsupported macro fails to parse.
+ * Budgets its LRU cache by bytes (16 MiB), bounds TeX input length and bitmap dimensions,
+ * runs rasterization off the UI thread via [renderAsync], and falls back cleanly to
+ * [LatexRenderResult.Fallback] when an unsupported macro fails to parse.
  */
 object LatexBitmapRenderer {
-    private const val CACHE_SIZE = 256
-    private const val MAX_BITMAP_WIDTH_PX = 4096
-    private const val MAX_BITMAP_HEIGHT_PX = 2048
+    private const val MAX_CACHE_BYTES = 16 * 1024 * 1024
+    private const val MAX_TEX_CHARS = 2048
+    private const val MAX_BITMAP_WIDTH_PX = 2048
+    private const val MAX_BITMAP_HEIGHT_PX = 1024
 
     private val initialized = AtomicBoolean(false)
-    private val cache = LruCache<LatexCacheKey, LatexRenderResult>(CACHE_SIZE)
+    private val cache = object : LruCache<LatexCacheKey, LatexRenderResult>(MAX_CACHE_BYTES) {
+        override fun sizeOf(key: LatexCacheKey, value: LatexRenderResult): Int = when (value) {
+            is LatexRenderResult.Success -> value.byteCount.coerceAtLeast(1024)
+            is LatexRenderResult.Fallback -> 256
+        }
+    }
 
     fun ensureInitialized(context: Context) {
         if (initialized.compareAndSet(false, true)) {
             JLatexMathAndroid.init(context.applicationContext)
+        }
+    }
+
+    fun getCached(
+        tex: String,
+        textSizePx: Float,
+        colorArgb: Int,
+        displayMode: Boolean,
+    ): LatexRenderResult? {
+        val trimmed = tex.trim()
+        if (trimmed.isEmpty() || trimmed.length > MAX_TEX_CHARS) {
+            return LatexRenderResult.Fallback(tex)
+        }
+        return cache.get(cacheKey(trimmed, textSizePx, colorArgb, displayMode))
+    }
+
+    suspend fun renderAsync(
+        context: Context,
+        tex: String,
+        textSizePx: Float,
+        colorArgb: Int,
+        displayMode: Boolean,
+    ): LatexRenderResult {
+        getCached(tex, textSizePx, colorArgb, displayMode)?.let { return it }
+        return withContext(Dispatchers.Default) {
+            render(context, tex, textSizePx, colorArgb, displayMode)
         }
     }
 
@@ -58,29 +94,40 @@ object LatexBitmapRenderer {
         displayMode: Boolean,
     ): LatexRenderResult {
         val trimmed = tex.trim()
-        if (trimmed.isEmpty()) return LatexRenderResult.Fallback(tex)
+        if (trimmed.isEmpty() || trimmed.length > MAX_TEX_CHARS) {
+            return LatexRenderResult.Fallback(tex)
+        }
 
         ensureInitialized(context)
 
-        val effectiveTex = if (displayMode) "\\displaystyle $trimmed" else trimmed
-        val sizeBucket = textSizePx.roundToInt().coerceAtLeast(12)
-        val key = LatexCacheKey(
-            tex = effectiveTex,
-            displayMode = displayMode,
-            textSizePxBucket = sizeBucket,
-            colorArgb = colorArgb,
-        )
+        val key = cacheKey(trimmed, textSizePx, colorArgb, displayMode)
         cache.get(key)?.let { return it }
 
         val result = renderUncached(
             rawTex = trimmed,
-            effectiveTex = effectiveTex,
-            textSizePx = sizeBucket.toFloat(),
+            effectiveTex = key.tex,
+            textSizePx = key.textSizePxBucket.toFloat(),
             colorArgb = colorArgb,
             displayMode = displayMode,
         )
         cache.put(key, result)
         return result
+    }
+
+    private fun cacheKey(
+        trimmedTex: String,
+        textSizePx: Float,
+        colorArgb: Int,
+        displayMode: Boolean,
+    ): LatexCacheKey {
+        val effectiveTex = if (displayMode) "\\displaystyle $trimmedTex" else trimmedTex
+        val sizeBucket = textSizePx.roundToInt().coerceIn(12, 160)
+        return LatexCacheKey(
+            tex = effectiveTex,
+            displayMode = displayMode,
+            textSizePxBucket = sizeBucket,
+            colorArgb = colorArgb,
+        )
     }
 
     private fun renderUncached(
@@ -125,6 +172,7 @@ object LatexBitmapRenderer {
                 bitmap = bitmap.asImageBitmap(),
                 widthPx = width,
                 heightPx = height,
+                byteCount = bitmap.allocationByteCount,
             )
         } catch (e: CancellationException) {
             throw e

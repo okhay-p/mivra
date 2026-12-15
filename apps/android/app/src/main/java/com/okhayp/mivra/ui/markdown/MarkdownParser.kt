@@ -8,16 +8,20 @@ import java.net.URI
  */
 object MarkdownParser {
     private const val MAX_NESTING_DEPTH = 8
+    const val MAX_MARKDOWN_CHARS = 100_000
+    private const val MAX_LINK_LABEL_CHARS = 1000
+    private const val MAX_LINK_URL_CHARS = 2048
 
-    private val HEADING_REGEX = Regex("^ {0,3}(#{1,6})(?:[ \\t]+(.*?))?[ \\t]*#*[ \\t]*$")
-    private val THEMATIC_BREAK_REGEX = Regex("^ {0,3}(?:(?:\\*[ \\t]*){3,}|(?:-[ \\t]*){3,}|(?:_[ \\t]*){3,})$")
+    private val HEADING_REGEX = Regex("^ {0,3}(#{1,6})(?:[ \\t]+(.*))?$")
     private val BULLET_ITEM_REGEX = Regex("^ {0,3}[-*+]\\s+(.*)$")
     private val ORDERED_ITEM_REGEX = Regex("^ {0,3}(\\d{1,9})[.)]\\s+(.*)$")
     private val CODE_FENCE_OPEN_REGEX = Regex("^ {0,3}(`{3,}|~{3,})\\s*([^`\\s]*).*$")
-    private val TABLE_SEPARATOR_REGEX = Regex("^\\s*\\|?(?:\\s*:?-{3,}:?\\s*\\|)+(?:\\s*:?-{3,}:?\\s*\\|?)?\\s*$")
 
     fun parse(markdown: String): List<MarkdownBlock> {
         if (markdown.isBlank()) return emptyList()
+        if (markdown.length > MAX_MARKDOWN_CHARS) {
+            return listOf(MarkdownBlock.Paragraph(listOf(MarkdownInline.Text(markdown))))
+        }
         val normalized = markdown.replace("\r\n", "\n").replace('\r', '\n')
         return parseBlocks(normalized.split('\n'), depth = 0)
     }
@@ -101,14 +105,14 @@ object MarkdownParser {
             val headingMatch = HEADING_REGEX.matchEntire(line)
             if (headingMatch != null) {
                 val level = headingMatch.groupValues[1].length
-                val text = headingMatch.groupValues[2].trim()
+                val text = headingMatch.groupValues[2].trim().trimEnd('#').trimEnd()
                 blocks.add(MarkdownBlock.Heading(level = level, inlines = parseInlines(text, depth = 0)))
                 i++
                 continue
             }
 
             // 4. Thematic break
-            if (THEMATIC_BREAK_REGEX.matches(line)) {
+            if (isThematicBreak(line)) {
                 blocks.add(MarkdownBlock.ThematicBreak)
                 i++
                 continue
@@ -127,7 +131,7 @@ object MarkdownParser {
             }
 
             // 6. GFM Table
-            if (i + 1 < lines.size && line.contains('|') && TABLE_SEPARATOR_REGEX.matches(lines[i + 1])) {
+            if (i + 1 < lines.size && line.contains('|') && isTableSeparator(lines[i + 1])) {
                 val headers = splitTableRow(line).map { parseInlines(it, depth = 0) }
                 i += 2
                 val rows = mutableListOf<List<List<MarkdownInline>>>()
@@ -190,7 +194,7 @@ object MarkdownParser {
                 if (paragraphLines.isNotEmpty() &&
                     i + 1 < lines.size &&
                     lines[i].contains('|') &&
-                    TABLE_SEPARATOR_REGEX.matches(lines[i + 1])
+                    isTableSeparator(lines[i + 1])
                 ) {
                     break
                 }
@@ -222,10 +226,42 @@ object MarkdownParser {
         return CODE_FENCE_OPEN_REGEX.matches(line) ||
             trimmed.startsWith("$$") ||
             HEADING_REGEX.matches(line) ||
-            THEMATIC_BREAK_REGEX.matches(line) ||
+            isThematicBreak(line) ||
             trimmed.startsWith(">") ||
             BULLET_ITEM_REGEX.matches(line) ||
             ORDERED_ITEM_REGEX.matches(line)
+    }
+
+    private fun isThematicBreak(line: String): Boolean {
+        var i = 0
+        while (i < line.length && i < 3 && line[i] == ' ') i++
+        if (i >= line.length) return false
+        val marker = line[i]
+        if (marker != '*' && marker != '-' && marker != '_') return false
+        var count = 0
+        for (j in i until line.length) {
+            when (line[j]) {
+                marker -> count++
+                ' ', '\t' -> Unit
+                else -> return false
+            }
+        }
+        return count >= 3
+    }
+
+    private fun isTableSeparator(line: String): Boolean {
+        if (!line.contains('|')) return false
+        val cells = splitTableRow(line)
+        if (cells.isEmpty()) return false
+        return cells.all { cell ->
+            if (cell.isEmpty()) return@all false
+            var start = 0
+            var end = cell.length
+            if (cell[start] == ':') start++
+            if (end > start && cell[end - 1] == ':') end--
+            val dashCount = end - start
+            dashCount >= 3 && (start until end).all { cell[it] == '-' }
+        }
     }
 
     private fun splitTableRow(line: String): List<String> {
@@ -254,6 +290,13 @@ object MarkdownParser {
 
         val result = mutableListOf<MarkdownInline>()
         val literal = StringBuilder()
+
+        // Memoize failed scans to EOF so repeated unmatched delimiters stay strictly O(N).
+        var linkScanExhausted = false
+        var doubleDollarExhausted = false
+        val failedMultiDelims = mutableSetOf<String>()
+        val failedSingleDelims = mutableSetOf<Char>()
+        val failedBacktickRuns = mutableSetOf<Int>()
 
         fun flushLiteral() {
             if (literal.isNotEmpty()) {
@@ -290,7 +333,13 @@ object MarkdownParser {
             if (ch == '`') {
                 var tickCount = 0
                 while (i + tickCount < text.length && text[i + tickCount] == '`') tickCount++
-                val closeIdx = findClosingBackticks(text, i + tickCount, tickCount)
+                val closeIdx = if (tickCount in failedBacktickRuns) {
+                    null
+                } else {
+                    findClosingBackticks(text, i + tickCount, tickCount).also {
+                        if (it == null) failedBacktickRuns.add(tickCount)
+                    }
+                }
                 if (closeIdx != null) {
                     flushLiteral()
                     val raw = text.substring(i + tickCount, closeIdx)
@@ -312,7 +361,13 @@ object MarkdownParser {
             // Inline math ($...$ or inline $$...$$)
             if (ch == '$') {
                 if (i + 1 < text.length && text[i + 1] == '$') {
-                    val closeIdx = findClosingDoubleDollar(text, i + 2)
+                    val closeIdx = if (doubleDollarExhausted) {
+                        null
+                    } else {
+                        findClosingDoubleDollar(text, i + 2).also {
+                            if (it == null) doubleDollarExhausted = true
+                        }
+                    }
                     if (closeIdx != null && closeIdx > i + 2) {
                         val tex = text.substring(i + 2, closeIdx).trim()
                         if (tex.isNotEmpty()) {
@@ -344,7 +399,7 @@ object MarkdownParser {
             }
 
             // Link [label](url)
-            if (ch == '[') {
+            if (ch == '[' && !linkScanExhausted) {
                 val parsedLink = tryParseLink(text, i, depth)
                 if (parsedLink != null) {
                     flushLiteral()
@@ -352,10 +407,14 @@ object MarkdownParser {
                     i = parsedLink.second
                     continue
                 }
+                // If no `](` exists anywhere ahead, no later `[` can form a link either.
+                if (text.indexOf("](", i + 1) == -1) {
+                    linkScanExhausted = true
+                }
             }
 
             // Strikethrough ~~...~~
-            if (ch == '~' && i + 1 < text.length && text[i + 1] == '~') {
+            if (ch == '~' && i + 1 < text.length && text[i + 1] == '~' && "~~" !in failedMultiDelims) {
                 val closeIdx = findClosingDelimiter(text, i + 2, "~~")
                 if (closeIdx != null && closeIdx > i + 2) {
                     flushLiteral()
@@ -366,6 +425,8 @@ object MarkdownParser {
                     )
                     i = closeIdx + 2
                     continue
+                } else if (closeIdx == null) {
+                    failedMultiDelims.add("~~")
                 }
             }
 
@@ -376,7 +437,13 @@ object MarkdownParser {
                 text[i + 2] == ch
             ) {
                 val delim = "$ch$ch$ch"
-                val closeIdx = findClosingDelimiter(text, i + 3, delim)
+                val closeIdx = if (delim in failedMultiDelims) {
+                    null
+                } else {
+                    findClosingDelimiter(text, i + 3, delim).also {
+                        if (it == null) failedMultiDelims.add(delim)
+                    }
+                }
                 if (closeIdx != null && closeIdx > i + 3) {
                     flushLiteral()
                     val inner = parseInlines(text.substring(i + 3, closeIdx), depth + 1)
@@ -389,7 +456,13 @@ object MarkdownParser {
             // Strong **...** or __...__
             if ((ch == '*' || ch == '_') && i + 1 < text.length && text[i + 1] == ch) {
                 val delim = "$ch$ch"
-                val closeIdx = findClosingDelimiter(text, i + 2, delim)
+                val closeIdx = if (delim in failedMultiDelims) {
+                    null
+                } else {
+                    findClosingDelimiter(text, i + 2, delim).also {
+                        if (it == null) failedMultiDelims.add(delim)
+                    }
+                }
                 if (closeIdx != null && closeIdx > i + 2 && isValidEmphasisBoundary(text, i, closeIdx + 2, ch)) {
                     flushLiteral()
                     result.add(
@@ -403,9 +476,11 @@ object MarkdownParser {
             }
 
             // Emphasis *...* or _..._
-            if (ch == '*' || ch == '_') {
+            if ((ch == '*' || ch == '_') && ch !in failedSingleDelims) {
                 val closeIdx = findClosingSingleEmphasis(text, i + 1, ch)
-                if (closeIdx != null &&
+                if (closeIdx == null) {
+                    failedSingleDelims.add(ch)
+                } else if (
                     closeIdx > i + 1 &&
                     !text[i + 1].isWhitespace() &&
                     !text[closeIdx - 1].isWhitespace() &&
@@ -531,9 +606,10 @@ object MarkdownParser {
     }
 
     private fun tryParseLink(text: String, openBracket: Int, depth: Int): Pair<MarkdownInline, Int>? {
+        val labelLimit = minOf(text.length, openBracket + 1 + MAX_LINK_LABEL_CHARS)
         var i = openBracket + 1
         var bracketDepth = 1
-        while (i < text.length && bracketDepth > 0) {
+        while (i < labelLimit && bracketDepth > 0) {
             if (text[i] == '\\') {
                 i += 2
                 continue
@@ -546,9 +622,10 @@ object MarkdownParser {
         val closeBracket = i - 1
         if (closeBracket + 1 >= text.length || text[closeBracket + 1] != '(') return null
 
+        val urlLimit = minOf(text.length, closeBracket + 2 + MAX_LINK_URL_CHARS)
         var j = closeBracket + 2
         var parenDepth = 1
-        while (j < text.length && parenDepth > 0) {
+        while (j < urlLimit && parenDepth > 0) {
             if (text[j] == '\\') {
                 j += 2
                 continue

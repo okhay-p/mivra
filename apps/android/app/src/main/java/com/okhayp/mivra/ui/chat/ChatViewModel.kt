@@ -53,17 +53,31 @@ class ChatViewModel(
     private var loadModelsJob: Job? = null
     private var streamJob: Job? = null
     private var activeUserMessageId: String? = null
+    private var sessionGeneration: Long = 0L
+    private var streamGeneration: Long = 0L
 
     fun openSession(connection: ServerConnection, session: SessionSummary) {
-        val sameSession = this.connection == connection && _uiState.value.sessionId == session.id
+        val connectionChanged = this.connection != connection
+        val sameSession = !connectionChanged && _uiState.value.sessionId == session.id
         this.connection = connection
+
         if (sameSession) {
             _uiState.update { it.copy(sessionTitle = session.title) }
+            if (!_uiState.value.isStreaming) {
+                loadMessages(session.id, showLoading = _uiState.value.messages.isEmpty())
+            }
+            if (_uiState.value.modelPicker == null) {
+                loadModels()
+            }
             return
         }
 
+        sessionGeneration += 1L
+        streamGeneration += 1L
         streamJob?.cancel()
         streamJob = null
+        loadMessagesJob?.cancel()
+        loadMessagesJob = null
         activeUserMessageId = null
 
         _uiState.update { state ->
@@ -76,10 +90,26 @@ class ChatViewModel(
                 isStreaming = false,
                 composerText = "",
                 errorMessage = null,
+                modelPicker = if (connectionChanged) null else state.modelPicker,
+                isModelPickerOpen = false,
             )
         }
-        loadMessages(session.id)
+        loadMessages(session.id, showLoading = true)
         loadModels()
+    }
+
+    fun clearConnection() {
+        sessionGeneration += 1L
+        streamGeneration += 1L
+        streamJob?.cancel()
+        streamJob = null
+        loadMessagesJob?.cancel()
+        loadMessagesJob = null
+        loadModelsJob?.cancel()
+        loadModelsJob = null
+        activeUserMessageId = null
+        connection = null
+        _uiState.value = ChatUiState()
     }
 
     fun onComposerChanged(text: String) {
@@ -105,7 +135,10 @@ class ChatViewModel(
             initialMetadata = initialModel?.let { UiMessageMetadata(model = it) },
         )
 
+        val expectedSessionGen = sessionGeneration
+        val expectedStreamGen = ++streamGeneration
         activeUserMessageId = userMessageId
+
         _uiState.update { state ->
             state.copy(
                 messages = state.messages + userMessage,
@@ -121,6 +154,9 @@ class ChatViewModel(
             var streamError: String? = null
             try {
                 apiClient.streamChat(conn, sessionId, userMessage).collect { event ->
+                    if (expectedSessionGen != sessionGeneration || expectedStreamGen != streamGeneration) {
+                        return@collect
+                    }
                     when (event) {
                         is ChatStreamEvent.Chunk -> {
                             val snapshot = accumulator.apply(event.chunk)
@@ -144,26 +180,30 @@ class ChatViewModel(
             } catch (e: CancellationException) {
                 throw e
             } finally {
-                val finalSnapshot = accumulator.snapshot()
-                val finalizedMessage = finalSnapshot.message
-                _uiState.update { state ->
-                    val updatedMessages = if (finalizedMessage.parts.isNotEmpty()) {
-                        state.messages + finalizedMessage
-                    } else {
-                        state.messages
+                if (expectedSessionGen == sessionGeneration && expectedStreamGen == streamGeneration) {
+                    val finalizedMessage = accumulator.snapshot().message
+                    _uiState.update { state ->
+                        val updatedMessages = if (finalizedMessage.parts.isNotEmpty()) {
+                            state.messages + finalizedMessage
+                        } else {
+                            state.messages
+                        }
+                        state.copy(
+                            messages = updatedMessages,
+                            streamingMessage = null,
+                            isStreaming = false,
+                            errorMessage = streamError ?: state.errorMessage,
+                        )
                     }
-                    state.copy(
-                        messages = updatedMessages,
-                        streamingMessage = null,
-                        isStreaming = false,
-                        errorMessage = streamError ?: state.errorMessage,
-                    )
+                    activeUserMessageId = null
                 }
-                activeUserMessageId = null
             }
 
-            if (streamError == null && _uiState.value.sessionId == sessionId) {
-                refreshMessagesSilently(conn, sessionId)
+            if (streamError == null &&
+                expectedSessionGen == sessionGeneration &&
+                expectedStreamGen == streamGeneration
+            ) {
+                refreshMessagesSilently(conn, sessionId, expectedSessionGen)
             }
         }
     }
@@ -195,10 +235,12 @@ class ChatViewModel(
     fun selectModel(modelId: String, effort: String?, closeAfter: Boolean = true) {
         val conn = connection ?: return
         if (_uiState.value.isUpdatingModel) return
+        val expectedSessionGen = sessionGeneration
         viewModelScope.launch {
             _uiState.update { it.copy(isUpdatingModel = true, errorMessage = null) }
             when (val result = apiClient.selectModel(conn, ModelSelection(model = modelId, effort = effort))) {
                 is ApiResult.Success -> {
+                    if (expectedSessionGen != sessionGeneration) return@launch
                     _uiState.update { state ->
                         val updatedPicker = state.modelPicker?.copy(
                             current = result.data,
@@ -213,6 +255,7 @@ class ChatViewModel(
                     }
                 }
                 is ApiResult.Failure -> {
+                    if (expectedSessionGen != sessionGeneration) return@launch
                     _uiState.update {
                         it.copy(
                             isUpdatingModel = false,
@@ -226,21 +269,24 @@ class ChatViewModel(
 
     fun reloadMessages() {
         val sessionId = _uiState.value.sessionId
-        if (sessionId.isNotEmpty()) loadMessages(sessionId)
+        if (sessionId.isNotEmpty()) loadMessages(sessionId, showLoading = true)
     }
 
     fun clearError() {
         _uiState.update { it.copy(errorMessage = null) }
     }
 
-    private fun loadMessages(sessionId: String) {
+    private fun loadMessages(sessionId: String, showLoading: Boolean) {
         val conn = connection ?: return
+        val expectedSessionGen = sessionGeneration
         loadMessagesJob?.cancel()
         loadMessagesJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingMessages = true, errorMessage = null) }
+            if (showLoading) {
+                _uiState.update { it.copy(isLoadingMessages = true, errorMessage = null) }
+            }
             when (val result = apiClient.listMessages(conn, sessionId)) {
                 is ApiResult.Success -> {
-                    if (_uiState.value.sessionId != sessionId) return@launch
+                    if (expectedSessionGen != sessionGeneration || _uiState.value.sessionId != sessionId) return@launch
                     _uiState.update {
                         it.copy(
                             isLoadingMessages = false,
@@ -250,7 +296,7 @@ class ChatViewModel(
                     }
                 }
                 is ApiResult.Failure -> {
-                    if (_uiState.value.sessionId != sessionId) return@launch
+                    if (expectedSessionGen != sessionGeneration || _uiState.value.sessionId != sessionId) return@launch
                     _uiState.update {
                         it.copy(
                             isLoadingMessages = false,
@@ -262,10 +308,17 @@ class ChatViewModel(
         }
     }
 
-    private suspend fun refreshMessagesSilently(conn: ServerConnection, sessionId: String) {
+    private suspend fun refreshMessagesSilently(
+        conn: ServerConnection,
+        sessionId: String,
+        expectedSessionGen: Long,
+    ) {
         when (val result = apiClient.listMessages(conn, sessionId)) {
             is ApiResult.Success -> {
-                if (_uiState.value.sessionId == sessionId && !_uiState.value.isStreaming) {
+                if (expectedSessionGen == sessionGeneration &&
+                    _uiState.value.sessionId == sessionId &&
+                    !_uiState.value.isStreaming
+                ) {
                     _uiState.update { it.copy(messages = result.data) }
                 }
             }
@@ -275,11 +328,13 @@ class ChatViewModel(
 
     private fun loadModels() {
         val conn = connection ?: return
+        val expectedConnection = conn
         loadModelsJob?.cancel()
         loadModelsJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingModels = true) }
             when (val result = apiClient.listModels(conn)) {
                 is ApiResult.Success -> {
+                    if (connection != expectedConnection) return@launch
                     _uiState.update {
                         it.copy(
                             isLoadingModels = false,
@@ -288,6 +343,7 @@ class ChatViewModel(
                     }
                 }
                 is ApiResult.Failure -> {
+                    if (connection != expectedConnection) return@launch
                     _uiState.update { it.copy(isLoadingModels = false) }
                 }
             }

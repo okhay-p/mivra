@@ -63,8 +63,10 @@ fun MivraApp() {
         var destination by remember { mutableStateOf<MivraDestination>(MivraDestination.Sessions) }
 
         LaunchedEffect(connection) {
+            destination = MivraDestination.Sessions
+            chatViewModel.clearConnection()
             if (connection == null) {
-                destination = MivraDestination.Sessions
+                sessionsViewModel.clearConnection()
             } else {
                 sessionsViewModel.bindConnection(connection)
             }

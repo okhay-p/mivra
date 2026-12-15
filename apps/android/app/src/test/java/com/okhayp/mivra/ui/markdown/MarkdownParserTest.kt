@@ -172,4 +172,19 @@ class MarkdownParserTest {
         assertEquals("python", code.language)
         assertEquals("def partial():", code.code)
     }
+
+    @Test
+    fun hostileRepeatedDelimitersCompleteInLinearTime() {
+        val startNs = System.nanoTime()
+        val unmatchedBrackets = "[".repeat(20_000)
+        val bracketsWithTail = "[".repeat(20_000) + "](https://example.com)"
+        val unmatchedStars = "*".repeat(20_000)
+
+        assertEquals(1, MarkdownParser.parse(unmatchedBrackets).size)
+        assertEquals(1, MarkdownParser.parse(bracketsWithTail).size)
+        assertEquals(1, MarkdownParser.parse(unmatchedStars).size)
+
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        assert(elapsedMs < 1500L) { "Hostile markdown parsing took ${elapsedMs}ms" }
+    }
 }

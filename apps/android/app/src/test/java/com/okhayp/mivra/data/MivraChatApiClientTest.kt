@@ -1,5 +1,6 @@
 package com.okhayp.mivra.data
 
+import com.okhayp.mivra.protocol.MivraJson
 import com.okhayp.mivra.protocol.UiMessage
 import com.okhayp.mivra.protocol.UiMessagePart
 import com.okhayp.mivra.protocol.UiMessageRole
@@ -10,8 +11,12 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 
@@ -142,6 +147,53 @@ class MivraChatApiClientTest {
         assertEquals("POST", req.method)
         assertEquals("/api/sessions/s1/chat", req.path)
         assertEquals("text/event-stream", req.getHeader("Accept"))
+
+        // Verify outgoing user message includes the required `type: "text"` discriminator.
+        val bodyObj = MivraJson.parseToJsonElement(req.body.readUtf8()).jsonObject
+        val msgObj = bodyObj["message"]!!.jsonObject
+        assertEquals("u-1", msgObj["id"]?.jsonPrimitive?.content)
+        assertEquals("user", msgObj["role"]?.jsonPrimitive?.content)
+        val firstPart = msgObj["parts"]!!.jsonArray.first().jsonObject
+        assertEquals("text", firstPart["type"]?.jsonPrimitive?.content)
+        assertEquals("Explain x^2", firstPart["text"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun streamChatDoesNotDropEventsUnderBackpressure() = runTest {
+        val totalDeltas = 250
+        val ssePayload = buildString {
+            append("data: {\"type\":\"start\",\"messageId\":\"a-burst\"}\n\n")
+            append("data: {\"type\":\"text-start\",\"id\":\"t-1\"}\n\n")
+            repeat(totalDeltas) { idx ->
+                append("data: {\"type\":\"text-delta\",\"id\":\"t-1\",\"delta\":\"$idx,\"}\n\n")
+            }
+            append("data: {\"type\":\"text-end\",\"id\":\"t-1\"}\n\n")
+            append("data: {\"type\":\"finish\",\"finishReason\":\"stop\"}\n\n")
+            append("data: [DONE]\n\n")
+        }
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(ssePayload),
+        )
+
+        val userMsg = UiMessage(
+            id = "u-burst",
+            role = UiMessageRole.User,
+            parts = listOf(UiMessagePart.Text(text = "Burst test")),
+        )
+        val received = mutableListOf<String>()
+        client.streamChat(connection, "s1", userMsg).collect { event ->
+            delay(1)
+            if (event is ChatStreamEvent.Chunk && event.chunk is UiMessageStreamChunk.TextDelta) {
+                received.add(event.chunk.delta)
+            }
+        }
+
+        assertEquals(totalDeltas, received.size)
+        assertEquals("0,", received.first())
+        assertEquals("${totalDeltas - 1},", received.last())
     }
 
     @Test

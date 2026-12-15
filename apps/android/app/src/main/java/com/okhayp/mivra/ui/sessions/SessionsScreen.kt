@@ -186,7 +186,7 @@ fun SessionsScreen(
 
     state.deletingSession?.let { target ->
         DeleteSessionDialog(
-            sessionTitle = target.title,
+            session = target,
             onDismiss = viewModel::dismissDelete,
             onConfirm = { viewModel.confirmDelete(target.id) },
         )
@@ -401,17 +401,28 @@ private fun RenameSessionDialog(
 
 @Composable
 private fun DeleteSessionDialog(
-    sessionTitle: String,
+    session: SessionSummary,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
     val semantics = LocalMivraSemanticColors.current
+    val displayTitle = session.title.ifBlank { "Untitled chat" }
+    val isRoadmap = session.roadmapId != null && session.courseId == null
+    val isCourse = session.courseId != null
+
+    val description = when {
+        isRoadmap ->
+            "This deletes the roadmap and its placement chat. It can't be undone. Its courses are kept, with their lessons and everything you've answered in them: they're only detached from the roadmap and move back into your list."
+        isCourse ->
+            "This deletes the course with its syllabus, lessons and every lesson's chat. It can't be undone. What Mivra remembers about you and your library sources are kept."
+        else ->
+            "This deletes the session and its messages. It can't be undone. What Mivra remembers about you and your library sources are kept."
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Delete chat?") },
-        text = {
-            Text("Delete \"${sessionTitle.ifBlank { "Untitled chat" }}\" and all of its messages? This cannot be undone.")
-        },
+        title = { Text("Delete \"$displayTitle\"?") },
+        text = { Text(description) },
         confirmButton = {
             TextButton(onClick = onConfirm) {
                 Text("Delete", color = semantics.destructive)

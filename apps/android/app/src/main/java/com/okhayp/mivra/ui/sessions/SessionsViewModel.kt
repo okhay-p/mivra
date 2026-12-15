@@ -36,8 +36,20 @@ class SessionsViewModel(
 
     fun bindConnection(connection: ServerConnection) {
         if (currentConnection == connection && !_uiState.value.isLoading) return
+        val connectionChanged = currentConnection != connection
         currentConnection = connection
+        if (connectionChanged) {
+            loadJob?.cancel()
+            _uiState.value = SessionsUiState(isLoading = true)
+        }
         loadSessions(isInitial = true)
+    }
+
+    fun clearConnection() {
+        loadJob?.cancel()
+        loadJob = null
+        currentConnection = null
+        _uiState.value = SessionsUiState(isLoading = true)
     }
 
     fun refresh() {

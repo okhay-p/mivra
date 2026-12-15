@@ -144,6 +144,35 @@ class ChatAndSessionsViewModelTest {
         assertEquals("sess-1" to "user-msg-99", fakeClient.lastStopped)
     }
 
+    @Test
+    fun switchingSessionsMidStreamDoesNotPolluteNextSession() = runTest(testDispatcher) {
+        val liveFlow = MutableSharedFlow<ChatStreamEvent>()
+        val fakeClient = FakeMivraChatClient(customStreamFlow = liveFlow)
+        val vm = ChatViewModel(fakeClient, idGenerator = { "u-stream" })
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+
+        vm.onComposerChanged("Start streaming in session 1")
+        vm.sendMessage()
+        advanceUntilIdle()
+        liveFlow.emit(ChatStreamEvent.Chunk(UiMessageStreamChunk.TextDelta("t-1", "Partial reply from sess-1")))
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.isStreaming)
+
+        val secondSession = sampleSession.copy(id = "sess-2", title = "Topology")
+        vm.openSession(connection, secondSession)
+        advanceUntilIdle()
+
+        assertEquals("sess-2", vm.uiState.value.sessionId)
+        assertFalse(vm.uiState.value.isStreaming)
+        assertNull(vm.uiState.value.streamingMessage)
+        assertTrue(
+            vm.uiState.value.messages.none { msg ->
+                msg.parts.any { it is UiMessagePart.Text && it.text.contains("Partial reply from sess-1") }
+            },
+        )
+    }
+
     private class FakeMivraChatClient(
         private val sessions: MutableList<SessionSummary> = mutableListOf(),
         private val streamEvents: List<ChatStreamEvent> = emptyList(),

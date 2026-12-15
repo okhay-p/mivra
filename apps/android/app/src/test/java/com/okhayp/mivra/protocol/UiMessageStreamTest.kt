@@ -138,4 +138,32 @@ class UiMessageStreamTest {
         assertEquals("Kept", kept.text)
         assertIs<UiMessagePart.StepStart>(snap.message.parts[2])
     }
+
+    @Test
+    fun accumulatorScopesReusedTextIdsAfterArtifactInOrder() {
+        val acc = StreamingMessageAccumulator(initialMessageId = "temp-3")
+        acc.apply(UiMessageStreamChunk.TextStart("text-1"))
+        acc.apply(UiMessageStreamChunk.TextDelta("text-1", "Before card"))
+        acc.apply(UiMessageStreamChunk.TextEnd("text-1"))
+        acc.apply(
+            UiMessageStreamChunk.DataArtifact(
+                id = "art-1",
+                data = UnknownArtifactView(
+                    id = "art-1",
+                    createdAt = "2026-12-16T00:00:00.000Z",
+                    kind = "demo",
+                    version = 1,
+                    raw = MivraJson.parseToJsonElement("{}").let { it as kotlinx.serialization.json.JsonObject },
+                ),
+            ),
+        )
+        acc.apply(UiMessageStreamChunk.TextStart("text-1"))
+        acc.apply(UiMessageStreamChunk.TextDelta("text-1", "After card"))
+        val snap = acc.apply(UiMessageStreamChunk.Finish("stop"))
+
+        assertEquals(3, snap.message.parts.size)
+        assertEquals("Before card", assertIs<UiMessagePart.Text>(snap.message.parts[0]).text)
+        assertIs<UiMessagePart.DataArtifact>(snap.message.parts[1])
+        assertEquals("After card", assertIs<UiMessagePart.Text>(snap.message.parts[2]).text)
+    }
 }

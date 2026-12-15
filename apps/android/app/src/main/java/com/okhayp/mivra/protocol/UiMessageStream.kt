@@ -186,6 +186,8 @@ class StreamingMessageAccumulator(
                 if (chunk.messageMetadata != null) metadata = chunk.messageMetadata
             }
             UiMessageStreamChunk.StartStep -> {
+                textIndexById.clear()
+                reasoningIndexById.clear()
                 entries.add(Entry.StepStartEntry)
             }
             UiMessageStreamChunk.FinishStep -> {
@@ -210,7 +212,7 @@ class StreamingMessageAccumulator(
                 entry.builder.append(chunk.delta)
             }
             is UiMessageStreamChunk.TextEnd -> {
-                textIndexById[chunk.id]?.let { idx ->
+                textIndexById.remove(chunk.id)?.let { idx ->
                     (entries[idx] as? Entry.TextEntry)?.state = "done"
                 }
             }
@@ -222,11 +224,13 @@ class StreamingMessageAccumulator(
                 entry.builder.append(chunk.delta)
             }
             is UiMessageStreamChunk.ReasoningEnd -> {
-                reasoningIndexById[chunk.id]?.let { idx ->
+                reasoningIndexById.remove(chunk.id)?.let { idx ->
                     (entries[idx] as? Entry.ReasoningEntry)?.state = "done"
                 }
             }
             is UiMessageStreamChunk.DataArtifact -> {
+                textIndexById.clear()
+                reasoningIndexById.clear()
                 val existingIndex = entries.indexOfFirst {
                     it is Entry.ArtifactEntry && it.view.id == chunk.data.id
                 }
@@ -332,8 +336,8 @@ class StreamingMessageAccumulator(
         reasoningIndexById.clear()
         entries.forEachIndexed { index, entry ->
             when (entry) {
-                is Entry.TextEntry -> textIndexById[entry.streamId] = index
-                is Entry.ReasoningEntry -> reasoningIndexById[entry.streamId] = index
+                is Entry.TextEntry -> if (entry.state == "streaming") textIndexById[entry.streamId] = index
+                is Entry.ReasoningEntry -> if (entry.state == "streaming") reasoningIndexById[entry.streamId] = index
                 else -> Unit
             }
         }
