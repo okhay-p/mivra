@@ -1,5 +1,6 @@
 package com.okhayp.mivra.data
 
+import com.okhayp.mivra.protocol.ArtifactView
 import com.okhayp.mivra.protocol.MivraJson
 import com.okhayp.mivra.protocol.UiMessage
 import com.okhayp.mivra.protocol.UiMessageStreamChunk
@@ -20,6 +21,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -66,12 +69,19 @@ interface PairingVerifier {
  */
 class MivraApiClient(
     private val httpClient: OkHttpClient = defaultOkHttpClient(),
-) : PairingVerifier, MivraChatClient {
+) : PairingVerifier, MivraChatClient, MivraLearningClient {
 
     private val streamingClient: OkHttpClient by lazy {
         httpClient.newBuilder()
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .callTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    private val longPollClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .readTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(35, TimeUnit.SECONDS)
             .build()
     }
 
@@ -348,6 +358,236 @@ class MivraApiClient(
         }
     }
 
+    // -----------------------------------------------------------------------
+    // Courses, Lessons, Reviews, Flashcards, Notes & Memory (ADR-011, ADR-014, ADR-020)
+    // -----------------------------------------------------------------------
+
+    override suspend fun listCourses(connection: ServerConnection): ApiResult<List<CourseSummaryView>> {
+        val url = buildUrl(connection, "api", "courses")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val request = authorizedRequest(url, connection.token).get().build()
+        return executeJson(request, ListSerializer(CourseSummaryView.serializer()))
+    }
+
+    override suspend fun getCourse(connection: ServerConnection, courseId: String): ApiResult<CourseView> {
+        val url = buildUrl(connection, "api", "courses", courseId)
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val request = authorizedRequest(url, connection.token).get().build()
+        return executeJson(request, CourseView.serializer())
+    }
+
+    override suspend fun listCourseLessons(connection: ServerConnection, courseId: String): ApiResult<CourseLessonsView> {
+        val url = buildUrl(connection, "api", "courses", courseId, "lessons")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val request = authorizedRequest(url, connection.token).get().build()
+        return executeJson(request, CourseLessonsView.serializer())
+    }
+
+    override suspend fun getCourseMastery(connection: ServerConnection, courseId: String): ApiResult<MasteryRecord> {
+        val url = buildUrl(connection, "api", "courses", courseId, "mastery")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val request = authorizedRequest(url, connection.token).get().build()
+        return executeJson(request, MasteryRecord.serializer())
+    }
+
+    override suspend fun startLesson(
+        connection: ServerConnection,
+        courseId: String,
+        topicId: String,
+    ): ApiResult<LessonResponse> {
+        val url = buildUrl(connection, "api", "courses", courseId, "lessons")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val bodyJson = buildJsonObject {
+            put("topicId", JsonPrimitive(topicId))
+        }.toString()
+        val request = authorizedRequest(url, connection.token)
+            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return executeJson(request, LessonResponse.serializer())
+    }
+
+    override suspend fun getLesson(
+        connection: ServerConnection,
+        lessonId: String,
+        after: String?,
+    ): ApiResult<LessonResponse> {
+        val baseUrl = buildUrl(connection, "api", "lessons", lessonId)
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val url = if (!after.isNullOrBlank()) {
+            baseUrl.newBuilder().addQueryParameter("after", after).build()
+        } else {
+            baseUrl
+        }
+        val request = authorizedRequest(url, connection.token).get().build()
+        val client = if (!after.isNullOrBlank()) longPollClient else httpClient
+        return executeJson(request, LessonResponse.serializer(), client = client)
+    }
+
+    override suspend fun finishLesson(connection: ServerConnection, lessonId: String): ApiResult<LessonResponse> {
+        val url = buildUrl(connection, "api", "lessons", lessonId, "finish")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val request = authorizedRequest(url, connection.token)
+            .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return executeJson(request, LessonResponse.serializer())
+    }
+
+    override suspend fun retryLesson(connection: ServerConnection, lessonId: String): ApiResult<LessonResponse> {
+        val url = buildUrl(connection, "api", "lessons", lessonId, "retry")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val request = authorizedRequest(url, connection.token)
+            .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return executeJson(request, LessonResponse.serializer())
+    }
+
+    override suspend fun undoSyllabusChange(
+        connection: ServerConnection,
+        courseId: String,
+        version: Int,
+    ): ApiResult<CourseView> {
+        val url = buildUrl(connection, "api", "courses", courseId, "syllabus", "undo")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val bodyJson = buildJsonObject {
+            put("version", JsonPrimitive(version))
+        }.toString()
+        val request = authorizedRequest(url, connection.token)
+            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return executeJson(request, CourseView.serializer())
+    }
+
+    override suspend fun submitArtifactAttempt(
+        connection: ServerConnection,
+        artifactId: String,
+        answer: JsonElement,
+    ): ApiResult<ArtifactView> {
+        val url = buildUrl(connection, "api", "artifacts", artifactId, "attempts")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val bodyJson = buildJsonObject {
+            put("answer", answer)
+        }.toString()
+        val request = authorizedRequest(url, connection.token)
+            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return executeJson(request, ArtifactView.serializer())
+    }
+
+    override suspend fun getDueReviews(connection: ServerConnection): ApiResult<DueReviewQueue> {
+        val url = buildUrl(connection, "api", "review", "due")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val request = authorizedRequest(url, connection.token).get().build()
+        return executeJson(request, DueReviewQueue.serializer())
+    }
+
+    override suspend fun startReview(
+        connection: ServerConnection,
+        concepts: List<String>?,
+    ): ApiResult<StartReviewResponse> {
+        val url = buildUrl(connection, "api", "review", "start")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val bodyJson = buildJsonObject {
+            if (!concepts.isNullOrEmpty()) {
+                put("concepts", JsonArray(concepts.map(::JsonPrimitive)))
+            }
+        }.toString()
+        val request = authorizedRequest(url, connection.token)
+            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return executeJson(request, StartReviewResponse.serializer())
+    }
+
+    override suspend fun startDrill(
+        connection: ServerConnection,
+        prerequisite: String,
+        concept: String,
+    ): ApiResult<StartDrillResponse> {
+        val url = buildUrl(connection, "api", "review", "drill")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val bodyJson = buildJsonObject {
+            put("prerequisite", JsonPrimitive(prerequisite))
+            put("concept", JsonPrimitive(concept))
+        }.toString()
+        val request = authorizedRequest(url, connection.token)
+            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return executeJson(request, StartDrillResponse.serializer())
+    }
+
+    override suspend fun getFlashcardSchedule(
+        connection: ServerConnection,
+        artifactId: String,
+    ): ApiResult<FlashcardDeckSchedule> {
+        val url = buildUrl(connection, "api", "artifacts", artifactId, "flashcards")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val request = authorizedRequest(url, connection.token).get().build()
+        return executeJson(request, FlashcardDeckSchedule.serializer())
+    }
+
+    override suspend fun rateFlashcard(
+        connection: ServerConnection,
+        artifactId: String,
+        cardId: String,
+        rating: String,
+    ): ApiResult<FlashcardSchedule> {
+        val url = buildUrl(connection, "api", "artifacts", artifactId, "flashcards", cardId, "ratings")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val bodyJson = buildJsonObject {
+            put("rating", JsonPrimitive(rating))
+        }.toString()
+        val request = authorizedRequest(url, connection.token)
+            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return executeJson(request, FlashcardSchedule.serializer())
+    }
+
+    override suspend fun listMemories(connection: ServerConnection): ApiResult<List<MemoryView>> {
+        val url = buildUrl(connection, "api", "memories")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val request = authorizedRequest(url, connection.token).get().build()
+        return executeJson(request, ListSerializer(MemoryView.serializer()))
+    }
+
+    override suspend fun getMastery(connection: ServerConnection): ApiResult<MasteryRecord> {
+        val url = buildUrl(connection, "api", "mastery")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val request = authorizedRequest(url, connection.token).get().build()
+        return executeJson(request, MasteryRecord.serializer())
+    }
+
+    override suspend fun listImports(connection: ServerConnection): ApiResult<List<VaultImportView>> {
+        val url = buildUrl(connection, "api", "imports")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val request = authorizedRequest(url, connection.token).get().build()
+        return executeJson(request, ListSerializer(VaultImportView.serializer()))
+    }
+
+    override suspend fun getImportGraph(connection: ServerConnection, importId: String): ApiResult<NoteGraph> {
+        val url = buildUrl(connection, "api", "imports", importId, "graph")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val request = authorizedRequest(url, connection.token).get().build()
+        return executeJson(request, NoteGraph.serializer())
+    }
+
+    override suspend fun findImportNotes(
+        connection: ServerConnection,
+        importId: String,
+        query: String,
+    ): ApiResult<List<NoteSummary>> {
+        val baseUrl = buildUrl(connection, "api", "imports", importId, "notes")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val url = baseUrl.newBuilder().addQueryParameter("q", query.trim()).build()
+        val request = authorizedRequest(url, connection.token).get().build()
+        return executeJson(request, ListSerializer(NoteSummary.serializer()))
+    }
+
+    override suspend fun getNote(connection: ServerConnection, noteId: String): ApiResult<NoteView> {
+        val url = buildUrl(connection, "api", "notes", noteId)
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val request = authorizedRequest(url, connection.token).get().build()
+        return executeJson(request, NoteView.serializer())
+    }
+
     private fun buildUrl(connection: ServerConnection, vararg segments: String): HttpUrl? {
         val base = connection.url.toHttpUrlOrNull() ?: return null
         val builder = base.newBuilder()
@@ -365,8 +605,9 @@ class MivraApiClient(
     private suspend fun <T> executeJson(
         request: Request,
         deserializer: DeserializationStrategy<T>,
+        client: OkHttpClient = httpClient,
     ): ApiResult<T> = withContext(Dispatchers.IO) {
-        when (val outcome = executeBounded(request, maxBytes = MAX_JSON_BODY_BYTES)) {
+        when (val outcome = executeBounded(request, maxBytes = MAX_JSON_BODY_BYTES, client = client)) {
             is BoundedOutcome.Failure -> ApiResult.Failure(outcome.message)
             BoundedOutcome.TooLarge -> ApiResult.Failure("Server returned an unexpectedly large response.")
             is BoundedOutcome.Success -> {
@@ -453,8 +694,12 @@ class MivraApiClient(
         data class Failure(val message: String) : StatusOutcome
     }
 
-    private suspend fun executeBounded(request: Request, maxBytes: Long): BoundedOutcome = try {
-        val response = httpClient.newCall(request).await()
+    private suspend fun executeBounded(
+        request: Request,
+        maxBytes: Long,
+        client: OkHttpClient = httpClient,
+    ): BoundedOutcome = try {
+        val response = client.newCall(request).await()
         response.use { res ->
             val body = res.body ?: return BoundedOutcome.Success(code = res.code, body = "")
             val source = body.source()

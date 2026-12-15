@@ -73,7 +73,11 @@ class ChatViewModel(
         }
     }
 
-    fun openSession(connection: ServerConnection, session: SessionSummary) {
+    fun openSession(
+        connection: ServerConnection,
+        session: SessionSummary,
+        initialMessage: String? = null,
+    ) {
         val connectionChanged = this.connection != connection
         val sameSession = !connectionChanged && _uiState.value.sessionId == session.id
         this.connection = connection
@@ -85,7 +89,11 @@ class ChatViewModel(
 
         if (sameSession) {
             _uiState.update { it.copy(sessionTitle = session.title) }
-            if (!_uiState.value.isStreaming) {
+            val trimmedInitial = initialMessage?.trim().orEmpty()
+            if (trimmedInitial.isNotEmpty() && !_uiState.value.isStreaming) {
+                _uiState.update { it.copy(composerText = trimmedInitial) }
+                sendMessage()
+            } else if (!_uiState.value.isStreaming) {
                 loadMessages(session.id, showLoading = _uiState.value.messages.isEmpty())
             }
             if (_uiState.value.modelPicker == null) {
@@ -102,23 +110,28 @@ class ChatViewModel(
         loadMessagesJob = null
         activeUserMessageId = null
 
+        val trimmedInitial = initialMessage?.trim().orEmpty()
         _uiState.update { state ->
             state.copy(
                 sessionId = session.id,
                 sessionTitle = session.title,
-                isLoadingMessages = true,
+                isLoadingMessages = trimmedInitial.isEmpty(),
                 messages = emptyList(),
                 streamingMessage = null,
                 isStreaming = false,
-                composerText = "",
+                composerText = trimmedInitial,
                 errorMessage = null,
                 modelPicker = if (connectionChanged) null else state.modelPicker,
                 isUpdatingModel = if (connectionChanged) false else state.isUpdatingModel,
                 isModelPickerOpen = false,
             )
         }
-        loadMessages(session.id, showLoading = true)
         loadModels()
+        if (trimmedInitial.isNotEmpty()) {
+            sendMessage()
+        } else {
+            loadMessages(session.id, showLoading = true)
+        }
     }
 
     fun clearConnection() {
