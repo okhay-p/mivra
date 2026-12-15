@@ -280,14 +280,14 @@ private fun buildModelSections(
     return result
 }
 
-private fun modelSupportingLabel(
+internal fun modelSupportingLabel(
     model: CatalogModel,
     providersById: Map<String, com.okhayp.mivra.data.CustomProviderName>,
 ): String {
     if (!model.id.startsWith("custom:")) return model.id
-    val rest = model.id.removePrefix("custom:")
-    val providerId = rest.substringBefore(':', missingDelimiterValue = "")
-    val providerName = providersById[providerId]?.name ?: providerId.ifEmpty { "Custom" }
+    val providerKey = model.id.substringBefore('/')
+    val providerName = providersById[providerKey]?.name
+        ?: providerKey.removePrefix("custom:").ifEmpty { "Custom" }
     val verification = when (model.verification) {
         "verified" -> " · verified"
         "failed" -> " · check failed"

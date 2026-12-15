@@ -271,9 +271,7 @@ class ChatViewModel(
 
     fun openModelPicker() {
         _uiState.update { it.copy(isModelPickerOpen = true) }
-        if (_uiState.value.modelPicker == null) {
-            loadModels()
-        }
+        loadModels()
     }
 
     fun dismissModelPicker() {

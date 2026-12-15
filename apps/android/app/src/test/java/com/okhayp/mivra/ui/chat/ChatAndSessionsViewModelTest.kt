@@ -4,6 +4,7 @@ import com.okhayp.mivra.data.ApiResult
 import com.okhayp.mivra.data.CatalogModel
 import com.okhayp.mivra.data.CatalogModelReasoning
 import com.okhayp.mivra.data.ChatStreamEvent
+import com.okhayp.mivra.data.CustomProviderName
 import com.okhayp.mivra.data.MivraChatClient
 import com.okhayp.mivra.data.ModelPickerState
 import com.okhayp.mivra.data.ModelSelection
@@ -331,6 +332,32 @@ class ChatAndSessionsViewModelTest {
         assertEquals("openai:gpt-6-luna", vm.uiState.value.modelPicker?.current?.model)
         assertEquals("high", vm.uiState.value.modelPicker?.current?.effort)
         assertFalse(vm.uiState.value.isLoadingModels)
+    }
+
+    @Test
+    fun customProviderLabelResolvesProviderNameAndVerification() {
+        val providers = mapOf(
+            "custom:ollama" to CustomProviderName(id = "custom:ollama", name = "Local Ollama"),
+        )
+        val verifiedModel = CatalogModel(
+            id = "custom:ollama/qwen3:32b",
+            name = "Qwen 3 32B",
+            verification = "verified",
+        )
+        assertEquals(
+            "Local Ollama · verified · custom:ollama/qwen3:32b",
+            modelSupportingLabel(verifiedModel, providers),
+        )
+
+        val failedModel = CatalogModel(
+            id = "custom:vllm/mistral",
+            name = "Mistral",
+            verification = "failed",
+        )
+        assertEquals(
+            "vllm · check failed · custom:vllm/mistral",
+            modelSupportingLabel(failedModel, providers),
+        )
     }
 
     private class FakeMivraChatClient(
