@@ -3,12 +3,12 @@ status: accepted
 date: 16 December 2026
 ---
 
-# ADR-020: Native Android thin client (Material 3, QR pairing, offline reading)
+# ADR-020: Native Android thin client (Material 3 Expressive, QR pairing, offline reading)
 
-**Context:** ADR-001 separates server logic from client presentation so additional devices (such as mobile) can connect to a running Mivra server without syncing databases between devices. ADR-003 put the web UI first and left mobile clients unplanned. Learners want a native Android app with Material 3 UI for reading lessons, chatting, and reviewing on the go—including offline reading—without dragging WebViews into a scrollable chat UI or maintaining bidirectional offline sync.
+**Context:** ADR-001 separates server logic from client presentation so additional devices (such as mobile) can connect to a running Mivra server without syncing databases between devices. ADR-003 put the web UI first and left mobile clients unplanned. Learners want a native Android app with Material 3 Expressive UI for reading lessons, chatting, and reviewing on the go—including offline reading—without dragging WebViews into a scrollable chat UI or maintaining bidirectional offline sync.
 
 **Options:**
-- Client stack: (A) PWA / Capacitor wrapping `packages/web`; (B) React Native / Expo; (C) Native Kotlin + Jetpack Compose + Material 3 thin client.
+- Client stack: (A) PWA / Capacitor wrapping `packages/web`; (B) React Native / Expo; (C) Native Kotlin + Jetpack Compose + Material 3 Expressive thin client.
 - Complex visualizations & math: (1) WebView fallback inside Compose; (2) 100% native Compose (`Canvas` + native LaTeX) with `code_exercise` desktop-only.
 - Offline support: (i) Online-only; (ii) Bidirectional offline sync; (iii) Read-only Room cache with all mutations disabled when offline.
 
@@ -16,7 +16,7 @@ date: 16 December 2026
 
 ### Repo layout and stack
 - **Location:** `apps/android` in this monorepo, outside pnpm workspaces so Node builds, typecheck and JS tests are unaffected. It uses its own Gradle build and a separate Android CI workflow.
-- **UI & theme:** Kotlin + Jetpack Compose + Material 3 (`minSdk = 29`). Uses **Android Dynamic Color (Material You)** by default on Android 12+ (with a Material 3 Paper & Amber fallback on Android 10–11), while keeping semantic success/destructive colors for grading (ADR-008).
+- **UI & theme:** Kotlin + Jetpack Compose + **Material 3 Expressive** (`androidx.compose.material3` 1.4+, `MaterialExpressiveTheme`, `MotionScheme.expressive()` spring physics, and expressive components such as `LoadingIndicator`, `FloatingToolbar`, and `ButtonGroup`, `minSdk = 29`). Uses **Android Dynamic Color (Material You)** by default on Android 12+ (with a Material 3 Paper & Amber fallback on Android 10–11), while keeping semantic success/destructive colors for grading (ADR-008).
 - **Networking & models:** OkHttp (with `okhttp-sse` for `/api/sessions/{id}/chat` Vercel AI SDK `UIMessage` streaming) and `kotlinx.serialization`. Kotlin `ArtifactView` and `UIMessage` models are hand-written sealed classes (cleaner than OpenAPI codegen for discriminated unions), checked in CI against JSON fixtures exported from `@mivra/protocol`.
 
 ### Server pairing and transport
