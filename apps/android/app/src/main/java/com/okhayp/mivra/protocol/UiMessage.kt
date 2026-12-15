@@ -99,7 +99,9 @@ object UiMessagePartSerializer : KSerializer<UiMessagePart> {
     override fun serialize(encoder: Encoder, value: UiMessagePart) {
         val jsonEncoder = encoder as? JsonEncoder
             ?: error("UiMessagePartSerializer requires JsonEncoder")
-        val json = jsonEncoder.json
+        val json = kotlinx.serialization.json.Json(jsonEncoder.json) {
+            encodeDefaults = true
+        }
         val element = when (value) {
             is UiMessagePart.Text -> json.encodeToJsonElement(UiMessagePart.Text.serializer(), value)
             is UiMessagePart.Reasoning -> json.encodeToJsonElement(UiMessagePart.Reasoning.serializer(), value)

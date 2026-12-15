@@ -1,0 +1,478 @@
+package com.okhayp.mivra.ui.chat
+
+import com.okhayp.mivra.data.ApiResult
+import com.okhayp.mivra.data.CatalogModel
+import com.okhayp.mivra.data.CatalogModelReasoning
+import com.okhayp.mivra.data.ChatStreamEvent
+import com.okhayp.mivra.data.CustomProviderName
+import com.okhayp.mivra.data.MivraChatClient
+import com.okhayp.mivra.data.ModelPickerState
+import com.okhayp.mivra.data.ModelSelection
+import com.okhayp.mivra.data.ServerConnection
+import com.okhayp.mivra.data.SessionSummary
+import com.okhayp.mivra.protocol.UiMessage
+import com.okhayp.mivra.protocol.UiMessageMetadata
+import com.okhayp.mivra.protocol.UiMessagePart
+import com.okhayp.mivra.protocol.UiMessageRole
+import com.okhayp.mivra.protocol.UiMessageStreamChunk
+import com.okhayp.mivra.ui.sessions.SessionsViewModel
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ChatAndSessionsViewModelTest {
+
+    private val testDispatcher = StandardTestDispatcher()
+    private val connection = ServerConnection(url = "https://mivra.example.com", token = "tok")
+    private val sampleSession = SessionSummary(
+        id = "sess-1",
+        title = "Calculus",
+        createdAt = "2026-12-16T00:00:00.000Z",
+        updatedAt = "2026-12-16T01:00:00.000Z",
+    )
+
+    @BeforeTest
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @AfterTest
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun sessionsViewModelLoadsCreatesRenamesAndDeletes() = runTest(testDispatcher) {
+        val fakeClient = FakeMivraChatClient(
+            sessions = mutableListOf(sampleSession),
+        )
+        val vm = SessionsViewModel(fakeClient)
+        vm.bindConnection(connection)
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isLoading)
+        assertEquals(1, vm.uiState.value.sessions.size)
+
+        var opened: SessionSummary? = null
+        vm.createSession { opened = it }
+        advanceUntilIdle()
+        assertEquals("sess-new", opened?.id)
+        assertEquals(2, vm.uiState.value.sessions.size)
+
+        vm.confirmRename("sess-1", "Multivariable Calculus")
+        advanceUntilIdle()
+        assertEquals(
+            "Multivariable Calculus",
+            vm.uiState.value.sessions.first { it.id == "sess-1" }.title,
+        )
+
+        vm.confirmDelete("sess-new")
+        advanceUntilIdle()
+        assertEquals(1, vm.uiState.value.sessions.size)
+    }
+
+    @Test
+    fun chatViewModelStreamsReplyAndSwitchesModel() = runTest(testDispatcher) {
+        val fakeClient = FakeMivraChatClient(
+            streamEvents = listOf(
+                ChatStreamEvent.Chunk(UiMessageStreamChunk.Start("asst-1", UiMessageMetadata(model = "google:gemini-4-neon"))),
+                ChatStreamEvent.Chunk(UiMessageStreamChunk.TextStart("t-1")),
+                ChatStreamEvent.Chunk(UiMessageStreamChunk.TextDelta("t-1", "Derivative of \$x^2\$ is \$2x\$.")),
+                ChatStreamEvent.Chunk(UiMessageStreamChunk.TextEnd("t-1")),
+                ChatStreamEvent.Chunk(UiMessageStreamChunk.Finish("stop")),
+                ChatStreamEvent.Chunk(UiMessageStreamChunk.Done),
+            ),
+        )
+        var nextId = 0
+        val vm = ChatViewModel(fakeClient, idGenerator = { "id-${++nextId}" })
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isLoadingMessages)
+        assertEquals("google:gemini-4-neon", vm.uiState.value.modelPicker?.current?.model)
+
+        vm.onComposerChanged("What is d/dx of x^2?")
+        vm.sendMessage()
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isStreaming)
+        assertNull(vm.uiState.value.streamingMessage)
+        assertEquals(2, vm.uiState.value.messages.size)
+        val replyText = (vm.uiState.value.messages[1].parts.first() as UiMessagePart.Text).text
+        assertEquals("Derivative of \$x^2\$ is \$2x\$.", replyText)
+
+        vm.openModelPicker()
+        assertTrue(vm.uiState.value.isModelPickerOpen)
+        vm.selectModel("openai:gpt-6-luna", "high")
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isModelPickerOpen)
+        assertEquals("openai:gpt-6-luna", vm.uiState.value.modelPicker?.current?.model)
+        assertEquals("high", vm.uiState.value.modelPicker?.current?.effort)
+    }
+
+    @Test
+    fun chatViewModelStopStreamingCancelsAndNotifiesServer() = runTest(testDispatcher) {
+        val liveFlow = MutableSharedFlow<ChatStreamEvent>()
+        val fakeClient = FakeMivraChatClient(customStreamFlow = liveFlow)
+        val vm = ChatViewModel(fakeClient, idGenerator = { "user-msg-99" })
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+
+        vm.onComposerChanged("Explain Fourier series")
+        vm.sendMessage()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.isStreaming)
+
+        vm.stopStreaming()
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isStreaming)
+        assertEquals("sess-1" to "user-msg-99", fakeClient.lastStopped)
+    }
+
+    @Test
+    fun switchingSessionsMidStreamDoesNotPolluteNextSession() = runTest(testDispatcher) {
+        val liveFlow = MutableSharedFlow<ChatStreamEvent>()
+        val fakeClient = FakeMivraChatClient(customStreamFlow = liveFlow)
+        val vm = ChatViewModel(fakeClient, idGenerator = { "u-stream" })
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+
+        vm.onComposerChanged("Start streaming in session 1")
+        vm.sendMessage()
+        advanceUntilIdle()
+        liveFlow.emit(ChatStreamEvent.Chunk(UiMessageStreamChunk.TextDelta("t-1", "Partial reply from sess-1")))
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.isStreaming)
+
+        val secondSession = sampleSession.copy(id = "sess-2", title = "Topology")
+        vm.openSession(connection, secondSession)
+        advanceUntilIdle()
+
+        assertEquals("sess-2", vm.uiState.value.sessionId)
+        assertFalse(vm.uiState.value.isStreaming)
+        assertNull(vm.uiState.value.streamingMessage)
+        assertTrue(
+            vm.uiState.value.messages.none { msg ->
+                msg.parts.any { it is UiMessagePart.Text && it.text.contains("Partial reply from sess-1") }
+            },
+        )
+    }
+
+    @Test
+    fun delayedSessionCreateAfterRePairingDoesNotInvokeCallbackOrMutateNewServer() = runTest(testDispatcher) {
+        val createGate = CompletableDeferred<Unit>()
+        val fakeClient = FakeMivraChatClient(
+            sessions = mutableListOf(sampleSession),
+            createGate = createGate,
+        )
+        val vm = SessionsViewModel(fakeClient)
+        vm.bindConnection(connection)
+        advanceUntilIdle()
+
+        var callbackInvoked = false
+        vm.createSession { callbackInvoked = true }
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.isCreating)
+
+        val secondServer = ServerConnection(url = "https://other.example.com", token = "tok-2")
+        vm.clearConnection()
+        vm.bindConnection(secondServer)
+        createGate.complete(Unit)
+        advanceUntilIdle()
+
+        assertFalse(callbackInvoked)
+        assertFalse(vm.uiState.value.isCreating)
+        assertTrue(vm.uiState.value.sessions.none { it.id == "sess-new" })
+    }
+
+    @Test
+    fun delayedHistoryLoadDoesNotOverwriteMessageSentDuringLoad() = runTest(testDispatcher) {
+        val listMessagesGate = CompletableDeferred<Unit>()
+        val liveFlow = MutableSharedFlow<ChatStreamEvent>()
+        val fakeClient = FakeMivraChatClient(
+            listMessagesGate = listMessagesGate,
+            customStreamFlow = liveFlow,
+        )
+        val vm = ChatViewModel(fakeClient, idGenerator = { "u-early" })
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.isLoadingMessages)
+
+        vm.onComposerChanged("Sent while loading")
+        vm.sendMessage()
+        listMessagesGate.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.isStreaming)
+        assertEquals(1, vm.uiState.value.messages.size)
+        assertEquals("u-early", vm.uiState.value.messages.first().id)
+    }
+
+    @Test
+    fun switchingSessionsDuringModelUpdateClearsUpdatingFlagOnCompletion() = runTest(testDispatcher) {
+        val selectModelGate = CompletableDeferred<Unit>()
+        val fakeClient = FakeMivraChatClient(selectModelGate = selectModelGate)
+        val vm = ChatViewModel(fakeClient)
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+
+        vm.selectModel("openai:gpt-6-luna", "high")
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.isUpdatingModel)
+
+        vm.openSession(connection, sampleSession.copy(id = "sess-2", title = "Second"))
+        selectModelGate.complete(Unit)
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isUpdatingModel)
+        assertEquals("openai:gpt-6-luna", vm.uiState.value.modelPicker?.current?.model)
+    }
+
+    @Test
+    fun syncConnectionWithSameServerPreservesActiveStreamAndDraft() = runTest(testDispatcher) {
+        val liveFlow = MutableSharedFlow<ChatStreamEvent>()
+        val fakeClient = FakeMivraChatClient(customStreamFlow = liveFlow)
+        val vm = ChatViewModel(fakeClient, idGenerator = { "u-rot" })
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+
+        vm.onComposerChanged("Unsent draft before streaming")
+        vm.syncConnection(connection)
+        assertEquals("Unsent draft before streaming", vm.uiState.value.composerText)
+
+        vm.sendMessage()
+        advanceUntilIdle()
+        liveFlow.emit(ChatStreamEvent.Chunk(UiMessageStreamChunk.TextDelta("t-1", "Streaming chunk")))
+        advanceUntilIdle()
+
+        // Simulate Activity recreation with the exact same server connection.
+        vm.syncConnection(connection)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.isStreaming)
+        assertEquals("sess-1", vm.uiState.value.sessionId)
+        val partial = (vm.uiState.value.streamingMessage?.parts?.first() as UiMessagePart.Text).text
+        assertEquals("Streaming chunk", partial)
+
+        // Switching to a different server must clear active session and stream state.
+        vm.syncConnection(ServerConnection(url = "https://other.example.com", token = "tok-2"))
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isStreaming)
+        assertEquals("", vm.uiState.value.sessionId)
+        assertTrue(vm.uiState.value.messages.isEmpty())
+    }
+
+    @Test
+    fun rejectedChatRequestRemovesOptimisticMessageAndRestoresDraft() = runTest(testDispatcher) {
+        val fakeClient = FakeMivraChatClient(
+            streamEvents = listOf(
+                ChatStreamEvent.Failure(
+                    message = "A reply is already in progress for this session.",
+                    statusCode = 409,
+                ),
+            ),
+        )
+        val vm = ChatViewModel(fakeClient, idGenerator = { "u-rejected" })
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+
+        vm.onComposerChanged("My carefully written question")
+        vm.sendMessage()
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isStreaming)
+        assertTrue(vm.uiState.value.messages.isEmpty())
+        assertEquals("My carefully written question", vm.uiState.value.composerText)
+        assertEquals(
+            "A reply is already in progress for this session.",
+            vm.uiState.value.errorMessage,
+        )
+    }
+
+    @Test
+    fun delayedModelCatalogDoesNotRevertNewerModelSelection() = runTest(testDispatcher) {
+        val fakeClient = FakeMivraChatClient()
+        val vm = ChatViewModel(fakeClient)
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+        assertEquals("google:gemini-4-neon", vm.uiState.value.modelPicker?.current?.model)
+
+        // Switching sessions triggers a fresh catalog GET; hold it while user picks a new model.
+        val listModelsGate = CompletableDeferred<Unit>()
+        fakeClient.listModelsGate = listModelsGate
+        vm.openSession(connection, sampleSession.copy(id = "sess-2", title = "Second"))
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.isLoadingModels)
+
+        vm.selectModel("openai:gpt-6-luna", "high")
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isUpdatingModel)
+        assertFalse(vm.uiState.value.isLoadingModels)
+
+        // Release the stale catalog GET that captured the old model.
+        listModelsGate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals("openai:gpt-6-luna", vm.uiState.value.modelPicker?.current?.model)
+        assertEquals("high", vm.uiState.value.modelPicker?.current?.effort)
+        assertFalse(vm.uiState.value.isLoadingModels)
+    }
+
+    @Test
+    fun customProviderLabelResolvesProviderNameAndVerification() {
+        val providers = mapOf(
+            "custom:ollama" to CustomProviderName(id = "custom:ollama", name = "Local Ollama"),
+        )
+        val verifiedModel = CatalogModel(
+            id = "custom:ollama/qwen3:32b",
+            name = "Qwen 3 32B",
+            verification = "verified",
+        )
+        assertEquals(
+            "Local Ollama · verified · custom:ollama/qwen3:32b",
+            modelSupportingLabel(verifiedModel, providers),
+        )
+
+        val failedModel = CatalogModel(
+            id = "custom:vllm/mistral",
+            name = "Mistral",
+            verification = "failed",
+        )
+        assertEquals(
+            "vllm · check failed · custom:vllm/mistral",
+            modelSupportingLabel(failedModel, providers),
+        )
+    }
+
+    private class FakeMivraChatClient(
+        private val sessions: MutableList<SessionSummary> = mutableListOf(),
+        private val streamEvents: List<ChatStreamEvent> = emptyList(),
+        private val customStreamFlow: Flow<ChatStreamEvent>? = null,
+        private val createGate: CompletableDeferred<Unit>? = null,
+        private val listMessagesGate: CompletableDeferred<Unit>? = null,
+        var listModelsGate: CompletableDeferred<Unit>? = null,
+        private val selectModelGate: CompletableDeferred<Unit>? = null,
+    ) : MivraChatClient {
+        private val storedMessages = mutableListOf<UiMessage>()
+        var lastStopped: Pair<String, String>? = null
+        private var currentSelection = ModelSelection("google:gemini-4-neon", "medium")
+
+        override suspend fun listSessions(connection: ServerConnection): ApiResult<List<SessionSummary>> =
+            ApiResult.Success(sessions.toList())
+
+        override suspend fun createSession(connection: ServerConnection, title: String?): ApiResult<SessionSummary> {
+            createGate?.await()
+            val created = SessionSummary(
+                id = "sess-new",
+                title = title ?: "New chat",
+                createdAt = "2026-12-16T03:00:00.000Z",
+                updatedAt = "2026-12-16T03:00:00.000Z",
+            )
+            sessions.add(0, created)
+            return ApiResult.Success(created)
+        }
+
+        override suspend fun renameSession(
+            connection: ServerConnection,
+            sessionId: String,
+            title: String,
+        ): ApiResult<SessionSummary> {
+            val idx = sessions.indexOfFirst { it.id == sessionId }
+            val updated = sessions[idx].copy(title = title)
+            sessions[idx] = updated
+            return ApiResult.Success(updated)
+        }
+
+        override suspend fun deleteSession(connection: ServerConnection, sessionId: String): ApiResult<Unit> {
+            sessions.removeAll { it.id == sessionId }
+            return ApiResult.Success(Unit)
+        }
+
+        override suspend fun listMessages(connection: ServerConnection, sessionId: String): ApiResult<List<UiMessage>> {
+            listMessagesGate?.await()
+            return ApiResult.Success(storedMessages.toList())
+        }
+
+        override suspend fun stopChat(
+            connection: ServerConnection,
+            sessionId: String,
+            messageId: String,
+        ): ApiResult<Unit> {
+            lastStopped = sessionId to messageId
+            return ApiResult.Success(Unit)
+        }
+
+        override suspend fun listModels(connection: ServerConnection): ApiResult<ModelPickerState> {
+            val snapshotSelection = currentSelection
+            listModelsGate?.await()
+            return ApiResult.Success(
+                ModelPickerState(
+                    current = snapshotSelection,
+                    suggested = listOf("google:gemini-4-neon", "openai:gpt-6-luna"),
+                    models = listOf(
+                        CatalogModel(
+                            id = "google:gemini-4-neon",
+                            name = "Gemini 4 Neon",
+                            reasoning = CatalogModelReasoning(efforts = listOf("low", "medium", "high"), defaultEffort = "medium"),
+                        ),
+                        CatalogModel(
+                            id = "openai:gpt-6-luna",
+                            name = "GPT-6 Luna",
+                            reasoning = CatalogModelReasoning(efforts = listOf("low", "medium", "high"), defaultEffort = "high"),
+                        ),
+                    ),
+                ),
+            )
+        }
+
+        override suspend fun selectModel(
+            connection: ServerConnection,
+            selection: ModelSelection,
+        ): ApiResult<ModelSelection> {
+            selectModelGate?.await()
+            currentSelection = selection
+            return ApiResult.Success(selection)
+        }
+
+        override fun streamChat(
+            connection: ServerConnection,
+            sessionId: String,
+            userMessage: UiMessage,
+        ): Flow<ChatStreamEvent> {
+            storedMessages.add(userMessage)
+            if (customStreamFlow != null) return customStreamFlow
+            val assistantText = streamEvents
+                .filterIsInstance<ChatStreamEvent.Chunk>()
+                .map { it.chunk }
+                .filterIsInstance<UiMessageStreamChunk.TextDelta>()
+                .joinToString("") { it.delta }
+            if (assistantText.isNotEmpty()) {
+                storedMessages.add(
+                    UiMessage(
+                        id = "asst-1",
+                        role = UiMessageRole.Assistant,
+                        metadata = UiMessageMetadata(model = currentSelection.model),
+                        parts = listOf(UiMessagePart.Text(text = assistantText, state = "done")),
+                    ),
+                )
+            }
+            return flowOf(*streamEvents.toTypedArray())
+        }
+    }
+}
