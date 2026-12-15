@@ -530,8 +530,10 @@ data class MilestoneDisputeBefore(
 
 @Serializable
 data class MilestoneDispute(
+    val id: String,
     val target: String,
     val caseIndex: Int? = null,
+    val caseName: String? = null,
     val reason: String,
     val outcome: String,
     val explanation: String,

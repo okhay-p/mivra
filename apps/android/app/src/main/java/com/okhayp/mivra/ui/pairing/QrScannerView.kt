@@ -136,6 +136,7 @@ private fun CameraPreviewScanner(
         val mainExecutor = ContextCompat.getMainExecutor(context)
         var boundProvider: ProcessCameraProvider? = null
         var disposed = false
+        var lastScannedInView: String? = null
 
         cameraProviderFuture.addListener(
             {
@@ -158,7 +159,10 @@ private fun CameraPreviewScanner(
                             try {
                                 if (!latestEnabled) return@setAnalyzer
                                 val decoded = decodeQrFromImage(reader, imageProxy)
-                                if (decoded != null) {
+                                if (decoded == null) {
+                                    lastScannedInView = null
+                                } else if (decoded != lastScannedInView) {
+                                    lastScannedInView = decoded
                                     mainExecutor.execute {
                                         if (!disposed && latestEnabled) {
                                             latestOnScanned(decoded)

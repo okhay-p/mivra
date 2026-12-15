@@ -14,10 +14,19 @@ class PairingPayloadParserTest {
     }
 
     @Test
-    fun `rejects non-JSON, empty token, and plain HTTP remote URL`() {
+    fun `rejects non-JSON, empty token, control characters, and plain HTTP remote URL`() {
         assertIs<PairingPayloadParseResult.Invalid>(PairingPayloadParser.parse("https://example.com"))
         assertIs<PairingPayloadParseResult.Invalid>(
             PairingPayloadParser.parse("""{"url":"https://mivra.tailnet.ts.net","token":"  "}"""),
+        )
+        assertIs<PairingPayloadParseResult.Invalid>(
+            PairingPayloadParser.parse("""{"url":"https://mivra.tailnet.ts.net","token":"abc\ndef"}"""),
+        )
+        assertIs<PairingPayloadParseResult.Invalid>(
+            PairingPayloadParser.parse("""{"url":"https://mivra.tailnet.ts.net","token":"abc def"}"""),
+        )
+        assertIs<PairingPayloadParseResult.Invalid>(
+            PairingPayloadParser.parse("""{"url":"https://mivra.tailnet.ts.net","token":"tok\u00e9n"}"""),
         )
         assertIs<PairingPayloadParseResult.Invalid>(
             PairingPayloadParser.parse("""{"url":"http://mivra.tailnet.ts.net","token":"abc"}"""),

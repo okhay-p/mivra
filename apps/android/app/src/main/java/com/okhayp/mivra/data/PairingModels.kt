@@ -41,9 +41,9 @@ object PairingPayloadParser {
             is NormalizedPairingUrl.Valid -> result.url
             is NormalizedPairingUrl.Invalid -> return PairingPayloadParseResult.Invalid(result.error)
         }
-        val token = decoded.token.trim()
-        if (token.isEmpty()) {
-            return PairingPayloadParseResult.Invalid("Pairing QR code is missing an access token.")
+        val token = when (val result = PairingTokenValidator.validate(decoded.token)) {
+            is ValidatedPairingToken.Valid -> result.token
+            is ValidatedPairingToken.Invalid -> return PairingPayloadParseResult.Invalid(result.error)
         }
         return PairingPayloadParseResult.Valid(PairingPayload(url = normalizedUrl, token = token))
     }

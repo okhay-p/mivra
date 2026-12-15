@@ -448,7 +448,18 @@
           "expected": "1\n2\n3"
         }
       ],
-      "disputes": []
+      "disputes": [
+        {
+          "id": "disp-1",
+          "target": "case",
+          "caseIndex": 0,
+          "caseName": "basic",
+          "reason": "Expected output omitted trailing newline.",
+          "outcome": "kept",
+          "explanation": "Trailing newlines are normalized during comparison.",
+          "createdAt": "2026-12-16T00:01:00.000Z"
+        }
+      ]
     },
     "latestAttempt": {
       "answer": {

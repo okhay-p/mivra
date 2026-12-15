@@ -261,7 +261,18 @@ export function buildArtifactViewFixtures(): ArtifactView[] {
         checkType: "tests",
         reviewFocus: "Avoid hardcoded outputs.",
         cases: [{ name: "basic", input: "3\n", compare: "stdout", expected: "1\n2\n3" }],
-        disputes: [],
+        disputes: [
+          {
+            id: "disp-1",
+            target: "case",
+            caseIndex: 0,
+            caseName: "basic",
+            reason: "Expected output omitted trailing newline.",
+            outcome: "kept",
+            explanation: "Trailing newlines are normalized during comparison.",
+            createdAt: ATTEMPT_AT,
+          },
+        ],
       },
       latestAttempt: {
         answer: {

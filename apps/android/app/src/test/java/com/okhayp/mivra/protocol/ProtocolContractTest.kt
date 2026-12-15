@@ -71,6 +71,8 @@ class ProtocolContractTest {
         val milestone = assertIs<ProjectMilestoneArtifactView>(byKind["project_milestone"])
         assertEquals(true, milestone.passed)
         assertEquals(true, milestone.latestReview?.review?.approved)
+        assertEquals("disp-1", milestone.spec.disputes.single().id)
+        assertEquals("basic", milestone.spec.disputes.single().caseName)
 
         val setDiagram = assertIs<SetDiagramArtifactView>(byKind["set_diagram"])
         assertEquals(listOf("a", "b"), setDiagram.spec.regions[1].inside)

@@ -13,6 +13,35 @@ sealed interface NormalizedPairingUrl {
     data class Invalid(val error: String) : NormalizedPairingUrl
 }
 
+sealed interface ValidatedPairingToken {
+    data class Valid(val token: String) : ValidatedPairingToken
+    data class Invalid(val error: String) : ValidatedPairingToken
+}
+
+/**
+ * Validates bearer tokens before passing them to OkHttp headers so malformed pasted input
+ * or hostile QR payloads can never trigger header-validation crashes.
+ */
+object PairingTokenValidator {
+    private const val MAX_TOKEN_LENGTH = 4096
+
+    fun validate(raw: String): ValidatedPairingToken {
+        val token = raw.trim()
+        if (token.isEmpty()) {
+            return ValidatedPairingToken.Invalid("Enter your Mivra access token.")
+        }
+        if (token.length > MAX_TOKEN_LENGTH) {
+            return ValidatedPairingToken.Invalid("Access token is too long.")
+        }
+        if (token.any { ch -> ch.code !in 0x21..0x7E }) {
+            return ValidatedPairingToken.Invalid(
+                "Access token contains invalid characters or line breaks.",
+            )
+        }
+        return ValidatedPairingToken.Valid(token)
+    }
+}
+
 /**
  * Validates and normalizes Mivra server URLs for Android pairing (ADR-020),
  * matching `packages/web/src/pairing.ts`.
