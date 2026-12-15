@@ -118,10 +118,12 @@ class NotesMemoryViewModel(
         val expectedGen = connectionGeneration
         searchJob?.cancel()
         notesJob?.cancel()
+        val switchingVault = _uiState.value.selectedImportId != importId
         _uiState.update {
             it.copy(
                 selectedImportId = importId,
                 isLoadingNotes = true,
+                notes = if (switchingVault) emptyList() else it.notes,
                 searchQuery = "",
                 searchResults = null,
                 errorMessage = null,

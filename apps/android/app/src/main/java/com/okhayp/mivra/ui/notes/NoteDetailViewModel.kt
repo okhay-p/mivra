@@ -18,6 +18,7 @@ data class NoteDetailUiState(
     val noteId: String = "",
     val fallbackTitle: String = "Note",
     val isLoading: Boolean = true,
+    val isRefreshing: Boolean = false,
     val note: NoteView? = null,
     val errorMessage: String? = null,
 )
@@ -36,7 +37,11 @@ class NoteDetailViewModel(
     fun openNote(connection: ServerConnection, noteId: String, title: String) {
         val sameNote = this.connection == connection && _uiState.value.noteId == noteId
         this.connection = connection
-        if (sameNote && _uiState.value.note != null) return
+        if (sameNote && _uiState.value.note != null) {
+            // Revalidate in the background so re-imported notes pick up updated text.
+            loadNote(noteId, isInitial = false)
+            return
+        }
         generation += 1L
         loadJob?.cancel()
         _uiState.value = NoteDetailUiState(
@@ -44,7 +49,7 @@ class NoteDetailViewModel(
             fallbackTitle = title.ifBlank { "Note" },
             isLoading = true,
         )
-        loadNote(noteId)
+        loadNote(noteId, isInitial = true)
     }
 
     fun clearConnection() {
@@ -58,21 +63,34 @@ class NoteDetailViewModel(
     fun retry() {
         val id = _uiState.value.noteId
         if (connection == null || id.isEmpty()) return
-        loadNote(id)
+        loadNote(id, isInitial = _uiState.value.note == null)
     }
 
-    private fun loadNote(noteId: String) {
+    fun refresh() {
+        val id = _uiState.value.noteId
+        if (connection == null || id.isEmpty()) return
+        loadNote(id, isInitial = false)
+    }
+
+    private fun loadNote(noteId: String, isInitial: Boolean) {
         val conn = connection ?: return
         val expectedGen = generation
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            _uiState.update { state ->
+                state.copy(
+                    isLoading = isInitial && state.note == null,
+                    isRefreshing = !isInitial,
+                    errorMessage = null,
+                )
+            }
             when (val result = apiClient.getNote(conn, noteId)) {
                 is ApiResult.Success -> {
                     if (expectedGen != generation) return@launch
                     _uiState.update {
                         it.copy(
                             isLoading = false,
+                            isRefreshing = false,
                             note = result.data,
                             errorMessage = null,
                         )
@@ -83,6 +101,7 @@ class NoteDetailViewModel(
                     _uiState.update {
                         it.copy(
                             isLoading = false,
+                            isRefreshing = false,
                             errorMessage = result.message,
                         )
                     }

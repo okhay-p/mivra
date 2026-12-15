@@ -10,6 +10,7 @@ import com.okhayp.mivra.data.ModelPickerState
 import com.okhayp.mivra.data.ModelSelection
 import com.okhayp.mivra.data.ServerConnection
 import com.okhayp.mivra.data.SessionSummary
+import com.okhayp.mivra.protocol.ArtifactView
 import com.okhayp.mivra.protocol.StreamingMessageAccumulator
 import com.okhayp.mivra.protocol.UiMessage
 import com.okhayp.mivra.protocol.UiMessageMetadata
@@ -24,6 +25,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 
 data class ChatUiState(
     val sessionId: String = "",
@@ -38,6 +41,7 @@ data class ChatUiState(
     val isLoadingModels: Boolean = false,
     val isUpdatingModel: Boolean = false,
     val isModelPickerOpen: Boolean = false,
+    val submittingArtifactIds: Set<String> = emptySet(),
 )
 
 class ChatViewModel(
@@ -124,6 +128,7 @@ class ChatViewModel(
                 modelPicker = if (connectionChanged) null else state.modelPicker,
                 isUpdatingModel = if (connectionChanged) false else state.isUpdatingModel,
                 isModelPickerOpen = false,
+                submittingArtifactIds = emptySet(),
             )
         }
         loadModels()
@@ -261,6 +266,144 @@ class ChatViewModel(
             }
 
             if (streamError == null &&
+                expectedSessionGen == sessionGeneration &&
+                expectedStreamGen == streamGeneration
+            ) {
+                refreshMessagesSilently(conn, sessionId, expectedSessionGen)
+            }
+        }
+    }
+
+    fun submitMultipleChoice(artifactId: String, optionIndex: Int) {
+        val conn = connection ?: return
+        val sessionId = _uiState.value.sessionId
+        if (sessionId.isEmpty() || artifactId in _uiState.value.submittingArtifactIds) return
+        val expectedSessionGen = sessionGeneration
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    submittingArtifactIds = it.submittingArtifactIds + artifactId,
+                    errorMessage = null,
+                )
+            }
+            val answer = buildJsonObject { put("optionIndex", JsonPrimitive(optionIndex)) }
+            when (val result = apiClient.submitArtifactAttempt(conn, artifactId, answer)) {
+                is ApiResult.Success -> {
+                    if (expectedSessionGen != sessionGeneration) return@launch
+                    applyUpdatedArtifact(result.data)
+                    _uiState.update {
+                        it.copy(submittingArtifactIds = it.submittingArtifactIds - artifactId)
+                    }
+                    if (!_uiState.value.isStreaming) {
+                        followContinuation(conn, sessionId, expectedSessionGen)
+                    }
+                }
+                is ApiResult.Failure -> {
+                    if (expectedSessionGen != sessionGeneration) return@launch
+                    _uiState.update {
+                        it.copy(
+                            submittingArtifactIds = it.submittingArtifactIds - artifactId,
+                            errorMessage = result.message,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyUpdatedArtifact(updated: ArtifactView) {
+        _uiState.update { state ->
+            val updatedMessages = state.messages.map { msg ->
+                var changed = false
+                val newParts = msg.parts.map { part ->
+                    if (part is UiMessagePart.DataArtifact && part.data.id == updated.id) {
+                        changed = true
+                        part.copy(data = updated)
+                    } else {
+                        part
+                    }
+                }
+                if (changed) msg.copy(parts = newParts) else msg
+            }
+            state.copy(messages = updatedMessages)
+        }
+    }
+
+    private fun followContinuation(
+        conn: ServerConnection,
+        sessionId: String,
+        expectedSessionGen: Long,
+    ) {
+        val initialModel = _uiState.value.modelPicker?.current?.model
+        val accumulator = StreamingMessageAccumulator(
+            initialMessageId = "continuation-${idGenerator()}",
+            initialMetadata = initialModel?.let { UiMessageMetadata(model = it) },
+        )
+        loadMessagesJob?.cancel()
+        loadMessagesJob = null
+
+        val expectedStreamGen = ++streamGeneration
+        streamJob?.cancel()
+        streamJob = viewModelScope.launch {
+            var streamError: String? = null
+            var receivedAnyChunk = false
+            _uiState.update {
+                it.copy(
+                    streamingMessage = accumulator.snapshot().message,
+                    isStreaming = true,
+                    errorMessage = null,
+                )
+            }
+            try {
+                apiClient.streamContinuation(conn, sessionId).collect { event ->
+                    if (expectedSessionGen != sessionGeneration || expectedStreamGen != streamGeneration) {
+                        return@collect
+                    }
+                    when (event) {
+                        is ChatStreamEvent.Chunk -> {
+                            receivedAnyChunk = true
+                            val snapshot = accumulator.apply(event.chunk)
+                            if (event.chunk is UiMessageStreamChunk.Error) {
+                                streamError = event.chunk.errorText
+                            }
+                            _uiState.update { state ->
+                                state.copy(
+                                    streamingMessage = snapshot.message,
+                                    errorMessage = streamError ?: state.errorMessage,
+                                )
+                            }
+                        }
+                        is ChatStreamEvent.Failure -> {
+                            streamError = event.message
+                            _uiState.update { it.copy(errorMessage = event.message) }
+                        }
+                        ChatStreamEvent.Closed -> Unit
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                if (expectedSessionGen == sessionGeneration && expectedStreamGen == streamGeneration) {
+                    val finalizedMessage = accumulator.snapshot().message
+                    _uiState.update { state ->
+                        val updatedMessages = if (receivedAnyChunk && finalizedMessage.parts.isNotEmpty()) {
+                            state.messages + finalizedMessage
+                        } else {
+                            state.messages
+                        }
+                        state.copy(
+                            messages = updatedMessages,
+                            streamingMessage = null,
+                            isStreaming = false,
+                            errorMessage = streamError ?: state.errorMessage,
+                        )
+                    }
+                }
+            }
+
+            if (streamError == null &&
+                receivedAnyChunk &&
                 expectedSessionGen == sessionGeneration &&
                 expectedStreamGen == streamGeneration
             ) {

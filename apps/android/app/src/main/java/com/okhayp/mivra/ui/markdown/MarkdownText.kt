@@ -99,6 +99,120 @@ fun MarkdownText(
     }
 }
 
+/**
+ * Flattened unit for virtualized [androidx.compose.foundation.lazy.LazyColumn] rendering of
+ * long or hostile Markdown documents (e.g. imported notes with tens of thousands of list rows).
+ */
+sealed interface LazyMarkdownItem {
+    data class Block(val block: MarkdownBlock) : LazyMarkdownItem
+    data class BulletEntry(val inlines: List<MarkdownInline>) : LazyMarkdownItem
+    data class OrderedEntry(val number: Int, val inlines: List<MarkdownInline>) : LazyMarkdownItem
+    data class Quoted(val inner: LazyMarkdownItem) : LazyMarkdownItem
+}
+
+fun flattenMarkdownBlocksForLazyList(blocks: List<MarkdownBlock>): List<LazyMarkdownItem> {
+    val out = ArrayList<LazyMarkdownItem>(blocks.size)
+    for (block in blocks) {
+        when (block) {
+            is MarkdownBlock.BulletList -> {
+                for (item in block.items) {
+                    out.add(LazyMarkdownItem.BulletEntry(item))
+                }
+            }
+            is MarkdownBlock.OrderedList -> {
+                block.items.forEachIndexed { idx, item ->
+                    out.add(LazyMarkdownItem.OrderedEntry(block.start + idx, item))
+                }
+            }
+            is MarkdownBlock.BlockQuote -> {
+                for (inner in flattenMarkdownBlocksForLazyList(block.blocks)) {
+                    out.add(LazyMarkdownItem.Quoted(inner))
+                }
+            }
+            else -> out.add(LazyMarkdownItem.Block(block))
+        }
+    }
+    return out
+}
+
+@Composable
+fun LazyMarkdownItemView(
+    item: LazyMarkdownItem,
+    modifier: Modifier = Modifier,
+    textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
+    textColor: Color = MaterialTheme.colorScheme.onSurface,
+) {
+    when (item) {
+        is LazyMarkdownItem.Block -> {
+            Box(modifier = modifier.fillMaxWidth()) {
+                MarkdownBlockView(
+                    block = item.block,
+                    baseTextStyle = textStyle,
+                    textColor = textColor,
+                )
+            }
+        }
+        is LazyMarkdownItem.BulletEntry -> {
+            Row(
+                modifier = modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "•",
+                    style = textStyle,
+                    color = textColor,
+                )
+                RichInlineText(
+                    inlines = item.inlines,
+                    textStyle = textStyle,
+                    textColor = textColor,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        is LazyMarkdownItem.OrderedEntry -> {
+            Row(
+                modifier = modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "${item.number}.",
+                    style = textStyle,
+                    color = textColor,
+                )
+                RichInlineText(
+                    inlines = item.inlines,
+                    textStyle = textStyle,
+                    textColor = textColor,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        is LazyMarkdownItem.Quoted -> {
+            Row(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.outlineVariant),
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    LazyMarkdownItemView(
+                        item = item.inner,
+                        textStyle = textStyle,
+                        textColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun MarkdownBlockView(
     block: MarkdownBlock,

@@ -71,6 +71,7 @@ class LessonReaderViewModel(
             if (focusSectionId != null) {
                 _uiState.update { it.copy(focusSectionId = focusSectionId) }
             }
+            ensureFollowing()
             return
         }
         generation += 1L
@@ -88,6 +89,15 @@ class LessonReaderViewModel(
         )
         startFollowingLesson(lessonId)
         loadCourseLessons(courseId)
+    }
+
+    fun ensureFollowing() {
+        val lessonId = _uiState.value.lessonId
+        val lesson = _uiState.value.lesson
+        if (connection == null || lessonId.isEmpty()) return
+        if (lesson != null && lesson.isFrozen) return
+        if (followJob?.isActive == true) return
+        startFollowingLesson(lessonId, initialRevision = _uiState.value.revision)
     }
 
     fun stopFollowing() {

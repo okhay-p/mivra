@@ -10,6 +10,13 @@ import com.okhayp.mivra.data.ModelPickerState
 import com.okhayp.mivra.data.ModelSelection
 import com.okhayp.mivra.data.ServerConnection
 import com.okhayp.mivra.data.SessionSummary
+import com.okhayp.mivra.protocol.ArtifactView
+import com.okhayp.mivra.protocol.MultipleChoiceAnswer
+import com.okhayp.mivra.protocol.MultipleChoiceArtifactView
+import com.okhayp.mivra.protocol.MultipleChoiceAttempt
+import com.okhayp.mivra.protocol.MultipleChoiceGrade
+import com.okhayp.mivra.protocol.MultipleChoicePublic
+import com.okhayp.mivra.protocol.PublicChoiceOption
 import com.okhayp.mivra.protocol.UiMessage
 import com.okhayp.mivra.protocol.UiMessageMetadata
 import com.okhayp.mivra.protocol.UiMessagePart
@@ -34,6 +41,10 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatAndSessionsViewModelTest {
@@ -369,7 +380,7 @@ class ChatAndSessionsViewModelTest {
         var listModelsGate: CompletableDeferred<Unit>? = null,
         private val selectModelGate: CompletableDeferred<Unit>? = null,
     ) : MivraChatClient {
-        private val storedMessages = mutableListOf<UiMessage>()
+        val storedMessages = mutableListOf<UiMessage>()
         var lastStopped: Pair<String, String>? = null
         private var currentSelection = ModelSelection("google:gemini-4-neon", "medium")
 
@@ -462,17 +473,153 @@ class ChatAndSessionsViewModelTest {
                 .map { it.chunk }
                 .filterIsInstance<UiMessageStreamChunk.TextDelta>()
                 .joinToString("") { it.delta }
-            if (assistantText.isNotEmpty()) {
+            val assistantParts = buildList {
+                if (assistantText.isNotEmpty()) {
+                    add(UiMessagePart.Text(text = assistantText, state = "done"))
+                }
+                streamEvents
+                    .filterIsInstance<ChatStreamEvent.Chunk>()
+                    .map { it.chunk }
+                    .filterIsInstance<UiMessageStreamChunk.DataArtifact>()
+                    .forEach { add(UiMessagePart.DataArtifact(id = it.id, data = it.data)) }
+            }
+            if (assistantParts.isNotEmpty()) {
                 storedMessages.add(
                     UiMessage(
                         id = "asst-1",
                         role = UiMessageRole.Assistant,
                         metadata = UiMessageMetadata(model = currentSelection.model),
-                        parts = listOf(UiMessagePart.Text(text = assistantText, state = "done")),
+                        parts = assistantParts,
                     ),
                 )
             }
             return flowOf(*streamEvents.toTypedArray())
         }
+
+        var continuationEvents: List<ChatStreamEvent> = emptyList()
+        var gradedAttemptHandler: ((String, JsonElement) -> ApiResult<ArtifactView>)? = null
+
+        override suspend fun submitArtifactAttempt(
+            connection: ServerConnection,
+            artifactId: String,
+            answer: JsonElement,
+        ): ApiResult<ArtifactView> {
+            return gradedAttemptHandler?.invoke(artifactId, answer)
+                ?: ApiResult.Failure("No handler")
+        }
+
+        override fun streamContinuation(
+            connection: ServerConnection,
+            sessionId: String,
+        ): Flow<ChatStreamEvent> {
+            val contText = continuationEvents
+                .filterIsInstance<ChatStreamEvent.Chunk>()
+                .map { it.chunk }
+                .filterIsInstance<UiMessageStreamChunk.TextDelta>()
+                .joinToString("") { it.delta }
+            if (contText.isNotEmpty()) {
+                storedMessages.add(
+                    UiMessage(
+                        id = "cont-1",
+                        role = UiMessageRole.Assistant,
+                        metadata = UiMessageMetadata(model = currentSelection.model),
+                        parts = listOf(UiMessagePart.Text(text = contText, state = "done")),
+                    ),
+                )
+            }
+            return flowOf(*continuationEvents.toTypedArray())
+        }
+    }
+
+    @Test
+    fun reviewChatSubmitsMultipleChoiceAndFollowsContinuation() = runTest(testDispatcher) {
+        val ungradedMc = MultipleChoiceArtifactView(
+            id = "mc-rev-1",
+            createdAt = "2026-12-16T00:00:00.000Z",
+            spec = MultipleChoicePublic(
+                concept = "chain rule",
+                question = "What is the derivative of sin(x^2)?",
+                options = listOf(PublicChoiceOption("cos(x^2)"), PublicChoiceOption("2x cos(x^2)")),
+            ),
+        )
+        val fakeClient = FakeMivraChatClient(
+            streamEvents = listOf(
+                ChatStreamEvent.Chunk(UiMessageStreamChunk.Start("asst-rev-1")),
+                ChatStreamEvent.Chunk(UiMessageStreamChunk.DataArtifact(id = "mc-rev-1", data = ungradedMc)),
+                ChatStreamEvent.Chunk(UiMessageStreamChunk.Finish("stop")),
+                ChatStreamEvent.Chunk(UiMessageStreamChunk.Done),
+            ),
+        )
+        fakeClient.gradedAttemptHandler = { artifactId, answer ->
+            val idx = answer.jsonObject["optionIndex"]!!.jsonPrimitive.int
+            val graded = ungradedMc.copy(
+                latestAttempt = MultipleChoiceAttempt(
+                    answer = MultipleChoiceAnswer(idx),
+                    grade = MultipleChoiceGrade(
+                        correct = idx == 1,
+                        correctOptionIndex = 1,
+                        explanation = "Multiply by the inner derivative 2x.",
+                    ),
+                    createdAt = "2026-12-16T00:01:00.000Z",
+                ),
+            )
+            // Update stored messages as server would.
+            fakeClient.storedMessages.clear()
+            fakeClient.storedMessages.add(
+                UiMessage(
+                    id = "u-init",
+                    role = UiMessageRole.User,
+                    parts = listOf(UiMessagePart.Text(text = "Let's review chain rule.")),
+                ),
+            )
+            fakeClient.storedMessages.add(
+                UiMessage(
+                    id = "asst-rev-1",
+                    role = UiMessageRole.Assistant,
+                    parts = listOf(UiMessagePart.DataArtifact(id = artifactId, data = graded)),
+                ),
+            )
+            ApiResult.Success(graded)
+        }
+        fakeClient.continuationEvents = listOf(
+            ChatStreamEvent.Chunk(UiMessageStreamChunk.Start("cont-1")),
+            ChatStreamEvent.Chunk(UiMessageStreamChunk.TextStart("t-c")),
+            ChatStreamEvent.Chunk(UiMessageStreamChunk.TextDelta("t-c", "Nice! Chain rule is cleared.")),
+            ChatStreamEvent.Chunk(UiMessageStreamChunk.TextEnd("t-c")),
+            ChatStreamEvent.Chunk(UiMessageStreamChunk.Finish("stop")),
+            ChatStreamEvent.Chunk(UiMessageStreamChunk.Done),
+        )
+
+        var nextId = 0
+        val vm = ChatViewModel(fakeClient, idGenerator = { "id-${++nextId}" })
+        vm.openSession(connection, sampleSession, initialMessage = "Let's review chain rule.")
+        advanceUntilIdle()
+
+        // First reply contains the ungraded multiple-choice check.
+        val mcBefore = vm.uiState.value.messages
+            .flatMap { it.parts }
+            .filterIsInstance<UiMessagePart.DataArtifact>()
+            .map { it.data }
+            .filterIsInstance<MultipleChoiceArtifactView>()
+            .single()
+        assertNull(mcBefore.latestAttempt)
+
+        // Submit the correct option and verify grading + automatic continuation reply.
+        vm.submitMultipleChoice("mc-rev-1", 1)
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isStreaming)
+        val mcAfter = vm.uiState.value.messages
+            .flatMap { it.parts }
+            .filterIsInstance<UiMessagePart.DataArtifact>()
+            .map { it.data }
+            .filterIsInstance<MultipleChoiceArtifactView>()
+            .single()
+        assertEquals(true, mcAfter.latestAttempt?.grade?.correct)
+        assertTrue(
+            vm.uiState.value.messages.any { msg ->
+                msg.parts.filterIsInstance<UiMessagePart.Text>().any { it.text.contains("Chain rule is cleared") }
+            },
+        )
     }
 }

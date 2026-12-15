@@ -358,6 +358,103 @@ class MivraApiClient(
         }
     }
 
+    override fun streamContinuation(
+        connection: ServerConnection,
+        sessionId: String,
+    ): Flow<ChatStreamEvent> = callbackFlow {
+        val url = buildUrl(connection, "api", "sessions", sessionId, "continuation")
+        if (url == null) {
+            trySend(ChatStreamEvent.Failure("Invalid server URL."))
+            close()
+            return@callbackFlow
+        }
+
+        val request = authorizedRequest(url, connection.token)
+            .header("Accept", "text/event-stream")
+            .header("Cache-Control", "no-cache")
+            .get()
+            .build()
+
+        val completed = AtomicBoolean(false)
+        val factory = EventSources.createFactory(streamingClient)
+        val listener = object : EventSourceListener() {
+            private fun deliver(eventSource: EventSource, event: ChatStreamEvent): Boolean {
+                val result = trySendBlocking(event)
+                if (result.isFailure) {
+                    completed.set(true)
+                    eventSource.cancel()
+                    return false
+                }
+                return true
+            }
+
+            override fun onEvent(
+                eventSource: EventSource,
+                id: String?,
+                type: String?,
+                data: String,
+            ) {
+                val chunk = UiMessageStreamParser.parse(data) ?: return
+                if (chunk is UiMessageStreamChunk.Done ||
+                    chunk is UiMessageStreamChunk.Finish ||
+                    chunk is UiMessageStreamChunk.Abort
+                ) {
+                    completed.set(true)
+                }
+                if (!deliver(eventSource, ChatStreamEvent.Chunk(chunk))) return
+                if (chunk is UiMessageStreamChunk.Done) {
+                    eventSource.cancel()
+                    close()
+                }
+            }
+
+            override fun onClosed(eventSource: EventSource) {
+                completed.set(true)
+                deliver(eventSource, ChatStreamEvent.Closed)
+                close()
+            }
+
+            override fun onFailure(
+                eventSource: EventSource,
+                t: Throwable?,
+                response: Response?,
+            ) {
+                // HTTP 204 means no continuation is currently running for this session.
+                if (completed.get() || response?.code == 204) {
+                    completed.set(true)
+                    deliver(eventSource, ChatStreamEvent.Closed)
+                    close()
+                    return
+                }
+                val statusCode = response?.code
+                val serverError = response?.let { extractBoundedErrorBody(it) }
+                val message = when {
+                    !serverError.isNullOrBlank() -> serverError
+                    statusCode == 401 -> "Authentication expired or invalid (HTTP 401)."
+                    statusCode == 403 -> "Server rejected this host (HTTP 403)."
+                    statusCode != null -> "Continuation request failed with HTTP $statusCode."
+                    !t?.message.isNullOrBlank() -> t!!.message!!
+                    else -> "Lost connection while following tutor continuation."
+                }
+                deliver(
+                    eventSource,
+                    ChatStreamEvent.Failure(
+                        message = message,
+                        statusCode = statusCode,
+                        isAuthError = statusCode == 401,
+                    ),
+                )
+                close()
+            }
+        }
+
+        val eventSource = factory.newEventSource(request, listener)
+        awaitClose {
+            completed.set(true)
+            eventSource.cancel()
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Courses, Lessons, Reviews, Flashcards, Notes & Memory (ADR-011, ADR-014, ADR-020)
     // -----------------------------------------------------------------------

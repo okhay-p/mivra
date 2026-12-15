@@ -1,9 +1,12 @@
 package com.okhayp.mivra.data
 
+import com.okhayp.mivra.protocol.ArtifactView
 import com.okhayp.mivra.protocol.UiMessage
 import com.okhayp.mivra.protocol.UiMessageStreamChunk
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 
 @Serializable
 data class SessionSummary(
@@ -93,4 +96,14 @@ interface MivraChatClient {
     suspend fun listModels(connection: ServerConnection): ApiResult<ModelPickerState>
     suspend fun selectModel(connection: ServerConnection, selection: ModelSelection): ApiResult<ModelSelection>
     fun streamChat(connection: ServerConnection, sessionId: String, userMessage: UiMessage): Flow<ChatStreamEvent>
+    suspend fun submitArtifactAttempt(
+        connection: ServerConnection,
+        artifactId: String,
+        answer: JsonElement,
+    ): ApiResult<ArtifactView> = ApiResult.Failure("Artifact submission is not supported.")
+
+    fun streamContinuation(
+        connection: ServerConnection,
+        sessionId: String,
+    ): Flow<ChatStreamEvent> = flowOf(ChatStreamEvent.Closed)
 }

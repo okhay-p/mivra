@@ -45,6 +45,9 @@ import com.okhayp.mivra.protocol.PublicChoiceOption
 import com.okhayp.mivra.ui.courses.CourseOverviewViewModel
 import com.okhayp.mivra.ui.courses.CoursesViewModel
 import com.okhayp.mivra.ui.courses.LessonReaderViewModel
+import com.okhayp.mivra.ui.markdown.LazyMarkdownItem
+import com.okhayp.mivra.ui.markdown.MarkdownParser
+import com.okhayp.mivra.ui.markdown.flattenMarkdownBlocksForLazyList
 import com.okhayp.mivra.ui.notes.MemoryKindFilter
 import com.okhayp.mivra.ui.notes.NoteDetailViewModel
 import com.okhayp.mivra.ui.notes.NotesMemorySection
@@ -57,7 +60,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -182,6 +187,157 @@ class LearningViewModelsTest {
         advanceUntilIdle()
         assertEquals("Vectors", detailVm.uiState.value.note?.title)
         assertTrue(detailVm.uiState.value.note?.body?.contains("Magnitude") == true)
+
+        // Reopening the same note revalidates against the server.
+        fake.noteBody = "# Vectors\nUpdated after vault re-import."
+        detailVm.openNote(connection, "n1", "Vectors")
+        advanceUntilIdle()
+        assertTrue(detailVm.uiState.value.note?.body?.contains("Updated after vault re-import") == true)
+    }
+
+    @Test
+    fun lessonReaderRestartsLiveFollowingOnReopenAndRotation() = runTest(testDispatcher) {
+        val fake = FakeLearningClient()
+        val pollGate1 = CompletableDeferred<Unit>()
+        val pollGate2 = CompletableDeferred<Unit>()
+        var pollCalls = 0
+        fake.getLessonOverride = { _, after ->
+            pollCalls += 1
+            when (after) {
+                null -> ApiResult.Success(
+                    LessonResponse(
+                        lesson = fake.sampleGeneratingLesson(sectionCount = 1),
+                        revision = "rev-1",
+                    ),
+                )
+                "rev-1" -> {
+                    pollGate1.await()
+                    ApiResult.Success(
+                        LessonResponse(
+                            lesson = fake.sampleGeneratingLesson(sectionCount = 2),
+                            revision = "rev-2",
+                        ),
+                    )
+                }
+                else -> {
+                    pollGate2.await()
+                    ApiResult.Success(
+                        LessonResponse(
+                            lesson = fake.sampleGeneratingLesson(sectionCount = 2, status = "finished"),
+                            revision = "rev-3",
+                        ),
+                    )
+                }
+            }
+        }
+
+        val vm = LessonReaderViewModel(fake, enableLongPoll = true)
+        vm.openLesson(connection, "c1", "l1", "Linear Algebra")
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(1, vm.uiState.value.lesson?.sections?.size)
+
+        // Navigate away (cancels followJob), then reopen the same active lesson.
+        vm.stopFollowing()
+        vm.openLesson(connection, "c1", "l1", "Linear Algebra")
+        pollGate1.complete(Unit)
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(2, vm.uiState.value.lesson?.sections?.size)
+
+        // Simulate configuration recreation: DisposableEffect disposes then re-enters via ensureFollowing().
+        vm.stopFollowing()
+        vm.ensureFollowing()
+        pollGate2.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.lesson?.isFrozen == true)
+
+        // Once frozen, ensureFollowing() does not poll again.
+        val callsAfterFreeze = pollCalls
+        vm.ensureFollowing()
+        advanceUntilIdle()
+        assertEquals(callsAfterFreeze, pollCalls)
+    }
+
+    @Test
+    fun courseOverviewMutuallyExcludesStartLessonAndUndoSyllabus() = runTest(testDispatcher) {
+        val fake = FakeLearningClient()
+        fake.canUndoSyllabus = true
+
+        // Ordering 1: startLesson in flight -> undoSyllabusChange is ignored, flag clears cleanly.
+        val startGate = CompletableDeferred<Unit>()
+        fake.startLessonGate = startGate
+        val vm1 = CourseOverviewViewModel(fake)
+        vm1.openCourse(connection, "c1", "Linear Algebra")
+        advanceUntilIdle()
+
+        var startedCount = 0
+        vm1.startLesson("t2") { startedCount += 1 }
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(vm1.uiState.value.isActionInFlight)
+        assertEquals("t2", vm1.uiState.value.startingTopicId)
+
+        vm1.undoSyllabusChange()
+        assertFalse(vm1.uiState.value.isUndoingSyllabus)
+        assertEquals("t2", vm1.uiState.value.startingTopicId)
+
+        startGate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(1, startedCount)
+        assertFalse(vm1.uiState.value.isActionInFlight)
+        assertNull(vm1.uiState.value.startingTopicId)
+
+        // Ordering 2: undoSyllabusChange in flight -> startLesson is ignored, flag clears cleanly.
+        val undoGate = CompletableDeferred<Unit>()
+        fake.startLessonGate = null
+        fake.undoSyllabusGate = undoGate
+        val vm2 = CourseOverviewViewModel(fake)
+        vm2.openCourse(connection, "c1", "Linear Algebra")
+        advanceUntilIdle()
+
+        vm2.undoSyllabusChange()
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(vm2.uiState.value.isActionInFlight)
+        assertTrue(vm2.uiState.value.isUndoingSyllabus)
+
+        var blockedStart = false
+        vm2.startLesson("t2") { blockedStart = true }
+        assertNull(vm2.uiState.value.startingTopicId)
+        assertTrue(vm2.uiState.value.isUndoingSyllabus)
+
+        undoGate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(blockedStart)
+        assertFalse(vm2.uiState.value.isActionInFlight)
+    }
+
+    @Test
+    fun switchingVaultsClearsPreviousVaultNotesOnFailure() = runTest(testDispatcher) {
+        val fake = FakeLearningClient()
+        fake.extraVaults = listOf(VaultImportView(id = "imp-2", name = "Broken Vault", noteCount = 3))
+        fake.failGraphForImportId = "imp-2"
+
+        val vm = NotesMemoryViewModel(fake)
+        vm.bindConnection(connection)
+        advanceUntilIdle()
+
+        vm.selectSection(NotesMemorySection.Notes)
+        advanceUntilIdle()
+        assertEquals(1, vm.uiState.value.notes.size)
+
+        vm.selectImport("imp-2")
+        advanceUntilIdle()
+        assertEquals("imp-2", vm.uiState.value.selectedImportId)
+        assertTrue(vm.uiState.value.notes.isEmpty())
+        assertNotNull(vm.uiState.value.errorMessage)
+    }
+
+    @Test
+    fun denseImportedNoteFlattensIntoIndividualVirtualizedItems() {
+        val denseMarkdown = "- a\n".repeat(20_000)
+        val blocks = MarkdownParser.parse(denseMarkdown)
+        val lazyItems = flattenMarkdownBlocksForLazyList(blocks)
+
+        assertEquals(20_000, lazyItems.size)
+        assertTrue(lazyItems.all { it is LazyMarkdownItem.BulletEntry })
     }
 
     private class FakeLearningClient : MivraLearningClient {
@@ -193,6 +349,27 @@ class LearningViewModelsTest {
 
         private var mcAnswered = false
         private var lessonFinished = false
+        var canUndoSyllabus = false
+        var startLessonGate: CompletableDeferred<Unit>? = null
+        var undoSyllabusGate: CompletableDeferred<Unit>? = null
+        var getLessonOverride: (suspend (String, String?) -> ApiResult<LessonResponse>)? = null
+        var extraVaults: List<VaultImportView> = emptyList()
+        var failGraphForImportId: String? = null
+        var noteBody: String = "# Vectors\nMagnitude and direction."
+
+        fun sampleGeneratingLesson(sectionCount: Int, status: String = "generating"): LessonView {
+            val secs = (1..sectionCount).map { idx ->
+                LessonProseSection(id = "s$idx", title = "Section $idx", markdown = "Body $idx")
+            }
+            return LessonView(
+                id = "l1",
+                courseId = "c1",
+                topicId = "t1",
+                topicTitle = "Determinants",
+                status = status,
+                sections = secs,
+            )
+        }
 
         private fun buildLesson(): LessonView {
             val mc = MultipleChoiceArtifactView(
@@ -259,8 +436,10 @@ class LearningViewModelsTest {
                     sessionId = "sess-c1",
                     goal = "Understand eigenvectors",
                     syllabus = SyllabusView(
-                        version = 1,
-                        source = "interview",
+                        version = 2,
+                        source = if (canUndoSyllabus) "adaptive" else "interview",
+                        reason = if (canUndoSyllabus) "Added refresher" else null,
+                        canUndo = canUndoSyllabus,
                         topics = listOf(
                             SyllabusTopic("t1", "Determinants", "Area scaling", "Foundation", false, listOf("determinant")),
                             SyllabusTopic("t2", "Eigenvalues", "Invariant directions", "Core goal", true, listOf("eigenvalues")),
@@ -288,18 +467,24 @@ class LearningViewModelsTest {
             connection: ServerConnection,
             courseId: String,
             topicId: String,
-        ): ApiResult<LessonResponse> = ApiResult.Success(
-            LessonResponse(
-                lesson = buildLesson().copy(id = "l-new", topicId = topicId, status = "generating"),
-                revision = "rev-new",
-            ),
-        )
+        ): ApiResult<LessonResponse> {
+            startLessonGate?.await()
+            return ApiResult.Success(
+                LessonResponse(
+                    lesson = buildLesson().copy(id = "l-new", topicId = topicId, status = "generating"),
+                    revision = "rev-new",
+                ),
+            )
+        }
 
         override suspend fun getLesson(
             connection: ServerConnection,
             lessonId: String,
             after: String?,
-        ): ApiResult<LessonResponse> = ApiResult.Success(LessonResponse(buildLesson(), "rev-1"))
+        ): ApiResult<LessonResponse> {
+            getLessonOverride?.let { return it(lessonId, after) }
+            return ApiResult.Success(LessonResponse(buildLesson(), "rev-1"))
+        }
 
         override suspend fun finishLesson(connection: ServerConnection, lessonId: String): ApiResult<LessonResponse> {
             lessonFinished = true
@@ -313,7 +498,11 @@ class LearningViewModelsTest {
             connection: ServerConnection,
             courseId: String,
             version: Int,
-        ): ApiResult<CourseView> = getCourse(connection, courseId)
+        ): ApiResult<CourseView> {
+            undoSyllabusGate?.await()
+            canUndoSyllabus = false
+            return getCourse(connection, courseId)
+        }
 
         override suspend fun submitArtifactAttempt(
             connection: ServerConnection,
@@ -406,12 +595,16 @@ class LearningViewModelsTest {
             )
 
         override suspend fun listImports(connection: ServerConnection): ApiResult<List<VaultImportView>> =
-            ApiResult.Success(listOf(VaultImportView(id = "imp-1", name = "Math Vault", noteCount = 1)))
+            ApiResult.Success(listOf(VaultImportView(id = "imp-1", name = "Math Vault", noteCount = 1)) + extraVaults)
 
-        override suspend fun getImportGraph(connection: ServerConnection, importId: String): ApiResult<NoteGraph> =
-            ApiResult.Success(
+        override suspend fun getImportGraph(connection: ServerConnection, importId: String): ApiResult<NoteGraph> {
+            if (importId == failGraphForImportId) {
+                return ApiResult.Failure("Failed to load vault $importId")
+            }
+            return ApiResult.Success(
                 NoteGraph(notes = listOf(NoteGraphNote(id = "n1", path = "Math/Vectors.md", title = "Vectors", tags = listOf("math")))),
             )
+        }
 
         override suspend fun findImportNotes(
             connection: ServerConnection,
@@ -429,7 +622,7 @@ class LearningViewModelsTest {
                     path = "Math/Vectors.md",
                     title = "Vectors",
                     tags = listOf("math"),
-                    body = "# Vectors\nMagnitude and direction.",
+                    body = noteBody,
                 ),
             )
     }

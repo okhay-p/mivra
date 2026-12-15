@@ -268,7 +268,7 @@ fun CourseOverviewScreen(
                                             if (syllabus.canUndo) {
                                                 OutlinedButton(
                                                     onClick = viewModel::undoSyllabusChange,
-                                                    enabled = !state.isUndoingSyllabus,
+                                                    enabled = !state.isActionInFlight,
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.AutoMirrored.Outlined.Undo,
@@ -316,6 +316,7 @@ fun CourseOverviewScreen(
                                     isNextTopic = isNextTopic,
                                     isChanged = isChanged,
                                     isStarting = state.startingTopicId == topic.id,
+                                    isActionBusy = state.isActionInFlight,
                                     onOpenLesson = { lessonStub?.let { onOpenLesson(it.id) } },
                                     onStartLesson = {
                                         viewModel.startLesson(topic.id) { response ->
@@ -498,6 +499,7 @@ private fun SyllabusTopicCard(
     isNextTopic: Boolean,
     isChanged: Boolean,
     isStarting: Boolean,
+    isActionBusy: Boolean,
     onOpenLesson: () -> Unit,
     onStartLesson: () -> Unit,
 ) {
@@ -602,7 +604,7 @@ private fun SyllabusTopicCard(
             } else if (isNextTopic) {
                 Button(
                     onClick = onStartLesson,
-                    enabled = !isStarting,
+                    enabled = !isActionBusy,
                     modifier = Modifier.align(Alignment.End),
                 ) {
                     if (isStarting) {

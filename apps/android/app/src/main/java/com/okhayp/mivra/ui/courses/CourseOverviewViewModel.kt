@@ -30,7 +30,9 @@ data class CourseOverviewUiState(
     val lessons: CourseLessonsView? = null,
     val mastery: MasteryRecord? = null,
     val errorMessage: String? = null,
-)
+) {
+    val isActionInFlight: Boolean get() = startingTopicId != null || isUndoingSyllabus
+}
 
 class CourseOverviewViewModel(
     private val apiClient: MivraLearningClient,
@@ -81,26 +83,34 @@ class CourseOverviewViewModel(
     fun startLesson(topicId: String, onStarted: (LessonResponse) -> Unit) {
         val conn = connection ?: return
         val courseId = _uiState.value.courseId
-        if (courseId.isEmpty() || _uiState.value.startingTopicId != null) return
+        if (courseId.isEmpty() || _uiState.value.isActionInFlight) return
         val expectedGen = generation
-        actionJob?.cancel()
         actionJob = viewModelScope.launch {
             _uiState.update { it.copy(startingTopicId = topicId, errorMessage = null) }
-            when (val result = apiClient.startLesson(conn, courseId, topicId)) {
-                is ApiResult.Success -> {
-                    if (expectedGen != generation) return@launch
-                    _uiState.update { it.copy(startingTopicId = null) }
-                    onStarted(result.data)
-                    loadCourse(courseId, isInitial = false)
-                }
-                is ApiResult.Failure -> {
-                    if (expectedGen != generation) return@launch
-                    _uiState.update {
-                        it.copy(
-                            startingTopicId = null,
-                            errorMessage = result.message,
-                        )
+            try {
+                when (val result = apiClient.startLesson(conn, courseId, topicId)) {
+                    is ApiResult.Success -> {
+                        if (expectedGen != generation) return@launch
+                        _uiState.update { it.copy(startingTopicId = null) }
+                        onStarted(result.data)
+                        loadCourse(courseId, isInitial = false)
                     }
+                    is ApiResult.Failure -> {
+                        if (expectedGen != generation) return@launch
+                        _uiState.update {
+                            it.copy(
+                                startingTopicId = null,
+                                errorMessage = result.message,
+                            )
+                        }
+                        if (result.statusCode == 409) {
+                            loadCourse(courseId, isInitial = false)
+                        }
+                    }
+                }
+            } finally {
+                if (expectedGen == generation && _uiState.value.startingTopicId == topicId) {
+                    _uiState.update { it.copy(startingTopicId = null) }
                 }
             }
         }
@@ -110,25 +120,33 @@ class CourseOverviewViewModel(
         val conn = connection ?: return
         val course = _uiState.value.course ?: return
         val syllabus = course.syllabus ?: return
-        if (!syllabus.canUndo || _uiState.value.isUndoingSyllabus) return
+        if (!syllabus.canUndo || _uiState.value.isActionInFlight) return
         val expectedGen = generation
-        actionJob?.cancel()
         actionJob = viewModelScope.launch {
             _uiState.update { it.copy(isUndoingSyllabus = true, errorMessage = null) }
-            when (val result = apiClient.undoSyllabusChange(conn, course.id, syllabus.version)) {
-                is ApiResult.Success -> {
-                    if (expectedGen != generation) return@launch
-                    _uiState.update { it.copy(isUndoingSyllabus = false, course = result.data) }
-                    loadCourse(course.id, isInitial = false)
-                }
-                is ApiResult.Failure -> {
-                    if (expectedGen != generation) return@launch
-                    _uiState.update {
-                        it.copy(
-                            isUndoingSyllabus = false,
-                            errorMessage = result.message,
-                        )
+            try {
+                when (val result = apiClient.undoSyllabusChange(conn, course.id, syllabus.version)) {
+                    is ApiResult.Success -> {
+                        if (expectedGen != generation) return@launch
+                        _uiState.update { it.copy(isUndoingSyllabus = false, course = result.data) }
+                        loadCourse(course.id, isInitial = false)
                     }
+                    is ApiResult.Failure -> {
+                        if (expectedGen != generation) return@launch
+                        _uiState.update {
+                            it.copy(
+                                isUndoingSyllabus = false,
+                                errorMessage = result.message,
+                            )
+                        }
+                        if (result.statusCode == 409) {
+                            loadCourse(course.id, isInitial = false)
+                        }
+                    }
+                }
+            } finally {
+                if (expectedGen == generation && _uiState.value.isUndoingSyllabus) {
+                    _uiState.update { it.copy(isUndoingSyllabus = false) }
                 }
             }
         }

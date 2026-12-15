@@ -81,6 +81,7 @@ import com.okhayp.mivra.protocol.UiMessagePart
 import com.okhayp.mivra.protocol.UiMessageRole
 import com.okhayp.mivra.protocol.UnknownArtifactView
 import com.okhayp.mivra.protocol.WorkedStepsArtifactView
+import com.okhayp.mivra.ui.courses.MultipleChoiceCard
 import com.okhayp.mivra.ui.markdown.MarkdownText
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
 
@@ -263,6 +264,8 @@ fun ChatScreen(
                             MessageItem(
                                 message = message,
                                 isStreaming = isActiveStreaming,
+                                submittingArtifactIds = state.submittingArtifactIds,
+                                onSubmitMultipleChoice = viewModel::submitMultipleChoice,
                             )
                         }
                         item(key = "chat-bottom-sentinel") {
@@ -290,6 +293,8 @@ fun ChatScreen(
 private fun MessageItem(
     message: UiMessage,
     isStreaming: Boolean,
+    submittingArtifactIds: Set<String> = emptySet(),
+    onSubmitMultipleChoice: (artifactId: String, optionIndex: Int) -> Unit = { _, _ -> },
 ) {
     when (message.role) {
         UiMessageRole.User -> {
@@ -346,7 +351,17 @@ private fun MessageItem(
                             }
                         }
                         is UiMessagePart.DataArtifact -> {
-                            ArtifactPlaceholderCard(view = part.data)
+                            when (val artifact = part.data) {
+                                is MultipleChoiceArtifactView -> {
+                                    MultipleChoiceCard(
+                                        artifact = artifact,
+                                        readOnly = isStreaming,
+                                        isSubmitting = artifact.id in submittingArtifactIds,
+                                        onSubmit = { idx -> onSubmitMultipleChoice(artifact.id, idx) },
+                                    )
+                                }
+                                else -> ArtifactPlaceholderCard(view = artifact)
+                            }
                         }
                         is UiMessagePart.StepStart, is UiMessagePart.Unknown -> Unit
                     }
