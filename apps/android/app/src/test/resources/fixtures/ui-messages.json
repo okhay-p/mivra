@@ -1,0 +1,96 @@
+[
+  {
+    "id": "msg-user-1",
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "text": "Quiz me on binary search."
+      }
+    ]
+  },
+  {
+    "id": "msg-assistant-1",
+    "role": "assistant",
+    "metadata": {
+      "model": "openai/gpt-5"
+    },
+    "parts": [
+      {
+        "type": "step-start"
+      },
+      {
+        "type": "reasoning",
+        "text": "Pick a conceptual precondition check.",
+        "state": "done"
+      },
+      {
+        "type": "text",
+        "text": "Let's check the key precondition for binary search:",
+        "state": "done"
+      },
+      {
+        "type": "data-artifact",
+        "id": "art-multiple-choice",
+        "data": {
+          "id": "art-multiple-choice",
+          "createdAt": "2026-12-16T00:00:00.000Z",
+          "kind": "multiple_choice",
+          "version": 1,
+          "spec": {
+            "concept": "binary search",
+            "question": "What precondition does binary search require?",
+            "options": [
+              {
+                "text": "Sorted order"
+              },
+              {
+                "text": "Unique elements"
+              }
+            ]
+          },
+          "latestAttempt": {
+            "answer": {
+              "optionIndex": 0
+            },
+            "grade": {
+              "correct": true,
+              "correctOptionIndex": 0,
+              "explanation": "Halving the search interval relies on monotonic ordering.",
+              "feedback": "Exact precondition."
+            },
+            "createdAt": "2026-12-16T00:01:00.000Z"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "msg-assistant-future",
+    "role": "assistant",
+    "metadata": {
+      "model": "openai/gpt-5"
+    },
+    "parts": [
+      {
+        "type": "future-part-type",
+        "payload": {
+          "nested": true
+        }
+      },
+      {
+        "type": "data-artifact",
+        "id": "art-future-kind",
+        "data": {
+          "id": "art-future-kind",
+          "createdAt": "2026-12-16T00:00:00.000Z",
+          "kind": "future_interactive_widget",
+          "version": 1,
+          "spec": {
+            "title": "New server artifact"
+          }
+        }
+      }
+    ]
+  }
+]
