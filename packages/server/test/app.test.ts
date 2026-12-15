@@ -134,6 +134,24 @@ describe("access control", () => {
     const res = await app.request("http://prestige.example.ts.net/api/sessions", { headers: auth });
     expect(res.status).toBe(200);
   });
+
+  it("exposes configured MIVRA_ALLOWED_HOSTS through /api/settings/pairing with auth required", async () => {
+    const app = createApp({
+      db: openDb(":memory:"),
+      model: () => replyModel([]),
+      security: { token: TOKEN, allowedHosts: [" Prestige.Example.ts.net ", "mivra.local", "prestige.example.ts.net", ""] },
+    });
+    expect((await app.request("/api/settings/pairing")).status).toBe(401);
+    const res = await app.request("/api/settings/pairing", { headers: auth });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ allowedHosts: ["prestige.example.ts.net", "mivra.local"] });
+  });
+
+  it("returns an empty allowedHosts list when none are configured", async () => {
+    const res = await setup().app.request("/api/settings/pairing", { headers: auth });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ allowedHosts: [] });
+  });
 });
 
 describe("sessions", () => {
