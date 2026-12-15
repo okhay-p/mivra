@@ -614,6 +614,15 @@ export const testCustomModel = (id: string, model: string, signal?: AbortSignal)
     },
   );
 
+export type PairingSettings = InferResponseType<typeof api.settings.pairing.$get, 200>;
+
+/** Configured MIVRA_ALLOWED_HOSTS hostnames for pairing the Android thin client (ADR-020). */
+export const getPairingSettings = () =>
+  request(
+    () => api.settings.pairing.$get(),
+    async (res) => (await res.json()) as PairingSettings,
+  );
+
 /**
  * Downloads what Mivra knows as a zip for an Obsidian vault (ADR-014): concepts and memories, never the learner's notes.
  * Fetched with the API token, then saved through a temporary link, since a plain link can't send the token.

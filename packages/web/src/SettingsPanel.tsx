@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { MODEL_CHANGED, OPEN_USAGE, PROVIDERS_CHANGED, getModelTasks, resetModelTask, setModelTask, type ModelSelection, type ModelTaskId, type ModelTaskView } from "./api.js";
+import { ConnectAndroid } from "./ConnectAndroid.js";
 import { ConnectCli } from "./ConnectCli.js";
 import { ModelPicker, modelLabel, useModelPicker, type ModelPickerState } from "./ModelPicker.js";
 
@@ -55,6 +56,7 @@ export function SettingsPanel({ open, onOpenChange }: { open: boolean; onOpenCha
             </div>
           </section>
         )}
+        {open && <ConnectAndroid />}
         {open && <ConnectCli />}
       </SheetContent>
     </Sheet>

@@ -658,6 +658,19 @@ const setPinnedModels = createRoute({
   responses: { 200: { description: "The pinned models", content: { "application/json": { schema: z.object({ pinned: z.array(z.string()) }) } } } },
 });
 
+const PairingSettings = z
+  .object({
+    allowedHosts: z.array(z.string()).openapi({ description: "Configured MIVRA_ALLOWED_HOSTS hostnames (non-secret) accepted besides loopback" }),
+  })
+  .openapi("PairingSettings");
+
+const getPairingSettings = createRoute({
+  method: "get",
+  path: "/settings/pairing",
+  description: "Non-secret pairing configuration (configured MIVRA_ALLOWED_HOSTS) for connecting the Android thin client (ADR-020).",
+  responses: { 200: { description: "Allowed hostnames for pairing", content: { "application/json": { schema: PairingSettings } } } },
+});
+
 const ProviderKey = z
   .object({
     id: z.enum(providerIds),
@@ -2242,6 +2255,9 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
       return c.json({ model, price }, 200);
     })
     .openapi(setPinnedModels, (c) => c.json({ pinned: models.setPinned(c.req.valid("json").models) }, 200))
+    .openapi(getPairingSettings, (c) =>
+      c.json({ allowedHosts: [...new Set(security.allowedHosts.map((h) => h.trim().toLowerCase()).filter(Boolean))] }, 200),
+    )
     .openapi(listMemories, (c) => c.json(store.listMemoriesForLearner(registry.checkKinds()).map(toMemoryJson), 200))
     .openapi(editMemory, (c) => {
       const { id } = c.req.valid("param");
