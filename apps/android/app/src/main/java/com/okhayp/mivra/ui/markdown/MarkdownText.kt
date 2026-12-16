@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
@@ -95,6 +96,227 @@ fun MarkdownText(
                 baseTextStyle = textStyle,
                 textColor = textColor,
             )
+        }
+    }
+}
+
+const val MAX_LAZY_TABLE_COLUMNS = 20
+
+/**
+ * Flattened unit for virtualized [androidx.compose.foundation.lazy.LazyColumn] rendering of
+ * long or hostile Markdown documents (e.g. imported notes with tens of thousands of list or table rows).
+ */
+sealed interface LazyMarkdownItem {
+    data class Block(val block: MarkdownBlock) : LazyMarkdownItem
+    data class BulletEntry(val inlines: List<MarkdownInline>) : LazyMarkdownItem
+    data class OrderedEntry(val number: Int, val inlines: List<MarkdownInline>) : LazyMarkdownItem
+    data class TableHeader(
+        val tableId: Int,
+        val cells: List<List<MarkdownInline>>,
+        val truncatedColumns: Boolean = false,
+    ) : LazyMarkdownItem
+    data class TableRow(
+        val tableId: Int,
+        val cells: List<List<MarkdownInline>>,
+        val truncatedColumns: Boolean = false,
+    ) : LazyMarkdownItem
+    data class Quoted(val inner: LazyMarkdownItem) : LazyMarkdownItem
+}
+
+fun flattenMarkdownBlocksForLazyList(blocks: List<MarkdownBlock>): List<LazyMarkdownItem> {
+    var nextTableId = 0
+    fun flatten(list: List<MarkdownBlock>): List<LazyMarkdownItem> {
+        val out = ArrayList<LazyMarkdownItem>(list.size)
+        for (block in list) {
+            when (block) {
+                is MarkdownBlock.BulletList -> {
+                    for (item in block.items) {
+                        out.add(LazyMarkdownItem.BulletEntry(item))
+                    }
+                }
+                is MarkdownBlock.OrderedList -> {
+                    block.items.forEachIndexed { idx, item ->
+                        out.add(LazyMarkdownItem.OrderedEntry(block.start + idx, item))
+                    }
+                }
+                is MarkdownBlock.Table -> {
+                    val tableId = nextTableId++
+                    val maxCols = maxOf(
+                        block.headers.size,
+                        block.rows.maxOfOrNull { it.size } ?: 0,
+                    ).coerceAtMost(MAX_LAZY_TABLE_COLUMNS)
+                    val truncated = block.headers.size > MAX_LAZY_TABLE_COLUMNS ||
+                        block.rows.any { it.size > MAX_LAZY_TABLE_COLUMNS }
+                    fun padRow(cells: List<List<MarkdownInline>>): List<List<MarkdownInline>> {
+                        val capped = cells.take(maxCols)
+                        return if (capped.size < maxCols) {
+                            capped + List(maxCols - capped.size) { emptyList() }
+                        } else {
+                            capped
+                        }
+                    }
+                    out.add(
+                        LazyMarkdownItem.TableHeader(
+                            tableId = tableId,
+                            cells = padRow(block.headers),
+                            truncatedColumns = truncated,
+                        ),
+                    )
+                    for (row in block.rows) {
+                        out.add(
+                            LazyMarkdownItem.TableRow(
+                                tableId = tableId,
+                                cells = padRow(row),
+                                truncatedColumns = truncated,
+                            ),
+                        )
+                    }
+                }
+                is MarkdownBlock.BlockQuote -> {
+                    for (inner in flatten(block.blocks)) {
+                        out.add(LazyMarkdownItem.Quoted(inner))
+                    }
+                }
+                else -> out.add(LazyMarkdownItem.Block(block))
+            }
+        }
+        return out
+    }
+    return flatten(blocks)
+}
+
+@Composable
+fun LazyMarkdownItemView(
+    item: LazyMarkdownItem,
+    modifier: Modifier = Modifier,
+    textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
+    textColor: Color = MaterialTheme.colorScheme.onSurface,
+    tableScrollStateFor: ((Int) -> ScrollState)? = null,
+) {
+    when (item) {
+        is LazyMarkdownItem.Block -> {
+            Box(modifier = modifier.fillMaxWidth()) {
+                MarkdownBlockView(
+                    block = item.block,
+                    baseTextStyle = textStyle,
+                    textColor = textColor,
+                )
+            }
+        }
+        is LazyMarkdownItem.BulletEntry -> {
+            Row(
+                modifier = modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "•",
+                    style = textStyle,
+                    color = textColor,
+                )
+                RichInlineText(
+                    inlines = item.inlines,
+                    textStyle = textStyle,
+                    textColor = textColor,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        is LazyMarkdownItem.OrderedEntry -> {
+            Row(
+                modifier = modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "${item.number}.",
+                    style = textStyle,
+                    color = textColor,
+                )
+                RichInlineText(
+                    inlines = item.inlines,
+                    textStyle = textStyle,
+                    textColor = textColor,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        is LazyMarkdownItem.TableHeader -> {
+            val scrollState = tableScrollStateFor?.invoke(item.tableId) ?: rememberScrollState()
+            Column(
+                modifier = modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(scrollState),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    for (cell in item.cells) {
+                        RichInlineText(
+                            inlines = cell,
+                            textStyle = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            textColor = textColor,
+                            modifier = Modifier.width(120.dp),
+                        )
+                    }
+                    if (item.truncatedColumns) {
+                        Text(
+                            text = "…",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                HorizontalDivider()
+            }
+        }
+        is LazyMarkdownItem.TableRow -> {
+            val scrollState = tableScrollStateFor?.invoke(item.tableId) ?: rememberScrollState()
+            Row(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(scrollState),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                for (cell in item.cells) {
+                    RichInlineText(
+                        inlines = cell,
+                        textStyle = MaterialTheme.typography.bodyMedium,
+                        textColor = textColor,
+                        modifier = Modifier.width(120.dp),
+                    )
+                }
+                if (item.truncatedColumns) {
+                    Text(
+                        text = "…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        is LazyMarkdownItem.Quoted -> {
+            Row(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.outlineVariant),
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    LazyMarkdownItemView(
+                        item = item.inner,
+                        textStyle = textStyle,
+                        textColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tableScrollStateFor = tableScrollStateFor,
+                    )
+                }
+            }
         }
     }
 }

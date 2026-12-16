@@ -214,4 +214,50 @@ class MivraChatApiClientTest {
         assertEquals(409, failure.statusCode)
         assertEquals("A reply is already running", failure.message)
     }
+
+    @Test
+    fun streamContinuationParsesSseAndTreats204AsCleanClose() = runTest {
+        val ssePayload = buildString {
+            append("data: {\"type\":\"start\",\"messageId\":\"cont-1\"}\n\n")
+            append("data: {\"type\":\"text-start\",\"id\":\"t-1\"}\n\n")
+            append("data: {\"type\":\"text-delta\",\"id\":\"t-1\",\"delta\":\"Great job!\"}\n\n")
+            append("data: {\"type\":\"text-end\",\"id\":\"t-1\"}\n\n")
+            append("data: {\"type\":\"finish\",\"finishReason\":\"stop\"}\n\n")
+            append("data: [DONE]\n\n")
+        }
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setHeader("x-mivra-continuation-stop-id", "stop-cont-42")
+                .setBody(ssePayload),
+        )
+
+        val events = client.streamContinuation(connection, "s-rev").toList()
+        val opened = assertIs<ChatStreamEvent.ContinuationOpened>(events.first())
+        assertEquals("stop-cont-42", opened.stopId)
+        val deltas = events
+            .filterIsInstance<ChatStreamEvent.Chunk>()
+            .map { it.chunk }
+            .filterIsInstance<UiMessageStreamChunk.TextDelta>()
+            .joinToString("") { it.delta }
+        assertEquals("Great job!", deltas)
+        val req1 = server.takeRequest()
+        assertEquals("GET", req1.method)
+        assertEquals("/api/sessions/s-rev/continuation", req1.path)
+
+        server.enqueue(MockResponse().setResponseCode(204))
+        val noContEvents = client.streamContinuation(connection, "s-rev").toList()
+        assertTrue(noContEvents.none { it is ChatStreamEvent.Failure })
+        assertTrue(noContEvents.any { it is ChatStreamEvent.Closed })
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(204)
+                .setHeader("x-mivra-continuation-error", "The model request failed."),
+        )
+        val failed204Events = client.streamContinuation(connection, "s-rev").toList()
+        val failure = assertIs<ChatStreamEvent.Failure>(failed204Events.first())
+        assertEquals("The model request failed.", failure.message)
+    }
 }

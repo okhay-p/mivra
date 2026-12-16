@@ -25,9 +25,26 @@ class MivraNavigationSaverTest {
             roadmapNodeId = "node-3",
         )
         val destinations = listOf(
+            MivraDestination.Courses,
             MivraDestination.Sessions,
-            MivraDestination.ServerSettings,
-            MivraDestination.Chat(chatSession),
+            MivraDestination.Review,
+            MivraDestination.Notes,
+            MivraDestination.CourseOverview(courseId = "course-7", title = "Real Analysis"),
+            MivraDestination.LessonReader(
+                courseId = "course-7",
+                lessonId = "lesson-2",
+                courseTitle = "Real Analysis",
+                focusSectionId = "sec-3",
+            ),
+            MivraDestination.LessonReader(
+                courseId = "course-7",
+                lessonId = "lesson-2",
+                courseTitle = "Real Analysis",
+                focusSectionId = null,
+            ),
+            MivraDestination.NoteDetail(noteId = "note-9", title = "Cauchy Sequences"),
+            MivraDestination.ServerSettings(returnTab = MivraTopLevelTab.Review),
+            MivraDestination.Chat(session = chatSession, returnTab = MivraTopLevelTab.Review),
         )
 
         for (dest in destinations) {
