@@ -275,9 +275,25 @@ class ShareAndNotificationsTest {
         }
     }
 
+    @Test
+    fun `partial notification fetch failure returns Failed instead of NoneDue`(): Unit = runBlocking {
+        val partialFailureClient = StubNotificationAndShareClient(
+            conceptDue = 0,
+            flashcardDue = 0,
+            failFlashcards = true,
+        )
+        val outcome = fetchCombinedDueCheck(
+            client = partialFailureClient,
+            connection = ServerConnection("https://mivra.example.com", "tok"),
+        )
+        assertTrue(outcome is DueCheckOutcome.Failed)
+        assertFalse((outcome as DueCheckOutcome.Failed).isAuthError)
+    }
+
     private class StubNotificationAndShareClient(
         private val conceptDue: Int = 0,
         private val flashcardDue: Int = 0,
+        private val failFlashcards: Boolean = false,
     ) : MivraLearningClient {
         var lastSavedTextContent: String? = null
 
@@ -285,7 +301,11 @@ class ShareAndNotificationsTest {
             ApiResult.Success(DueReviewQueue(total = conceptDue))
 
         override suspend fun getDueFlashcards(connection: ServerConnection): ApiResult<DueFlashcardsSummary> =
-            ApiResult.Success(DueFlashcardsSummary(dueCount = flashcardDue))
+            if (failFlashcards) {
+                ApiResult.Failure("temporary network error")
+            } else {
+                ApiResult.Success(DueFlashcardsSummary(dueCount = flashcardDue))
+            }
 
         override suspend fun createTextSource(
             connection: ServerConnection,

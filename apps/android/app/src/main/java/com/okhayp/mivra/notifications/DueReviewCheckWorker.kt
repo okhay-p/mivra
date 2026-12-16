@@ -58,7 +58,12 @@ suspend fun fetchCombinedDueCheck(
     val flashcardDue = (flashcardsResult as? ApiResult.Success)?.data?.dueCount?.coerceAtLeast(0) ?: 0
 
     if (conceptDue + flashcardDue <= 0) {
-        DueCheckOutcome.NoneDue
+        val partialFailure = (reviewsResult as? ApiResult.Failure) ?: (flashcardsResult as? ApiResult.Failure)
+        if (partialFailure != null) {
+            DueCheckOutcome.Failed(isAuthError = partialFailure.isAuthError)
+        } else {
+            DueCheckOutcome.NoneDue
+        }
     } else {
         DueCheckOutcome.Due(
             conceptDueCount = conceptDue,

@@ -20,6 +20,8 @@ import com.okhayp.mivra.protocol.SetDiagramRegion
 import com.okhayp.mivra.protocol.SetDiagramSet
 import com.okhayp.mivra.protocol.SetDiagramSpec
 import com.okhayp.mivra.protocol.SetDiagramStep
+import com.okhayp.mivra.ui.artifacts.applyCompositionTransformStep
+import com.okhayp.mivra.ui.artifacts.settleCompositionTransformOnGestureEnd
 import com.okhayp.mivra.ui.artifacts.shouldConsumeCompositionStageGesture
 import com.okhayp.mivra.ui.markdown.MarkdownBlock
 import com.okhayp.mivra.ui.markdown.MarkdownInline
@@ -467,5 +469,31 @@ class CanvasLayoutsTest {
         // Single-finger pan while zoomed or translated MUST be consumed.
         assertTrue(shouldConsumeCompositionStageGesture(pointerCount = 1, currentScale = 1.5f, currentOffset = Offset.Zero))
         assertTrue(shouldConsumeCompositionStageGesture(pointerCount = 1, currentScale = 1f, currentOffset = Offset(12f, 0f)))
+
+        // Slow pinch: 20 consecutive 1.01x zoom deltas starting at 1x must accumulate (~1.22x)
+        // instead of snapping back to 1x on every event.
+        var scale = 1f
+        var offset = Offset.Zero
+        repeat(20) {
+            val (nextScale, nextOffset) = applyCompositionTransformStep(
+                scale = scale,
+                offset = offset,
+                zoomChange = 1.01f,
+                panChange = Offset(1f, 0.5f),
+            )
+            scale = nextScale
+            offset = nextOffset
+        }
+        assertTrue("Expected accumulated scale ~1.22, got $scale", scale > 1.20f)
+        assertEquals(20f, offset.x, 0.01f)
+
+        // Settling at gesture end snaps near-1x back to 1x / zero-offset, but keeps real zoom.
+        val (keptScale, keptOffset) = settleCompositionTransformOnGestureEnd(scale, offset)
+        assertEquals(scale, keptScale, 0.001f)
+        assertEquals(offset, keptOffset)
+
+        val (snappedScale, snappedOffset) = settleCompositionTransformOnGestureEnd(1.01f, Offset(5f, 5f))
+        assertEquals(1f, snappedScale, 0.001f)
+        assertEquals(Offset.Zero, snappedOffset)
     }
 }

@@ -228,9 +228,12 @@ fun CompositionArtifact(
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
                             var pastTouchSlop = false
+                            var didTransform = false
                             val touchSlop = viewConfiguration.touchSlop
                             var zoomAccum = 1f
                             var panAccum = Offset.Zero
+                            var gestureScale = currentStageScale
+                            var gestureOffset = currentStageOffset
 
                             do {
                                 val event = awaitPointerEvent()
@@ -239,8 +242,8 @@ fun CompositionArtifact(
                                     val pressedCount = event.changes.count { it.pressed }
                                     val shouldIntercept = shouldConsumeCompositionStageGesture(
                                         pointerCount = pressedCount,
-                                        currentScale = currentStageScale,
-                                        currentOffset = currentStageOffset,
+                                        currentScale = gestureScale,
+                                        currentOffset = gestureOffset,
                                     )
                                     if (shouldIntercept) {
                                         val zoomChange = event.calculateZoom()
@@ -257,14 +260,17 @@ fun CompositionArtifact(
                                         }
                                         if (pastTouchSlop) {
                                             if (zoomChange != 1f || panChange != Offset.Zero) {
-                                                val rawScale = (currentStageScale * zoomChange).coerceIn(0.6f, 2.5f)
-                                                if (zoomChange != 1f && kotlin.math.abs(rawScale - 1f) <= 0.02f) {
-                                                    stageScale = 1f
-                                                    stageOffset = Offset.Zero
-                                                } else {
-                                                    stageScale = rawScale
-                                                    stageOffset = currentStageOffset + panChange
-                                                }
+                                                val (nextScale, nextOffset) = applyCompositionTransformStep(
+                                                    scale = gestureScale,
+                                                    offset = gestureOffset,
+                                                    zoomChange = zoomChange,
+                                                    panChange = panChange,
+                                                )
+                                                gestureScale = nextScale
+                                                gestureOffset = nextOffset
+                                                stageScale = nextScale
+                                                stageOffset = nextOffset
+                                                didTransform = true
                                             }
                                             event.changes.forEach { change ->
                                                 if (change.positionChanged()) {
@@ -279,6 +285,15 @@ fun CompositionArtifact(
                                     }
                                 }
                             } while (!canceled && event.changes.any { it.pressed })
+
+                            if (didTransform) {
+                                val (settledScale, settledOffset) = settleCompositionTransformOnGestureEnd(
+                                    scale = gestureScale,
+                                    offset = gestureOffset,
+                                )
+                                stageScale = settledScale
+                                stageOffset = settledOffset
+                            }
                         }
                     },
             ) {
@@ -640,3 +655,32 @@ internal fun shouldConsumeCompositionStageGesture(
     currentScale: Float,
     currentOffset: Offset,
 ): Boolean = pointerCount >= 2 || kotlin.math.abs(currentScale - 1f) > 0.01f || currentOffset != Offset.Zero
+
+/**
+ * Applies a single incremental pinch/pan delta without mid-gesture snapping so gradual pinches
+ * (e.g. consecutive 1.01× events on high-refresh-rate screens) accumulate smoothly.
+ */
+internal fun applyCompositionTransformStep(
+    scale: Float,
+    offset: Offset,
+    zoomChange: Float,
+    panChange: Offset,
+): Pair<Float, Offset> {
+    val nextScale = (scale * zoomChange).coerceIn(0.6f, 2.5f)
+    val nextOffset = offset + panChange
+    return nextScale to nextOffset
+}
+
+/**
+ * Snaps back to resting 1× / zero-offset only after the user finishes a gesture near default scale,
+ * restoring normal single-finger vertical scroll passthrough.
+ */
+internal fun settleCompositionTransformOnGestureEnd(
+    scale: Float,
+    offset: Offset,
+): Pair<Float, Offset> =
+    if (kotlin.math.abs(scale - 1f) <= 0.02f) {
+        1f to Offset.Zero
+    } else {
+        scale to offset
+    }
