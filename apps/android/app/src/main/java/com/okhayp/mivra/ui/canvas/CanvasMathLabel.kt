@@ -8,6 +8,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextLayoutResult
@@ -276,50 +277,57 @@ fun DrawScope.drawMathAwareLabel(
     }
 
     var cursorX = centerX - drawnW / 2f
-    for (seg in measuredSegments) {
-        val segW = seg.width * resolvedScale
-        val segH = seg.height * resolvedScale
-        when (seg) {
-            is MeasuredSegment.Bitmap -> {
-                drawImage(
-                    image = seg.result.bitmap,
-                    dstOffset = IntOffset(
-                        x = cursorX.roundToInt(),
-                        y = (centerY - segH / 2f).roundToInt(),
-                    ),
-                    dstSize = IntSize(
-                        width = max(1, segW.roundToInt()),
-                        height = max(1, segH.roundToInt()),
-                    ),
-                )
-            }
-            is MeasuredSegment.Text -> {
-                val scaledStyle = if (resolvedScale < 0.99f) {
-                    style.copy(fontSize = style.fontSize * resolvedScale)
-                } else {
-                    style
-                }
-                val layout = if (resolvedScale < 0.99f) {
-                    textMeasurer.measure(
-                        text = seg.layout.layoutInput.text,
-                        style = scaledStyle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        constraints = Constraints(maxWidth = max(12, segW.roundToInt())),
+    clipRect(
+        left = centerX - maxWidth / 2f,
+        top = centerY - maxHeight / 2f,
+        right = centerX + maxWidth / 2f,
+        bottom = centerY + maxHeight / 2f,
+    ) {
+        for (seg in measuredSegments) {
+            val segW = seg.width * resolvedScale
+            val segH = seg.height * resolvedScale
+            when (seg) {
+                is MeasuredSegment.Bitmap -> {
+                    drawImage(
+                        image = seg.result.bitmap,
+                        dstOffset = IntOffset(
+                            x = cursorX.roundToInt(),
+                            y = (centerY - segH / 2f).roundToInt(),
+                        ),
+                        dstSize = IntSize(
+                            width = max(1, segW.roundToInt()),
+                            height = max(1, segH.roundToInt()),
+                        ),
                     )
-                } else {
-                    seg.layout
                 }
-                drawText(
-                    textLayoutResult = layout,
-                    topLeft = Offset(
-                        x = cursorX,
-                        y = centerY - layout.size.height / 2f,
-                    ),
-                )
+                is MeasuredSegment.Text -> {
+                    val scaledStyle = if (resolvedScale < 0.99f) {
+                        style.copy(fontSize = style.fontSize * resolvedScale)
+                    } else {
+                        style
+                    }
+                    val layout = if (resolvedScale < 0.99f) {
+                        textMeasurer.measure(
+                            text = seg.layout.layoutInput.text,
+                            style = scaledStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            constraints = Constraints(maxWidth = max(12, segW.roundToInt())),
+                        )
+                    } else {
+                        seg.layout
+                    }
+                    drawText(
+                        textLayoutResult = layout,
+                        topLeft = Offset(
+                            x = cursorX,
+                            y = centerY - layout.size.height / 2f,
+                        ),
+                    )
+                }
             }
+            cursorX += segW
         }
-        cursorX += segW
     }
 }
 
@@ -342,5 +350,5 @@ internal fun computeMathFitScale(
     if (hasOverflowFallback && rawScale < MIN_READABLE_MATH_SCALE) {
         return null
     }
-    return rawScale.coerceAtLeast(0.1f)
+    return rawScale.coerceAtLeast(0.01f)
 }

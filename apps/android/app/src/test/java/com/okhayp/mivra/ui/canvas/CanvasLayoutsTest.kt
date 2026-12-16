@@ -1,5 +1,6 @@
 package com.okhayp.mivra.ui.canvas
 
+import androidx.compose.ui.geometry.Offset
 import com.okhayp.mivra.protocol.CompositionConnection
 import com.okhayp.mivra.protocol.CompositionEntity
 import com.okhayp.mivra.protocol.CompositionEntityState
@@ -19,6 +20,10 @@ import com.okhayp.mivra.protocol.SetDiagramRegion
 import com.okhayp.mivra.protocol.SetDiagramSet
 import com.okhayp.mivra.protocol.SetDiagramSpec
 import com.okhayp.mivra.protocol.SetDiagramStep
+import com.okhayp.mivra.ui.artifacts.shouldConsumeCompositionStageGesture
+import com.okhayp.mivra.ui.markdown.MarkdownBlock
+import com.okhayp.mivra.ui.markdown.MarkdownInline
+import com.okhayp.mivra.ui.markdown.MarkdownParser
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -398,5 +403,69 @@ class CanvasLayoutsTest {
             hasOverflowFallback = true,
         )
         assertTrue(moderate != null && moderate >= MIN_READABLE_MATH_SCALE && moderate * 80f <= 53.01f)
+
+        // Extremely wide formula (>10x slot width) without fallback still fits within maxWidth.
+        val extreme = computeMathFitScale(
+            totalW = 1000f,
+            totalH = 18f,
+            maxWidth = 50f,
+            maxHeight = 24f,
+            hasOverflowFallback = false,
+        )
+        assertTrue(extreme != null && extreme * 1000f <= 50.01f)
+    }
+
+    @Test
+    fun compositionMathLabelsParseInlineMathAndStageGesturePreservesVerticalScroll() {
+        val spec = CompositionSpec(
+            title = "Math Composition",
+            groups = listOf(
+                CompositionGroup(id = "g1", label = "Inputs \$X\$", ordered = false),
+                CompositionGroup(id = "g2", label = "Outputs \$Y\$", ordered = false),
+            ),
+            entities = listOf(
+                CompositionEntity(id = "e1", label = "\$x_1\$", properties = emptyList()),
+                CompositionEntity(id = "e2", label = "\$y_1\$", properties = emptyList()),
+            ),
+            connections = listOf(
+                CompositionConnection(id = "c1", from = "e1", to = "e2", label = "\$f(x_1)\$"),
+            ),
+            steps = listOf(
+                CompositionStep(
+                    explanation = "Map \$x_1\$ to \$y_1\$",
+                    placements = listOf(
+                        CompositionPlacement(groupId = "g1", entityIds = listOf("e1")),
+                        CompositionPlacement(groupId = "g2", entityIds = listOf("e2")),
+                    ),
+                    hidden = emptyList(),
+                    connections = listOf("c1"),
+                ),
+            ),
+        )
+        val resolved = resolveCompositionStep(spec, 0)
+        val groupLabel = resolved.groups.first().label
+        val entityLabel = resolved.groups.first().entities.first().label
+        val ref = resolved.groups.first().entities.first().references.single()
+        val refChip = "${ref.label} \u2192 ${ref.toLabel}"
+
+        fun hasInlineMath(markdown: String, expectedTex: String): Boolean =
+            MarkdownParser.parse(markdown)
+                .filterIsInstance<MarkdownBlock.Paragraph>()
+                .flatMap { it.inlines }
+                .filterIsInstance<MarkdownInline.InlineMath>()
+                .any { it.tex == expectedTex }
+
+        assertTrue(hasInlineMath(groupLabel, "X"))
+        assertTrue(hasInlineMath(entityLabel, "x_1"))
+        assertTrue(hasInlineMath(refChip, "f(x_1)"))
+        assertTrue(hasInlineMath(refChip, "y_1"))
+
+        // Gesture arbitration: single-finger drag at default 1x scale must NOT be consumed.
+        assertFalse(shouldConsumeCompositionStageGesture(pointerCount = 1, currentScale = 1f, currentOffset = Offset.Zero))
+        // Two-finger pinch at default 1x scale MUST be consumed.
+        assertTrue(shouldConsumeCompositionStageGesture(pointerCount = 2, currentScale = 1f, currentOffset = Offset.Zero))
+        // Single-finger pan while zoomed or translated MUST be consumed.
+        assertTrue(shouldConsumeCompositionStageGesture(pointerCount = 1, currentScale = 1.5f, currentOffset = Offset.Zero))
+        assertTrue(shouldConsumeCompositionStageGesture(pointerCount = 1, currentScale = 1f, currentOffset = Offset(12f, 0f)))
     }
 }

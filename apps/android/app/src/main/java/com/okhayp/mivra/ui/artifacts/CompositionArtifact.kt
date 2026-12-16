@@ -8,7 +8,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,6 +44,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +56,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -203,7 +209,11 @@ fun CompositionArtifact(
             }
         }
 
-        // Interactive zoomable/pannable groups stage with Canvas connector overlay
+        // Interactive zoomable/pannable groups stage with Canvas connector overlay.
+        // At default 1x scale, single-finger drags pass through to parent chat/lesson scrolling;
+        // two-finger pinch/pan always works, and one-finger panning activates while zoomed.
+        val currentStageScale by rememberUpdatedState(stageScale)
+        val currentStageOffset by rememberUpdatedState(stageOffset)
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = MaterialTheme.shapes.medium,
@@ -215,14 +225,60 @@ fun CompositionArtifact(
                     .fillMaxWidth()
                     .clipToBounds()
                     .pointerInput(artifact.id) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val nextScale = (stageScale * zoom).coerceIn(0.6f, 2.5f)
-                            stageScale = nextScale
-                            stageOffset = if (nextScale <= 1.01f && pan == Offset.Zero) {
-                                Offset.Zero
-                            } else {
-                                stageOffset + pan
-                            }
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var pastTouchSlop = false
+                            val touchSlop = viewConfiguration.touchSlop
+                            var zoomAccum = 1f
+                            var panAccum = Offset.Zero
+
+                            do {
+                                val event = awaitPointerEvent()
+                                val canceled = event.changes.any { it.isConsumed }
+                                if (!canceled) {
+                                    val pressedCount = event.changes.count { it.pressed }
+                                    val shouldIntercept = shouldConsumeCompositionStageGesture(
+                                        pointerCount = pressedCount,
+                                        currentScale = currentStageScale,
+                                        currentOffset = currentStageOffset,
+                                    )
+                                    if (shouldIntercept) {
+                                        val zoomChange = event.calculateZoom()
+                                        val panChange = event.calculatePan()
+                                        if (!pastTouchSlop) {
+                                            zoomAccum *= zoomChange
+                                            panAccum += panChange
+                                            val centroidSize = event.calculateCentroidSize(useCurrent = false)
+                                            val zoomMotion = kotlin.math.abs(1f - zoomAccum) * centroidSize
+                                            val panMotion = panAccum.getDistance()
+                                            if (zoomMotion > touchSlop || panMotion > touchSlop) {
+                                                pastTouchSlop = true
+                                            }
+                                        }
+                                        if (pastTouchSlop) {
+                                            if (zoomChange != 1f || panChange != Offset.Zero) {
+                                                val rawScale = (currentStageScale * zoomChange).coerceIn(0.6f, 2.5f)
+                                                if (zoomChange != 1f && kotlin.math.abs(rawScale - 1f) <= 0.02f) {
+                                                    stageScale = 1f
+                                                    stageOffset = Offset.Zero
+                                                } else {
+                                                    stageScale = rawScale
+                                                    stageOffset = currentStageOffset + panChange
+                                                }
+                                            }
+                                            event.changes.forEach { change ->
+                                                if (change.positionChanged()) {
+                                                    change.consume()
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        pastTouchSlop = false
+                                        zoomAccum = 1f
+                                        panAccum = Offset.Zero
+                                    }
+                                }
+                            } while (!canceled && event.changes.any { it.pressed })
                         }
                     },
             ) {
@@ -424,10 +480,10 @@ private fun CompositionGroupColumn(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = group.label,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
+                MarkdownText(
+                    markdown = group.label,
+                    textStyle = MaterialTheme.typography.titleSmall,
+                    textColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
                 if (group.ordered) {
@@ -487,12 +543,12 @@ private fun CompositionEntityCard(
                 .padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(
-                text = entity.label,
-                style = MaterialTheme.typography.labelLarge.copy(
+            MarkdownText(
+                markdown = entity.label,
+                textStyle = MaterialTheme.typography.labelLarge.copy(
                     fontWeight = if (entity.tone == "active") FontWeight.SemiBold else FontWeight.Medium,
                 ),
-                color = toneStyle?.content ?: MaterialTheme.colorScheme.onSurface,
+                textColor = toneStyle?.content ?: MaterialTheme.colorScheme.onSurface,
             )
 
             if (entity.properties.isNotEmpty()) {
@@ -560,10 +616,10 @@ private fun CompositionEntityCard(
                             } else {
                                 "\u2192 ${ref.toLabel}"
                             }
-                            Text(
-                                text = chipLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            MarkdownText(
+                                markdown = chipLabel,
+                                textStyle = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                textColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
@@ -573,3 +629,14 @@ private fun CompositionEntityCard(
         }
     }
 }
+
+/**
+ * Returns true when the composition stage should intercept pointer gestures (two-finger pinch/pan
+ * at any scale, or one-finger pan when already zoomed/translated). Returns false for single-finger
+ * gestures at default 1× scale so parent chat/lesson vertical scrolling is never trapped.
+ */
+internal fun shouldConsumeCompositionStageGesture(
+    pointerCount: Int,
+    currentScale: Float,
+    currentOffset: Offset,
+): Boolean = pointerCount >= 2 || kotlin.math.abs(currentScale - 1f) > 0.01f || currentOffset != Offset.Zero
