@@ -35,13 +35,10 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.okhayp.mivra.protocol.SetDiagramArtifactView
 import com.okhayp.mivra.protocol.SetDiagramRegion
@@ -51,15 +48,17 @@ import com.okhayp.mivra.ui.canvas.VENN_LAYOUTS
 import com.okhayp.mivra.ui.canvas.VENN_ROW_HEIGHT
 import com.okhayp.mivra.ui.canvas.VennLayout
 import com.okhayp.mivra.ui.canvas.ZoomableCanvasViewport
+import com.okhayp.mivra.ui.canvas.drawMathAwareLabel
 import com.okhayp.mivra.ui.canvas.drawnRegionMasks
+import com.okhayp.mivra.ui.canvas.extractUniqueMathExpressions
 import com.okhayp.mivra.ui.canvas.regionBorderLoops
 import com.okhayp.mivra.ui.canvas.regionMask
+import com.okhayp.mivra.ui.canvas.rememberCanvasMathBitmaps
 import com.okhayp.mivra.ui.canvas.setDiagramStateAt
 import com.okhayp.mivra.ui.canvas.withCanvasTransform
 import com.okhayp.mivra.ui.canvas.worldSp
 import com.okhayp.mivra.ui.markdown.MarkdownText
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
-import kotlin.math.roundToInt
 
 /**
  * Native Compose Canvas renderer for `set_diagram` Venn artifacts (ADR-020, issue #205).
@@ -110,6 +109,20 @@ fun SetDiagramArtifact(
     val pillBg = colorScheme.surface.copy(alpha = 0.88f)
     val textColor = colorScheme.onSurface
     val secondaryTextColor = colorScheme.onSurfaceVariant
+
+    val mathExpressions = remember(spec) {
+        val labels = buildList {
+            spec.universe?.let { add(it) }
+            spec.sets.forEach { add(it.label) }
+            spec.regions.forEach { add(formatRegionSummary(it)) }
+        }
+        extractUniqueMathExpressions(labels)
+    }
+    val mathBitmaps by rememberCanvasMathBitmaps(
+        expressions = mathExpressions,
+        colors = listOf(textColor, secondaryTextColor),
+        worldFontPx = 12f,
+    )
 
     ArtifactCardFrame(
         kindLabel = "Set diagram",
@@ -205,20 +218,19 @@ fun SetDiagramArtifact(
 
                     // 4. Universe label (top-left inside frame)
                     spec.universe?.let { universeLabel ->
-                        val measured = textMeasurer.measure(
+                        drawMathAwareLabel(
                             text = universeLabel,
+                            centerX = 96f,
+                            centerY = 18f,
+                            maxWidth = 172f,
+                            maxHeight = 22f,
+                            textMeasurer = textMeasurer,
                             style = TextStyle(
                                 color = secondaryTextColor,
                                 fontSize = worldSp(12f),
                                 fontWeight = FontWeight.Medium,
                             ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            constraints = Constraints(maxWidth = 180),
-                        )
-                        drawText(
-                            textLayoutResult = measured,
-                            topLeft = Offset(10f, 8f),
+                            bitmaps = mathBitmaps,
                         )
                     }
 
@@ -226,29 +238,22 @@ fun SetDiagramArtifact(
                     spec.sets.forEachIndexed { idx, set ->
                         val c = layout.circles[idx]
                         val labelPos = setLabelAnchor(layout, idx, c)
-                        val measured = textMeasurer.measure(
+                        drawMathAwareLabel(
                             text = set.label,
+                            centerX = labelPos.x,
+                            centerY = labelPos.y,
+                            maxWidth = 140f,
+                            maxHeight = 24f,
+                            textMeasurer = textMeasurer,
                             style = TextStyle(
                                 color = textColor,
                                 fontSize = worldSp(13f),
                                 fontWeight = FontWeight.SemiBold,
                             ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            constraints = Constraints(maxWidth = 140),
-                        )
-                        drawRoundRect(
-                            color = pillBg,
-                            topLeft = Offset(labelPos.x - measured.size.width / 2f - 4f, labelPos.y - measured.size.height / 2f - 2f),
-                            size = Size(measured.size.width + 8f, measured.size.height + 4f),
-                            cornerRadius = CornerRadius(4f, 4f),
-                        )
-                        drawText(
-                            textLayoutResult = measured,
-                            topLeft = Offset(
-                                x = labelPos.x - measured.size.width / 2f,
-                                y = labelPos.y - measured.size.height / 2f,
-                            ),
+                            bitmaps = mathBitmaps,
+                            bgColor = pillBg,
+                            bgPadX = 4f,
+                            bgPadY = 2f,
                         )
                     }
 
@@ -264,30 +269,17 @@ fun SetDiagramArtifact(
                             fontFamily = FontFamily.Monospace,
                             textAlign = TextAlign.Center,
                         )
-                        val maxW = slot.width.roundToInt().coerceAtLeast(36)
-                        val maxH = (slot.rows * VENN_ROW_HEIGHT).roundToInt().coerceAtLeast(18)
-                        val measured = textMeasurer.measure(
+                        drawMathAwareLabel(
                             text = label,
+                            centerX = slot.x,
+                            centerY = slot.y,
+                            maxWidth = slot.width.coerceAtLeast(36f),
+                            maxHeight = (slot.rows * VENN_ROW_HEIGHT).coerceAtLeast(18f),
+                            textMeasurer = textMeasurer,
                             style = style,
-                            maxLines = slot.rows.coerceAtLeast(1),
-                            overflow = TextOverflow.Ellipsis,
-                            constraints = Constraints(maxWidth = maxW, maxHeight = maxH),
-                        )
-                        drawRoundRect(
-                            color = pillBg,
-                            topLeft = Offset(
-                                x = slot.x - measured.size.width / 2f - 3f,
-                                y = slot.y - measured.size.height / 2f - 1f,
-                            ),
-                            size = Size(measured.size.width + 6f, measured.size.height + 2f),
-                            cornerRadius = CornerRadius(4f, 4f),
-                        )
-                        drawText(
-                            textLayoutResult = measured,
-                            topLeft = Offset(
-                                x = slot.x - measured.size.width / 2f,
-                                y = slot.y - measured.size.height / 2f,
-                            ),
+                            bitmaps = mathBitmaps,
+                            bgColor = pillBg,
+                            maxLinesIfPlain = slot.rows.coerceAtLeast(1),
                         )
                     }
                 }
@@ -306,15 +298,10 @@ fun SetDiagramArtifact(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(
-                            text = "$desc:",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = content,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onSurface,
+                        MarkdownText(
+                            markdown = "**$desc:** $content",
+                            textStyle = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }

@@ -74,19 +74,80 @@ export function createFlashcardStore(db: Db, clock: () => Date = () => new Date(
     return { artifactId, cards: [...byCard.values()].map(({ latest, reviews }) => toSchedule(latest, reviews)) };
   }
 
-  /** Counts rated flashcards across all decks whose latest schedule is due as of `now`. */
-  function dueSummary(now: Date = clock()): { dueCount: number; asOf: string } {
+  /**
+   * Lists rated flashcards across all decks whose latest SM-2 schedule is due as of `now`,
+   * grouped by deck so mobile/web clients can jump straight into overdue cards without mixing
+   * self-ratings into the graded review queue (ADR-009, ADR-020).
+   */
+  function dueSummary(store?: SessionStore, now: Date = clock()): {
+    dueCount: number;
+    asOf: string;
+    decks: {
+      artifactId: string;
+      sessionId: string;
+      title: string;
+      dueCount: number;
+      cards: { id: string; front: string; back: string; concept?: string; dueAt: string }[];
+    }[];
+  } {
     const rows = db.select().from(flashcardReviews).orderBy(asc(flashcardReviews.createdAt), asc(flashcardReviews.id)).all();
     const latestByCard = new Map<string, Row>();
     for (const row of rows) {
       latestByCard.set(`${row.artifactId}\u0000${row.cardId}`, row);
     }
     const nowMs = now.getTime();
-    let dueCount = 0;
+    const dueByDeck = new Map<string, Row[]>();
     for (const row of latestByCard.values()) {
-      if (row.dueAt.getTime() <= nowMs) dueCount++;
+      if (row.dueAt.getTime() <= nowMs) {
+        const list = dueByDeck.get(row.artifactId);
+        if (list) list.push(row);
+        else dueByDeck.set(row.artifactId, [row]);
+      }
     }
-    return { dueCount, asOf: now.toISOString() };
+
+    if (!store) {
+      let count = 0;
+      for (const list of dueByDeck.values()) count += list.length;
+      return { dueCount: count, asOf: now.toISOString(), decks: [] };
+    }
+
+    const decks: {
+      artifactId: string;
+      sessionId: string;
+      title: string;
+      dueCount: number;
+      cards: { id: string; front: string; back: string; concept?: string; dueAt: string }[];
+    }[] = [];
+    let totalDue = 0;
+    for (const [artifactId, dueRows] of dueByDeck) {
+      const artifact = store.findArtifact(artifactId);
+      if (!artifact || artifact.kind !== "flashcard_deck") continue;
+      const parsed = FlashcardDeckSpec.safeParse(artifact.spec);
+      if (!parsed.success) continue;
+      const cardById = new Map(parsed.data.cards.map((c) => [c.id, c]));
+      const dueCards: { id: string; front: string; back: string; concept?: string; dueAt: string }[] = [];
+      for (const row of dueRows) {
+        const card = cardById.get(row.cardId);
+        if (!card) continue;
+        dueCards.push({
+          id: card.id,
+          front: card.front,
+          back: card.back,
+          ...(card.concept ? { concept: card.concept } : {}),
+          dueAt: row.dueAt.toISOString(),
+        });
+      }
+      if (dueCards.length === 0) continue;
+      totalDue += dueCards.length;
+      decks.push({
+        artifactId,
+        sessionId: artifact.sessionId,
+        title: parsed.data.title,
+        dueCount: dueCards.length,
+        cards: dueCards,
+      });
+    }
+    return { dueCount: totalDue, asOf: now.toISOString(), decks };
   }
 
   return {

@@ -32,24 +32,23 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.okhayp.mivra.protocol.GraphArtifactView
 import com.okhayp.mivra.ui.canvas.GraphLayoutMode
 import com.okhayp.mivra.ui.canvas.ZoomableCanvasViewport
+import com.okhayp.mivra.ui.canvas.drawMathAwareLabel
+import com.okhayp.mivra.ui.canvas.extractUniqueMathExpressions
 import com.okhayp.mivra.ui.canvas.formatGraphEdgeText
 import com.okhayp.mivra.ui.canvas.graphStateAt
 import com.okhayp.mivra.ui.canvas.layoutGraph
+import com.okhayp.mivra.ui.canvas.rememberCanvasMathBitmaps
 import com.okhayp.mivra.ui.canvas.withCanvasTransform
 import com.okhayp.mivra.ui.canvas.worldSp
 import com.okhayp.mivra.ui.markdown.MarkdownText
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
-import kotlin.math.roundToInt
 
 /**
  * Native Compose Canvas renderer for `graph` artifacts (ADR-020, issue #205).
@@ -92,6 +91,16 @@ fun GraphArtifact(
     val mutedFill = colorScheme.surfaceContainerHighest
     val mutedBorder = colorScheme.outlineVariant
     val mutedText = colorScheme.onSurfaceVariant
+
+    val mathExpressions = remember(spec.nodes, spec.edges) {
+        val allLabels = spec.nodes.map { it.label ?: it.id } + spec.edges.mapNotNull { formatGraphEdgeText(it) }
+        extractUniqueMathExpressions(allLabels)
+    }
+    val mathBitmaps by rememberCanvasMathBitmaps(
+        expressions = mathExpressions,
+        colors = listOf(nodeTextDefault, activeText, activeBorder, doneText, doneBorder, mutedText),
+        worldFontPx = 12f,
+    )
 
     val dashedEffect = remember { PathEffect.dashPathEffect(floatArrayOf(5f, 4f), 0f) }
 
@@ -207,29 +216,16 @@ fun GraphArtifact(
                             fontFamily = FontFamily.Monospace,
                             fontWeight = if (tone == "active") FontWeight.SemiBold else FontWeight.Normal,
                         )
-                        val maxW = edge.label.width.roundToInt().coerceAtLeast(16)
-                        val maxH = edge.label.height.roundToInt().coerceAtLeast(12)
-                        val measured = textMeasurer.measure(
+                        drawMathAwareLabel(
                             text = labelText,
+                            centerX = edge.label.x,
+                            centerY = edge.label.y,
+                            maxWidth = edge.label.width,
+                            maxHeight = edge.label.height,
+                            textMeasurer = textMeasurer,
                             style = style,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            constraints = Constraints(maxWidth = maxW, maxHeight = maxH),
-                        )
-                        val pillW = (measured.size.width + 6f).coerceAtMost(edge.label.width)
-                        val pillH = (measured.size.height + 2f).coerceAtMost(edge.label.height)
-                        drawRoundRect(
-                            color = labelBgColor,
-                            topLeft = Offset(edge.label.x - pillW / 2f, edge.label.y - pillH / 2f),
-                            size = Size(pillW, pillH),
-                            cornerRadius = CornerRadius(4f, 4f),
-                        )
-                        drawText(
-                            textLayoutResult = measured,
-                            topLeft = Offset(
-                                x = edge.label.x - measured.size.width / 2f,
-                                y = edge.label.y - measured.size.height / 2f,
-                            ),
+                            bitmaps = mathBitmaps,
+                            bgColor = labelBgColor,
                         )
                     }
 
@@ -298,21 +294,15 @@ fun GraphArtifact(
                             fontFamily = FontFamily.Monospace,
                             fontWeight = if (tone == "active") FontWeight.SemiBold else FontWeight.Medium,
                         )
-                        val maxW = (node.width - 10f).roundToInt().coerceAtLeast(16)
-                        val maxH = (node.height - 4f).roundToInt().coerceAtLeast(12)
-                        val measured = textMeasurer.measure(
+                        drawMathAwareLabel(
                             text = displayText,
+                            centerX = node.x,
+                            centerY = node.y,
+                            maxWidth = (node.width - 10f).coerceAtLeast(16f),
+                            maxHeight = (node.height - 4f).coerceAtLeast(12f),
+                            textMeasurer = textMeasurer,
                             style = style,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            constraints = Constraints(maxWidth = maxW, maxHeight = maxH),
-                        )
-                        drawText(
-                            textLayoutResult = measured,
-                            topLeft = Offset(
-                                x = node.x - measured.size.width / 2f,
-                                y = node.y - measured.size.height / 2f,
-                            ),
+                            bitmaps = mathBitmaps,
                         )
                     }
                 }

@@ -442,7 +442,7 @@ fun MivraApp(
                 if (topLevelTab != null) {
                     AdaptiveTopLevelScaffold(
                         selectedTab = topLevelTab,
-                        dueReviewCount = reviewState.queue.total,
+                        dueReviewCount = reviewState.queue.total + reviewState.dueFlashcards.dueCount,
                         onSelectTab = { tab ->
                             destination = tab.toDestination()
                             when (tab) {

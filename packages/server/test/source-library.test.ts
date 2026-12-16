@@ -378,8 +378,19 @@ describe("migration 0027 backfill", () => {
     });
     expect(rateGood.status).toBe(201);
 
-    const after = (await (await app.request("/api/flashcards/due", { headers: auth })).json()) as { dueCount: number };
+    const after = (await (await app.request("/api/flashcards/due", { headers: auth })).json()) as {
+      dueCount: number;
+      decks: { artifactId: string; title: string; dueCount: number; cards: { id: string; front: string; back: string }[] }[];
+    };
     expect(after.dueCount).toBe(1);
+    expect(after.decks).toMatchObject([
+      {
+        artifactId: artifact.id,
+        title: "Graphs",
+        dueCount: 1,
+        cards: [{ id: "c1", front: "BFS", back: "Queue" }],
+      },
+    ]);
 
     const reviewDue = (await (await app.request("/api/review/due", { headers: auth })).json()) as { total: number };
     expect(reviewDue.total).toBe(0);

@@ -307,9 +307,28 @@ data class FlashcardDeckSchedule(
 )
 
 @Serializable
+data class DueFlashcardItem(
+    val id: String,
+    val front: String,
+    val back: String,
+    val concept: String? = null,
+    val dueAt: String = "",
+)
+
+@Serializable
+data class DueFlashcardDeck(
+    val artifactId: String,
+    val sessionId: String,
+    val title: String,
+    val dueCount: Int = 0,
+    val cards: List<DueFlashcardItem> = emptyList(),
+)
+
+@Serializable
 data class DueFlashcardsSummary(
     val dueCount: Int = 0,
     val asOf: String = "",
+    val decks: List<DueFlashcardDeck> = emptyList(),
 )
 
 // ---------------------------------------------------------------------------

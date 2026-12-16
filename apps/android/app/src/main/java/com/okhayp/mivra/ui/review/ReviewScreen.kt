@@ -71,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.okhayp.mivra.data.ConceptMastery
+import com.okhayp.mivra.data.DueFlashcardDeck
 import com.okhayp.mivra.data.DueReviewItem
 import com.okhayp.mivra.data.PrerequisiteRecommendation
 import com.okhayp.mivra.data.SessionSummary
@@ -79,6 +80,10 @@ import com.okhayp.mivra.notifications.ReviewNotificationManager
 import com.okhayp.mivra.notifications.ReviewNotificationPreferences
 import com.okhayp.mivra.notifications.ReviewNotificationScheduler
 import com.okhayp.mivra.notifications.ReviewReminderSettings
+import com.okhayp.mivra.protocol.Flashcard
+import com.okhayp.mivra.protocol.FlashcardDeckArtifactView
+import com.okhayp.mivra.protocol.FlashcardDeckSpec
+import com.okhayp.mivra.ui.artifacts.FlashcardDeckArtifact
 import com.okhayp.mivra.ui.common.OfflineStatusBanner
 import com.okhayp.mivra.ui.courses.CoursesErrorBanner
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
@@ -184,6 +189,7 @@ fun ReviewScreen(
                         item(key = "review-hero") {
                             ReviewHeroCard(
                                 totalDue = queue.total,
+                                dueFlashcardCount = state.dueFlashcards.dueCount,
                                 isBusy = state.startingActionKey != null,
                                 isStartingBatch = state.startingActionKey == "batch",
                                 isOffline = isOffline,
@@ -196,6 +202,39 @@ fun ReviewScreen(
                                     )
                                 },
                             )
+                        }
+
+                        if (state.dueFlashcards.decks.isNotEmpty()) {
+                            item(key = "due-flashcards-heading") {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Due flashcards (${state.dueFlashcards.dueCount})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                    Text(
+                                        text = "Self-rated flashcard decks due for practice — kept separate from your graded mastery queue.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            items(
+                                items = state.dueFlashcards.decks,
+                                key = { "due-deck-${it.artifactId}" },
+                            ) { deck ->
+                                DueFlashcardDeckSection(
+                                    deck = deck,
+                                    schedules = state.flashcardSchedules[deck.artifactId].orEmpty(),
+                                    ratingInFlightCardIds = state.ratingInFlightCardKeys
+                                        .filter { it.startsWith("${deck.artifactId}:") }
+                                        .map { it.substringAfter(':') }
+                                        .toSet(),
+                                    isOffline = isOffline,
+                                    onRateCard = { cardId, rating, onSuccess ->
+                                        viewModel.rateDueFlashcard(deck.artifactId, cardId, rating, onSuccess)
+                                    },
+                                )
+                            }
                         }
 
                         item(key = "review-reminders") {
@@ -337,6 +376,7 @@ fun ReviewScreen(
 @Composable
 private fun ReviewHeroCard(
     totalDue: Int,
+    dueFlashcardCount: Int,
     isBusy: Boolean,
     isStartingBatch: Boolean,
     isOffline: Boolean,
@@ -371,7 +411,7 @@ private fun ReviewHeroCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (totalDue == 0) {
+                if (totalDue == 0 && dueFlashcardCount == 0) {
                     Icon(
                         imageVector = Icons.Outlined.CheckCircle,
                         contentDescription = null,
@@ -379,19 +419,24 @@ private fun ReviewHeroCard(
                     )
                 }
                 Text(
-                    text = when (totalDue) {
-                        0 -> "You're all caught up"
-                        1 -> "1 concept is ready for a fresh check"
+                    text = when {
+                        totalDue == 0 && dueFlashcardCount > 0 ->
+                            "$dueFlashcardCount ${if (dueFlashcardCount == 1) "flashcard is" else "flashcards are"} due for review"
+                        totalDue == 0 -> "You're all caught up"
+                        totalDue == 1 -> "1 concept is ready for a fresh check"
                         else -> "$totalDue concepts are ready for a fresh check"
                     },
                     style = MaterialTheme.typography.titleLarge,
                 )
             }
             Text(
-                text = if (totalDue == 0) {
-                    "Nothing is due right now. Concepts return here when an answer was missed or unsure, or when a spaced retention check comes due."
-                } else {
-                    "A short tutor session of fresh checks on $covered. One right answer clears an item."
+                text = when {
+                    totalDue == 0 && dueFlashcardCount > 0 ->
+                        "No graded concept checks are due right now, but your self-rated flashcards below are ready to practice."
+                    totalDue == 0 ->
+                        "Nothing is due right now. Concepts return here when an answer was missed or unsure, or when a spaced retention check comes due."
+                    else ->
+                        "A short tutor session of fresh checks on $covered. One right answer clears an item."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -740,6 +785,35 @@ private fun ConceptRecallFlashcardDeck(
             }
         }
     }
+}
+
+@Composable
+private fun DueFlashcardDeckSection(
+    deck: DueFlashcardDeck,
+    schedules: Map<String, com.okhayp.mivra.data.FlashcardSchedule>,
+    ratingInFlightCardIds: Set<String>,
+    isOffline: Boolean,
+    onRateCard: (cardId: String, rating: String, onSuccess: () -> Unit) -> Unit,
+) {
+    val artifactView = remember(deck) {
+        FlashcardDeckArtifactView(
+            id = deck.artifactId,
+            createdAt = "",
+            spec = FlashcardDeckSpec(
+                title = deck.title,
+                cards = deck.cards.map { c ->
+                    Flashcard(id = c.id, front = c.front, back = c.back, concept = c.concept)
+                },
+            ),
+        )
+    }
+    FlashcardDeckArtifact(
+        artifact = artifactView,
+        schedules = schedules,
+        ratingInFlightCardIds = ratingInFlightCardIds,
+        readOnly = isOffline,
+        onRateCard = onRateCard,
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

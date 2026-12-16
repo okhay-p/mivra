@@ -9,14 +9,11 @@ import androidx.core.content.IntentCompat
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.URI
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -25,6 +22,15 @@ const val MAX_SHARE_FILE_BYTES: Int = 25 * 1024 * 1024
 const val SHARE_METADATA_TIMEOUT_MS: Long = 3_000L
 const val SHARE_READ_TIMEOUT_MS: Long = 30_000L
 private const val MAX_TITLE_CHARS: Int = 120
+
+/**
+ * Dedicated daemon thread pool for untrusted share-provider I/O so a provider that stalls
+ * inside `openAssetFileDescriptor` / `query` / `read` can never pin structured-concurrency
+ * callers or block app shutdown.
+ */
+private val shareIoExecutor = Executors.newCachedThreadPool { runnable ->
+    Thread(runnable, "mivra-share-io").apply { isDaemon = true }
+}
 
 sealed interface IncomingShare {
     data class TextShare(
@@ -129,6 +135,7 @@ fun isAllowedShareUriScheme(scheme: String?): Boolean =
 /**
  * Extracts an [IncomingShare] synchronously from an [Intent] without touching [ContentResolver]
  * on the main thread (preventing ANRs from stalled/hostile share providers).
+ * Uses `getCharSequenceExtra` so styled text selections from sharing apps are accepted cleanly.
  */
 fun extractIncomingShare(intent: Intent?): IncomingShare? {
     if (intent?.action != Intent.ACTION_SEND) return null
@@ -150,23 +157,25 @@ fun extractIncomingShare(intent: Intent?): IncomingShare? {
         }
     }
 
-    val text = intent.getStringExtra(Intent.EXTRA_TEXT)
-    val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
+    val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+    val subject = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString()
     return parseShareText(rawText = text, rawSubject = subject, mimeType = mimeType)
 }
 
 /**
- * Resolves a content URI's display name off the main thread with a strict [timeoutMs] and
- * [CancellationSignal] so a stalled provider cannot hang the app.
+ * Resolves a content URI's display name off the main thread with a strict [timeoutMs].
+ * The caller's wait is decoupled from the provider thread via [CompletableDeferred], so even
+ * a hostile provider that ignores [CancellationSignal] cannot hang the caller past [timeoutMs].
  */
 suspend fun resolveDisplayNameCancellable(
     contentResolver: ContentResolver,
     uri: Uri,
     timeoutMs: Long = SHARE_METADATA_TIMEOUT_MS,
-): String? = coroutineScope {
+): String? {
     val signal = CancellationSignal()
-    val worker = async(Dispatchers.IO) {
-        try {
+    val deferred = CompletableDeferred<String?>()
+    val future = shareIoExecutor.submit {
+        val name = try {
             contentResolver.query(
                 uri,
                 arrayOf(OpenableColumns.DISPLAY_NAME),
@@ -185,58 +194,63 @@ suspend fun resolveDisplayNameCancellable(
         } catch (_: Exception) {
             null
         }
+        deferred.complete(name)
     }
-    try {
-        withTimeoutOrNull(timeoutMs) { worker.await() }
+    return try {
+        withTimeoutOrNull(timeoutMs) { deferred.await() }
     } finally {
-        if (!worker.isCompleted) {
+        if (!deferred.isCompleted) {
             signal.cancel()
-            worker.cancel()
+            future.cancel(true)
         }
     }
 }
 
 /**
- * Pure stream reader enforcing both [maxBytes] and cooperative [timeoutMs] / coroutine cancellation.
- * Closing the active stream on timeout or cancellation immediately unblocks a stalled `read()`.
+ * Pure stream reader enforcing both [maxBytes] and a non-blocking [timeoutMs] / cancellation bound.
+ * Decoupled from `coroutineScope` via [CompletableDeferred] so a provider stalling inside
+ * [openStream] (before any stream is returned) still times out promptly instead of hanging.
  */
 suspend fun readStreamBytesBounded(
     openStream: () -> InputStream?,
     maxBytes: Int = MAX_SHARE_FILE_BYTES,
     timeoutMs: Long = SHARE_READ_TIMEOUT_MS,
-): BoundedReadResult = coroutineScope {
+    onCancel: () -> Unit = {},
+): BoundedReadResult {
     val streamRef = AtomicReference<InputStream?>(null)
-    val worker = async(Dispatchers.IO) {
-        val stream = try {
-            openStream()
-        } catch (e: Exception) {
-            return@async BoundedReadResult.Error(e.message?.takeIf { it.isNotBlank() } ?: "Could not open the shared file.")
-        } ?: return@async BoundedReadResult.Error("Could not open the shared file.")
-        streamRef.set(stream)
-        try {
-            stream.use { input ->
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(16 * 1024)
-                var total = 0
-                while (isActive) {
-                    val read = input.read(buf)
-                    if (read == -1) break
-                    total += read
-                    if (total > maxBytes) {
-                        return@use BoundedReadResult.TooLarge
+    val deferred = CompletableDeferred<BoundedReadResult>()
+    val future = shareIoExecutor.submit {
+        val result = try {
+            val stream = openStream()
+            if (stream == null) {
+                BoundedReadResult.Error("Could not open the shared file.")
+            } else {
+                streamRef.set(stream)
+                stream.use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0
+                    while (!Thread.currentThread().isInterrupted && !deferred.isCompleted) {
+                        val read = input.read(buf)
+                        if (read == -1) break
+                        total += read
+                        if (total > maxBytes) {
+                            return@use BoundedReadResult.TooLarge
+                        }
+                        out.write(buf, 0, read)
                     }
-                    out.write(buf, 0, read)
-                }
-                if (!isActive) {
-                    BoundedReadResult.Error("Upload cancelled.")
-                } else if (total == 0) {
-                    BoundedReadResult.Error("The shared file is empty.")
-                } else {
-                    BoundedReadResult.Success(out.toByteArray())
+                    when {
+                        Thread.currentThread().isInterrupted || deferred.isCompleted ->
+                            BoundedReadResult.Error("Upload cancelled.")
+                        total == 0 ->
+                            BoundedReadResult.Error("The shared file is empty.")
+                        else ->
+                            BoundedReadResult.Success(out.toByteArray())
+                    }
                 }
             }
         } catch (e: Exception) {
-            if (!isActive) {
+            if (Thread.currentThread().isInterrupted || deferred.isCompleted) {
                 BoundedReadResult.Error("Upload cancelled.")
             } else {
                 BoundedReadResult.Error(e.message?.takeIf { it.isNotBlank() } ?: "Could not read the shared file.")
@@ -244,22 +258,30 @@ suspend fun readStreamBytesBounded(
         } finally {
             streamRef.set(null)
         }
+        deferred.complete(result)
     }
-    try {
-        withTimeout(timeoutMs) { worker.await() }
-    } catch (_: TimeoutCancellationException) {
+
+    fun abortProviderIo() {
+        try {
+            onCancel()
+        } catch (_: Exception) {
+        }
         try {
             streamRef.getAndSet(null)?.close()
         } catch (_: Exception) {
         }
-        worker.cancel()
+        future.cancel(true)
+    }
+
+    return try {
+        withTimeout(timeoutMs) { deferred.await() }
+    } catch (_: TimeoutCancellationException) {
+        deferred.complete(BoundedReadResult.TimedOut)
+        abortProviderIo()
         BoundedReadResult.TimedOut
     } catch (ce: CancellationException) {
-        try {
-            streamRef.getAndSet(null)?.close()
-        } catch (_: Exception) {
-        }
-        worker.cancel()
+        deferred.cancel(ce)
+        abortProviderIo()
         throw ce
     }
 }
@@ -273,9 +295,15 @@ suspend fun readUriBytesBounded(
     if (!isAllowedShareUriScheme(uri.scheme)) {
         return BoundedReadResult.Error("Unsupported shared file URI.")
     }
+    val signal = CancellationSignal()
     return readStreamBytesBounded(
-        openStream = { contentResolver.openInputStream(uri) },
+        openStream = {
+            // Prefer cancellable openAssetFileDescriptor so CancellationSignal can interrupt a stalled open.
+            contentResolver.openAssetFileDescriptor(uri, "r", signal)?.createInputStream()
+                ?: contentResolver.openInputStream(uri)
+        },
         maxBytes = maxBytes,
         timeoutMs = timeoutMs,
+        onCancel = { signal.cancel() },
     )
 }

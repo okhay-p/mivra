@@ -343,4 +343,27 @@ class CanvasLayoutsTest {
         assertEquals(c1.points.first().x * 2f, c2.points.first().x, 0.5f)
         assertEquals(c1.points.last().x * 2f, c2.points.last().x, 0.5f)
     }
+
+    @Test
+    fun `parseCanvasLabelSegments extracts inline TeX formulas and respects escaped dollars`() {
+        assertEquals(
+            listOf(CanvasLabelSegment.Math("\\alpha")),
+            parseCanvasLabelSegments("\$\\alpha\$"),
+        )
+        assertEquals(
+            listOf(
+                CanvasLabelSegment.Text("Cost: "),
+                CanvasLabelSegment.Math("O(n \\log n)"),
+            ),
+            parseCanvasLabelSegments("Cost: \$O(n \\log n)\$"),
+        )
+        assertEquals(
+            listOf(CanvasLabelSegment.Text("Price $5")),
+            parseCanvasLabelSegments("Price \\$5"),
+        )
+        assertEquals(
+            setOf("\\alpha", "A \\cap B"),
+            extractUniqueMathExpressions(listOf("\$\\alpha\$", "In \$A \\cap B\$", "plain")),
+        )
+    }
 }

@@ -140,6 +140,28 @@ class ShareAndNotificationsTest {
         )
         assertEquals(BoundedReadResult.TimedOut, timedOut)
         assertTrue(closedLatch.await(1, TimeUnit.SECONDS))
+
+        // Provider stalling inside openStream() itself (before returning any stream) must also
+        // return TimedOut promptly without hanging the caller.
+        val openCancelLatch = CountDownLatch(1)
+        val openStartMs = System.currentTimeMillis()
+        val stalledOpenResult = readStreamBytesBounded(
+            openStream = {
+                try {
+                    Thread.sleep(5_000L)
+                } catch (_: InterruptedException) {
+                    // Simulate a provider ignoring interruption briefly or unblocking
+                }
+                null
+            },
+            maxBytes = 1024,
+            timeoutMs = 80L,
+            onCancel = { openCancelLatch.countDown() },
+        )
+        val elapsedMs = System.currentTimeMillis() - openStartMs
+        assertEquals(BoundedReadResult.TimedOut, stalledOpenResult)
+        assertTrue("Expected prompt timeout (< 1000ms), took ${elapsedMs}ms", elapsedMs < 1_000L)
+        assertTrue(openCancelLatch.await(1, TimeUnit.SECONDS))
     }
 
     @Test
