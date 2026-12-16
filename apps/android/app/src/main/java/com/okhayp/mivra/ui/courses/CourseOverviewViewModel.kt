@@ -10,6 +10,10 @@ import com.okhayp.mivra.data.LessonResponse
 import com.okhayp.mivra.data.MasteryRecord
 import com.okhayp.mivra.data.MivraLearningClient
 import com.okhayp.mivra.data.ServerConnection
+import com.okhayp.mivra.data.cache.CourseDownloadProgress
+import com.okhayp.mivra.data.cache.CourseOfflineDownloader
+import com.okhayp.mivra.data.cache.OfflineCacheStore
+import com.okhayp.mivra.data.cache.serverCacheKey
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -29,13 +33,17 @@ data class CourseOverviewUiState(
     val course: CourseView? = null,
     val lessons: CourseLessonsView? = null,
     val mastery: MasteryRecord? = null,
+    val downloadProgress: CourseDownloadProgress = CourseDownloadProgress.Idle,
     val errorMessage: String? = null,
 ) {
     val isActionInFlight: Boolean get() = startingTopicId != null || isUndoingSyllabus
+    val isDownloadingCourse: Boolean get() = downloadProgress is CourseDownloadProgress.Downloading
 }
 
 class CourseOverviewViewModel(
     private val apiClient: MivraLearningClient,
+    private val courseDownloader: CourseOfflineDownloader? = null,
+    private val cacheStore: OfflineCacheStore? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(CourseOverviewUiState())
@@ -45,6 +53,7 @@ class CourseOverviewViewModel(
     private var generation: Long = 0L
     private var loadJob: Job? = null
     private var actionJob: Job? = null
+    private var downloadJob: Job? = null
 
     fun openCourse(connection: ServerConnection, courseId: String, title: String) {
         val sameCourse = this.connection == connection && _uiState.value.courseId == courseId
@@ -56,11 +65,13 @@ class CourseOverviewViewModel(
         generation += 1L
         loadJob?.cancel()
         actionJob?.cancel()
+        downloadJob?.cancel()
         _uiState.value = CourseOverviewUiState(
             courseId = courseId,
             fallbackTitle = title.ifBlank { "Course" },
             isLoading = true,
         )
+        loadDownloadStatus(connection, courseId)
         loadCourse(courseId, isInitial = true)
     }
 
@@ -70,8 +81,68 @@ class CourseOverviewViewModel(
         loadJob = null
         actionJob?.cancel()
         actionJob = null
+        downloadJob?.cancel()
+        downloadJob = null
         connection = null
         _uiState.value = CourseOverviewUiState()
+    }
+
+    fun downloadCourseForOffline() {
+        val conn = connection ?: return
+        val downloader = courseDownloader ?: return
+        val courseId = _uiState.value.courseId
+        if (courseId.isEmpty() || _uiState.value.isDownloadingCourse) return
+        val expectedGen = generation
+        downloadJob?.cancel()
+        downloadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    downloadProgress = CourseDownloadProgress.Downloading(
+                        completedSteps = 0,
+                        totalSteps = 4,
+                        statusLabel = "Preparing offline download…",
+                    ),
+                )
+            }
+            val result = downloader.downloadCourse(
+                connection = conn,
+                courseId = courseId,
+                onProgress = { progress ->
+                    if (expectedGen == generation) {
+                        _uiState.update { it.copy(downloadProgress = progress) }
+                    }
+                },
+            )
+            if (expectedGen != generation) return@launch
+            result.fold(
+                onSuccess = { record ->
+                    _uiState.update {
+                        it.copy(downloadProgress = CourseDownloadProgress.Downloaded(record))
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            downloadProgress = CourseDownloadProgress.Failed(
+                                err.message ?: "Could not download course for offline reading.",
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    private fun loadDownloadStatus(connection: ServerConnection, courseId: String) {
+        val store = cacheStore ?: return
+        val expectedGen = generation
+        val key = serverCacheKey(connection.url)
+        viewModelScope.launch {
+            val record = store.getCourseDownload(key, courseId)
+            if (expectedGen == generation && record != null && _uiState.value.downloadProgress is CourseDownloadProgress.Idle) {
+                _uiState.update { it.copy(downloadProgress = CourseDownloadProgress.Downloaded(record)) }
+            }
+        }
     }
 
     fun refresh() {
@@ -197,9 +268,15 @@ class CourseOverviewViewModel(
 
     class Factory(
         private val apiClient: MivraLearningClient,
+        private val courseDownloader: CourseOfflineDownloader? = null,
+        private val cacheStore: OfflineCacheStore? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            CourseOverviewViewModel(apiClient = apiClient) as T
+            CourseOverviewViewModel(
+                apiClient = apiClient,
+                courseDownloader = courseDownloader,
+                cacheStore = cacheStore,
+            ) as T
     }
 }

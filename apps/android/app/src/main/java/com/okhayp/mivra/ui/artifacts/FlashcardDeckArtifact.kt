@@ -64,6 +64,7 @@ fun FlashcardDeckArtifact(
     readOnly: Boolean,
     onRateCard: (cardId: String, rating: String, onSuccess: () -> Unit) -> Unit,
     modifier: Modifier = Modifier,
+    readOnlyHint: String? = null,
 ) {
     val cards = artifact.spec.cards
     if (cards.isEmpty()) return
@@ -158,7 +159,11 @@ fun FlashcardDeckArtifact(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "How well did you recall it? Your rating only sets when this card comes back.",
+                    text = if (readOnly && !readOnlyHint.isNullOrBlank()) {
+                        readOnlyHint
+                    } else {
+                        "How well did you recall it? Your rating only sets when this card comes back."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

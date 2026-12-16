@@ -23,6 +23,8 @@ import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -58,6 +60,9 @@ import com.okhayp.mivra.data.CourseView
 import com.okhayp.mivra.data.MasteryRecord
 import com.okhayp.mivra.data.SessionSummary
 import com.okhayp.mivra.data.SyllabusTopic
+import com.okhayp.mivra.data.cache.CourseDownloadProgress
+import com.okhayp.mivra.data.cache.ReachabilityState
+import com.okhayp.mivra.ui.common.OfflineStatusBanner
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
@@ -68,8 +73,11 @@ fun CourseOverviewScreen(
     onOpenLesson: (lessonId: String) -> Unit,
     onOpenCourseChat: (SessionSummary) -> Unit,
     modifier: Modifier = Modifier,
+    reachability: ReachabilityState = ReachabilityState(),
+    onRetryReachability: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val isOffline = reachability.isOffline
     val course = state.course
     val syllabus = course?.syllabus
     val lessonsByTopicId = state.lessons?.topics?.associateBy { it.topicId }.orEmpty()
@@ -127,62 +135,74 @@ fun CourseOverviewScreen(
             )
         },
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            when {
-                state.isLoading -> {
-                    Column(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        LoadingIndicator()
-                        Text(
-                            text = "Loading course syllabus…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+            OfflineStatusBanner(
+                reachability = reachability,
+                onRetry = onRetryReachability,
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                when {
+                    state.isLoading -> {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            LoadingIndicator()
+                            Text(
+                                text = "Loading course syllabus…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
-                }
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        state.errorMessage?.let { message ->
-                            item(key = "error") {
-                                CoursesErrorBanner(
-                                    message = message,
-                                    onRetry = viewModel::refresh,
-                                    onDismiss = viewModel::clearError,
-                                )
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            state.errorMessage?.let { message ->
+                                item(key = "error") {
+                                    CoursesErrorBanner(
+                                        message = message,
+                                        onRetry = viewModel::refresh,
+                                        onDismiss = viewModel::clearError,
+                                    )
+                                }
                             }
-                        }
 
-                        if (course != null) {
-                            item(key = "course-header") {
-                                CourseGoalHeaderCard(
-                                    course = course,
-                                    lessonsFinished = state.lessons?.topics?.count { it.lesson?.status == "finished" } ?: 0,
-                                    topicCount = syllabus?.topics?.size ?: state.lessons?.topics?.size ?: 0,
-                                    onOpenChat = {
-                                        onOpenCourseChat(
-                                            SessionSummary(
-                                                id = course.sessionId,
-                                                title = state.fallbackTitle,
-                                                createdAt = course.createdAt,
-                                                updatedAt = course.createdAt,
-                                                courseId = course.id,
-                                            ),
-                                        )
-                                    },
-                                )
+                            if (course != null) {
+                                item(key = "course-header") {
+                                    CourseGoalHeaderCard(
+                                        course = course,
+                                        lessonsFinished = state.lessons?.topics?.count { it.lesson?.status == "finished" } ?: 0,
+                                        topicCount = syllabus?.topics?.size ?: state.lessons?.topics?.size ?: 0,
+                                        downloadProgress = state.downloadProgress,
+                                        isOffline = isOffline,
+                                        onDownloadForOffline = viewModel::downloadCourseForOffline,
+                                        onOpenChat = {
+                                            onOpenCourseChat(
+                                                SessionSummary(
+                                                    id = course.sessionId,
+                                                    title = state.fallbackTitle,
+                                                    createdAt = course.createdAt,
+                                                    updatedAt = course.createdAt,
+                                                    courseId = course.id,
+                                                ),
+                                            )
+                                        },
+                                    )
+                                }
                             }
-                        }
 
                         state.mastery?.let { mastery ->
                             if (mastery.evidence.attempts > 0 || mastery.notStarted.isNotEmpty()) {
@@ -268,7 +288,7 @@ fun CourseOverviewScreen(
                                             if (syllabus.canUndo) {
                                                 OutlinedButton(
                                                     onClick = viewModel::undoSyllabusChange,
-                                                    enabled = !state.isActionInFlight,
+                                                    enabled = !state.isActionInFlight && !isOffline,
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.AutoMirrored.Outlined.Undo,
@@ -277,6 +297,12 @@ fun CourseOverviewScreen(
                                                     )
                                                     Spacer(modifier = Modifier.size(6.dp))
                                                     Text(if (state.isUndoingSyllabus) "Undoing…" else "Undo change")
+                                                }
+                                                if (isOffline) {
+                                                    Text(
+                                                        text = "Offline — reconnect to undo syllabus changes.",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                    )
                                                 }
                                             }
                                         }
@@ -317,6 +343,7 @@ fun CourseOverviewScreen(
                                     isChanged = isChanged,
                                     isStarting = state.startingTopicId == topic.id,
                                     isActionBusy = state.isActionInFlight,
+                                    isOffline = isOffline,
                                     onOpenLesson = { lessonStub?.let { onOpenLesson(it.id) } },
                                     onStartLesson = {
                                         viewModel.startLesson(topic.id) { response ->
@@ -364,15 +391,21 @@ fun CourseOverviewScreen(
             }
         }
     }
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CourseGoalHeaderCard(
     course: CourseView,
     lessonsFinished: Int,
     topicCount: Int,
+    downloadProgress: CourseDownloadProgress,
+    isOffline: Boolean,
+    onDownloadForOffline: () -> Unit,
     onOpenChat: () -> Unit,
 ) {
+    val semantics = LocalMivraSemanticColors.current
     val progress = if (topicCount > 0) {
         (lessonsFinished.toFloat() / topicCount.toFloat()).coerceIn(0f, 1f)
     } else {
@@ -414,14 +447,106 @@ private fun CourseGoalHeaderCard(
                     )
                 }
             }
-            FilledTonalButton(onClick = onOpenChat) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.Chat,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.size(8.dp))
-                Text("Course chat")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalButton(onClick = onOpenChat) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.Chat,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text("Course chat")
+                }
+
+                val isDownloading = downloadProgress is CourseDownloadProgress.Downloading
+                val isDownloaded = downloadProgress is CourseDownloadProgress.Downloaded
+                OutlinedButton(
+                    onClick = onDownloadForOffline,
+                    enabled = !isOffline && !isDownloading,
+                ) {
+                    Icon(
+                        imageVector = if (isDownloaded) Icons.Outlined.CloudDone else Icons.Outlined.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text(
+                        when {
+                            isDownloading -> "Downloading…"
+                            isDownloaded -> "Update offline copy"
+                            else -> "Download course for offline"
+                        },
+                    )
+                }
+            }
+
+            when (downloadProgress) {
+                is CourseDownloadProgress.Downloading -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = downloadProgress.statusLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        LinearProgressIndicator(
+                            progress = { downloadProgress.fraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp),
+                        )
+                    }
+                }
+                is CourseDownloadProgress.Downloaded -> {
+                    val rec = downloadProgress.record
+                    val summary = buildList {
+                        add("${rec.lessonCount} lesson${if (rec.lessonCount == 1) "" else "s"}")
+                        if (rec.flashcardDeckCount > 0) {
+                            add("${rec.flashcardDeckCount} flashcard deck${if (rec.flashcardDeckCount == 1) "" else "s"}")
+                        }
+                        if (rec.noteCount > 0) {
+                            if (rec.totalAvailableNotes > rec.noteCount) {
+                                add("${rec.noteCount} of ${rec.totalAvailableNotes} notes (course-prioritized)")
+                            } else {
+                                add("${rec.noteCount} note${if (rec.noteCount == 1) "" else "s"}")
+                            }
+                        }
+                    }.joinToString(" · ")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CloudDone,
+                            contentDescription = null,
+                            tint = semantics.success,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Available offline ($summary)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                is CourseDownloadProgress.Failed -> {
+                    Text(
+                        text = downloadProgress.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = semantics.destructive,
+                    )
+                }
+                CourseDownloadProgress.Idle -> {
+                    if (isOffline) {
+                        Text(
+                            text = "Connect to your Mivra server to download this course for offline reading.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
     }
@@ -500,6 +625,7 @@ private fun SyllabusTopicCard(
     isChanged: Boolean,
     isStarting: Boolean,
     isActionBusy: Boolean,
+    isOffline: Boolean,
     onOpenLesson: () -> Unit,
     onStartLesson: () -> Unit,
 ) {
@@ -602,9 +728,17 @@ private fun SyllabusTopicCard(
                     Text(if (lesson.status == "finished") "Review frozen lesson" else "Open lesson")
                 }
             } else if (isNextTopic) {
+                if (isOffline) {
+                    Text(
+                        text = "Offline — reconnect to generate new lessons.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.End),
+                    )
+                }
                 Button(
                     onClick = onStartLesson,
-                    enabled = !isActionBusy,
+                    enabled = !isActionBusy && !isOffline,
                     modifier = Modifier.align(Alignment.End),
                 ) {
                     if (isStarting) {

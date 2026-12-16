@@ -42,6 +42,7 @@ import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
 fun ProjectMilestoneArtifact(
     artifact: ProjectMilestoneArtifactView,
     modifier: Modifier = Modifier,
+    isOffline: Boolean = false,
 ) {
     val semantics = LocalMivraSemanticColors.current
     val spec = artifact.spec
@@ -132,7 +133,11 @@ fun ProjectMilestoneArtifact(
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    text = "Run `mivra check` in your repository on desktop to submit or update this milestone.",
+                    text = if (isOffline) {
+                        "Offline — milestone checks and disputes require a desktop connection to your Mivra server."
+                    } else {
+                        "Run `mivra check` in your repository on desktop to submit or update this milestone."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

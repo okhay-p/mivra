@@ -30,7 +30,10 @@ fun ArtifactViewCard(
     artifact: ArtifactView,
     modifier: Modifier = Modifier,
     readOnly: Boolean = false,
+    readOnlyHint: String? = null,
     flashcardsReadOnly: Boolean = false,
+    flashcardsReadOnlyHint: String? = null,
+    isOffline: Boolean = false,
     isSubmitting: Boolean = false,
     flashcardSchedules: Map<String, FlashcardSchedule> = emptyMap(),
     ratingInFlightCardIds: Set<String> = emptySet(),
@@ -46,6 +49,7 @@ fun ArtifactViewCard(
                 schedules = flashcardSchedules,
                 ratingInFlightCardIds = ratingInFlightCardIds,
                 readOnly = flashcardsReadOnly,
+                readOnlyHint = flashcardsReadOnlyHint,
                 onRateCard = onRateFlashcard,
                 modifier = modifier,
             )
@@ -54,6 +58,7 @@ fun ArtifactViewCard(
             MultipleChoiceArtifact(
                 artifact = artifact,
                 readOnly = readOnly,
+                readOnlyHint = readOnlyHint,
                 isSubmitting = isSubmitting,
                 onSubmit = onSubmitMultipleChoice,
                 modifier = modifier,
@@ -63,6 +68,7 @@ fun ArtifactViewCard(
             PlacementQuestionArtifact(
                 artifact = artifact,
                 readOnly = readOnly,
+                readOnlyHint = readOnlyHint,
                 isSubmitting = isSubmitting,
                 onSubmit = onSubmitPlacement,
                 modifier = modifier,
@@ -72,6 +78,7 @@ fun ArtifactViewCard(
             InterviewContextArtifact(
                 artifact = artifact,
                 readOnly = readOnly,
+                readOnlyHint = readOnlyHint,
                 isSubmitting = isSubmitting,
                 onSubmit = onSubmitInterviewContext,
                 modifier = modifier,
@@ -104,6 +111,7 @@ fun ArtifactViewCard(
         is ProjectMilestoneArtifactView -> {
             ProjectMilestoneArtifact(
                 artifact = artifact,
+                isOffline = isOffline,
                 modifier = modifier,
             )
         }

@@ -65,6 +65,8 @@ import com.okhayp.mivra.data.ConceptMastery
 import com.okhayp.mivra.data.DueReviewItem
 import com.okhayp.mivra.data.PrerequisiteRecommendation
 import com.okhayp.mivra.data.SessionSummary
+import com.okhayp.mivra.data.cache.ReachabilityState
+import com.okhayp.mivra.ui.common.OfflineStatusBanner
 import com.okhayp.mivra.ui.courses.CoursesErrorBanner
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
 
@@ -77,8 +79,11 @@ fun ReviewScreen(
     onStartReviewSession: (session: SessionSummary, initialMessage: String) -> Unit,
     onOpenServerSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    reachability: ReachabilityState = ReachabilityState(),
+    onRetryReachability: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val isOffline = reachability.isOffline
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     Scaffold(
@@ -109,12 +114,21 @@ fun ReviewScreen(
             )
         },
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            when {
+            OfflineStatusBanner(
+                reachability = reachability,
+                onRetry = onRetryReachability,
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                when {
                 state.isLoading -> {
                     Column(
                         modifier = Modifier.align(Alignment.Center),
@@ -158,6 +172,7 @@ fun ReviewScreen(
                                 totalDue = queue.total,
                                 isBusy = state.startingActionKey != null,
                                 isStartingBatch = state.startingActionKey == "batch",
+                                isOffline = isOffline,
                                 onStartBatchReview = {
                                     val batch = queue.items.take(MAX_BATCH_CONCEPTS).map { it.concept }
                                     viewModel.startReview(
@@ -210,6 +225,7 @@ fun ReviewScreen(
                                     items = queue.items,
                                     masteryByConcept = state.masteryByConcept,
                                     isBusy = state.startingActionKey != null,
+                                    isOffline = isOffline,
                                     onCheckConcept = { item ->
                                         viewModel.startReview(
                                             concepts = listOf(item.concept),
@@ -236,6 +252,7 @@ fun ReviewScreen(
                                         recommendation = rec,
                                         isBusy = state.startingActionKey != null,
                                         isStarting = state.startingActionKey == actionKey,
+                                        isOffline = isOffline,
                                         onDrill = {
                                             viewModel.startDrill(rec, onStarted = onStartReviewSession)
                                         },
@@ -278,6 +295,7 @@ fun ReviewScreen(
                                             mastery = state.masteryByConcept[item.concept],
                                             isBusy = state.startingActionKey != null,
                                             isStarting = state.startingActionKey == actionKey,
+                                            isOffline = isOffline,
                                             onReview = {
                                                 viewModel.startReview(
                                                     concepts = listOf(item.concept),
@@ -294,6 +312,7 @@ fun ReviewScreen(
                 }
             }
         }
+        }
     }
 }
 
@@ -302,6 +321,7 @@ private fun ReviewHeroCard(
     totalDue: Int,
     isBusy: Boolean,
     isStartingBatch: Boolean,
+    isOffline: Boolean,
     onStartBatchReview: () -> Unit,
 ) {
     val semantics = LocalMivraSemanticColors.current
@@ -361,7 +381,7 @@ private fun ReviewHeroCard(
             if (totalDue > 0) {
                 Button(
                     onClick = onStartBatchReview,
-                    enabled = !isBusy,
+                    enabled = !isBusy && !isOffline,
                 ) {
                     Text(if (isStartingBatch) "Starting review…" else "Start review")
                     Spacer(modifier = Modifier.size(6.dp))
@@ -369,6 +389,13 @@ private fun ReviewHeroCard(
                         imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
+                    )
+                }
+                if (isOffline) {
+                    Text(
+                        text = "Offline — reconnect to start a tutor review session. You can still flip recall cards below.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -381,6 +408,7 @@ private fun PrerequisiteDrillCard(
     recommendation: PrerequisiteRecommendation,
     isBusy: Boolean,
     isStarting: Boolean,
+    isOffline: Boolean,
     onDrill: () -> Unit,
 ) {
     val semantics = LocalMivraSemanticColors.current
@@ -436,7 +464,7 @@ private fun PrerequisiteDrillCard(
                 )
                 OutlinedButton(
                     onClick = onDrill,
-                    enabled = !isBusy,
+                    enabled = !isBusy && !isOffline,
                 ) {
                     Text(if (isStarting) "Starting…" else "Drill first")
                 }
@@ -451,6 +479,7 @@ private fun DueConceptRowCard(
     mastery: ConceptMastery?,
     isBusy: Boolean,
     isStarting: Boolean,
+    isOffline: Boolean,
     onReview: () -> Unit,
 ) {
     val semantics = LocalMivraSemanticColors.current
@@ -514,7 +543,7 @@ private fun DueConceptRowCard(
             }
             FilledTonalButton(
                 onClick = onReview,
-                enabled = !isBusy,
+                enabled = !isBusy && !isOffline,
             ) {
                 Text(if (isStarting) "…" else "Review")
             }
@@ -527,6 +556,7 @@ private fun ConceptRecallFlashcardDeck(
     items: List<DueReviewItem>,
     masteryByConcept: Map<String, ConceptMastery>,
     isBusy: Boolean,
+    isOffline: Boolean,
     onCheckConcept: (DueReviewItem) -> Unit,
 ) {
     var index by remember(items.size) { mutableIntStateOf(0) }
@@ -624,9 +654,16 @@ private fun ConceptRecallFlashcardDeck(
                         }
                         Button(
                             onClick = { onCheckConcept(item) },
-                            enabled = !isBusy,
+                            enabled = !isBusy && !isOffline,
                         ) {
                             Text("Start tutor check")
+                        }
+                        if (isOffline) {
+                            Text(
+                                text = "Offline — reconnect to start a live tutor check.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
 

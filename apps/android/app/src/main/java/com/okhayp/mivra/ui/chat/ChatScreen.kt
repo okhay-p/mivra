@@ -63,11 +63,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.okhayp.mivra.data.FlashcardSchedule
+import com.okhayp.mivra.data.cache.ReachabilityState
 import com.okhayp.mivra.protocol.UiMessage
 import com.okhayp.mivra.protocol.UiMessagePart
 import com.okhayp.mivra.protocol.UiMessageRole
 import com.okhayp.mivra.ui.artifacts.ArtifactViewCard
 import com.okhayp.mivra.ui.artifacts.PlacementChoice
+import com.okhayp.mivra.ui.common.OfflineStatusBanner
 import com.okhayp.mivra.ui.markdown.MarkdownText
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
 
@@ -77,8 +79,11 @@ fun ChatScreen(
     viewModel: ChatViewModel,
     onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier,
+    reachability: ReachabilityState = ReachabilityState(),
+    onRetryReachability: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val isOffline = reachability.isOffline
     val listState = rememberLazyListState()
 
     val displayedMessages = if (state.streamingMessage != null) {
@@ -160,6 +165,7 @@ fun ChatScreen(
                 actions = {
                     AssistChip(
                         onClick = viewModel::openModelPicker,
+                        enabled = !isOffline,
                         label = {
                             Text(
                                 text = shortModelLabel(state.modelPicker),
@@ -184,6 +190,7 @@ fun ChatScreen(
             ChatComposerBar(
                 text = state.composerText,
                 isStreaming = state.isStreaming,
+                isOffline = isOffline,
                 errorMessage = state.errorMessage,
                 onTextChanged = viewModel::onComposerChanged,
                 onSend = {
@@ -195,11 +202,20 @@ fun ChatScreen(
             )
         },
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
+            OfflineStatusBanner(
+                reachability = reachability,
+                onRetry = onRetryReachability,
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
             when {
                 state.isLoadingMessages -> {
                     Column(
@@ -251,6 +267,7 @@ fun ChatScreen(
                                 message = message,
                                 isStreaming = isActiveStreaming,
                                 isReplyInProgress = state.isStreaming,
+                                isOffline = isOffline,
                                 submittingArtifactIds = state.submittingArtifactIds,
                                 flashcardSchedules = state.flashcardSchedules,
                                 ratingFlashcardKeys = state.ratingFlashcardKeys,
@@ -267,9 +284,10 @@ fun ChatScreen(
                 }
             }
         }
+        }
     }
 
-    if (state.isModelPickerOpen) {
+    if (state.isModelPickerOpen && !isOffline) {
         ModelPickerSheet(
             picker = state.modelPicker,
             isLoading = state.isLoadingModels,
@@ -286,6 +304,7 @@ private fun MessageItem(
     message: UiMessage,
     isStreaming: Boolean,
     isReplyInProgress: Boolean = isStreaming,
+    isOffline: Boolean = false,
     submittingArtifactIds: Set<String> = emptySet(),
     flashcardSchedules: Map<String, Map<String, FlashcardSchedule>> = emptyMap(),
     ratingFlashcardKeys: Set<String> = emptySet(),
@@ -352,8 +371,19 @@ private fun MessageItem(
                             val artifact = part.data
                             ArtifactViewCard(
                                 artifact = artifact,
-                                readOnly = isReplyInProgress,
-                                flashcardsReadOnly = isReplyInProgress,
+                                readOnly = isReplyInProgress || isOffline,
+                                readOnlyHint = if (isOffline) {
+                                    "Offline — reconnect to submit answers."
+                                } else {
+                                    null
+                                },
+                                flashcardsReadOnly = isReplyInProgress || isOffline,
+                                flashcardsReadOnlyHint = if (isOffline) {
+                                    "Offline — reconnect to save flashcard ratings."
+                                } else {
+                                    null
+                                },
+                                isOffline = isOffline,
                                 isSubmitting = artifact.id in submittingArtifactIds,
                                 flashcardSchedules = flashcardSchedules[artifact.id].orEmpty(),
                                 ratingInFlightCardIds = ratingFlashcardKeys
@@ -452,6 +482,7 @@ private fun ReasoningCard(
 private fun ChatComposerBar(
     text: String,
     isStreaming: Boolean,
+    isOffline: Boolean,
     errorMessage: String?,
     onTextChanged: (String) -> Unit,
     onSend: () -> Unit,
@@ -520,9 +551,13 @@ private fun ChatComposerBar(
                     value = text,
                     onValueChange = onTextChanged,
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("Message Mivra…") },
+                    placeholder = {
+                        Text(
+                            if (isOffline) "Offline — reconnect to send messages" else "Message Mivra…",
+                        )
+                    },
                     maxLines = 5,
-                    enabled = !isStreaming,
+                    enabled = !isStreaming && !isOffline,
                     shape = MaterialTheme.shapes.large,
                 )
 
@@ -542,7 +577,7 @@ private fun ChatComposerBar(
                 } else {
                     FilledIconButton(
                         onClick = onSend,
-                        enabled = text.isNotBlank(),
+                        enabled = !isOffline && text.isNotBlank(),
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.Send,

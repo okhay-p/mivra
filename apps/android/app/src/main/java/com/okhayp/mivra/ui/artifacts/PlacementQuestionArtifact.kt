@@ -37,6 +37,7 @@ fun PlacementQuestionArtifact(
     isSubmitting: Boolean,
     onSubmit: (PlacementChoice) -> Unit,
     modifier: Modifier = Modifier,
+    readOnlyHint: String? = null,
 ) {
     val semantics = LocalMivraSemanticColors.current
     val attempt = artifact.latestAttempt
@@ -127,7 +128,7 @@ fun PlacementQuestionArtifact(
 
         if (!answered && readOnly) {
             Text(
-                text = "Answer once the reply finishes.",
+                text = readOnlyHint ?: "Answer once the reply finishes.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

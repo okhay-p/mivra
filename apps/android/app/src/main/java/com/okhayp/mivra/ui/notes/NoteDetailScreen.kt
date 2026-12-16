@@ -35,6 +35,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.okhayp.mivra.data.cache.ReachabilityState
+import com.okhayp.mivra.ui.common.OfflineStatusBanner
 import com.okhayp.mivra.ui.markdown.LazyMarkdownItem
 import com.okhayp.mivra.ui.markdown.LazyMarkdownItemView
 import com.okhayp.mivra.ui.markdown.MarkdownParser
@@ -48,6 +50,8 @@ fun NoteDetailScreen(
     viewModel: NoteDetailViewModel,
     onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier,
+    reachability: ReachabilityState = ReachabilityState(),
+    onRetryReachability: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val note = state.note
@@ -114,12 +118,21 @@ fun NoteDetailScreen(
             )
         },
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            when {
+            OfflineStatusBanner(
+                reachability = reachability,
+                onRetry = onRetryReachability,
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                when {
                 state.isLoading -> {
                     Column(
                         modifier = Modifier.align(Alignment.Center),
@@ -234,6 +247,7 @@ fun NoteDetailScreen(
                     }
                 }
             }
+        }
         }
     }
 }
