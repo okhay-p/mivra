@@ -476,9 +476,7 @@ class ChatViewModel(
             }
 
             if (expectedSessionGen == sessionGeneration && expectedStreamGen == streamGeneration) {
-                if (eagerStreamingUi || receivedAnyChunk || streamingUiActivated) {
-                    refreshMessagesSilently(conn, sessionId, expectedSessionGen)
-                }
+                refreshMessagesSilently(conn, sessionId, expectedSessionGen)
                 if (pendingContinuationCheck &&
                     expectedSessionGen == sessionGeneration &&
                     expectedStreamGen == streamGeneration

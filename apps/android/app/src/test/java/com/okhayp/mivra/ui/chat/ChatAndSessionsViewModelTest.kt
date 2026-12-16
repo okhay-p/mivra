@@ -950,4 +950,39 @@ class ChatAndSessionsViewModelTest {
             },
         )
     }
+
+    @Test
+    fun openSessionReconcilesContinuationFinishedBefore204() = runTest(testDispatcher) {
+        val fakeClient = FakeMivraChatClient()
+        fakeClient.storedMessages.add(
+            UiMessage(
+                id = "u-1",
+                role = UiMessageRole.User,
+                parts = listOf(UiMessagePart.Text(text = "Review chain rule")),
+            ),
+        )
+        // Simulate a continuation finishing right between initial listMessages and GET /continuation -> 204.
+        fakeClient.continuationFlowProvider = {
+            fakeClient.storedMessages.add(
+                UiMessage(
+                    id = "cont-raced",
+                    role = UiMessageRole.Assistant,
+                    parts = listOf(UiMessagePart.Text(text = "Completed just before 204.")),
+                ),
+            )
+            flowOf(ChatStreamEvent.Closed)
+        }
+
+        val vm = ChatViewModel(fakeClient)
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isStreaming)
+        assertTrue(
+            vm.uiState.value.messages.any { msg ->
+                msg.parts.filterIsInstance<UiMessagePart.Text>()
+                    .any { it.text.contains("Completed just before 204.") }
+            },
+        )
+    }
 }
