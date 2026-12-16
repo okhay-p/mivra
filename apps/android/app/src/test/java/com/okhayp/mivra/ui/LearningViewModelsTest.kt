@@ -45,6 +45,7 @@ import com.okhayp.mivra.protocol.PublicChoiceOption
 import com.okhayp.mivra.ui.courses.CourseOverviewViewModel
 import com.okhayp.mivra.ui.courses.CoursesViewModel
 import com.okhayp.mivra.ui.courses.LessonReaderViewModel
+import com.okhayp.mivra.ui.courses.lessonArtifactInteractionMode
 import com.okhayp.mivra.ui.markdown.LazyMarkdownItem
 import com.okhayp.mivra.ui.markdown.MAX_LAZY_TABLE_COLUMNS
 import com.okhayp.mivra.ui.markdown.MarkdownParser
@@ -137,6 +138,17 @@ class LearningViewModelsTest {
         vm.finishLesson()
         advanceUntilIdle()
         assertTrue(vm.uiState.value.lesson?.isFrozen == true)
+
+        // Frozen lessons freeze checks but still allow flashcard rating for spaced repetition.
+        val frozenMode = lessonArtifactInteractionMode(isFrozenLesson = true)
+        assertTrue(frozenMode.checksReadOnly)
+        assertFalse(frozenMode.flashcardsReadOnly)
+
+        var confirmedOnFrozen = false
+        vm.rateFlashcard("deck-1", "card-1", "easy") { confirmedOnFrozen = true }
+        advanceUntilIdle()
+        assertTrue(confirmedOnFrozen)
+        assertEquals("easy", vm.uiState.value.flashcardSchedules["deck-1"]?.get("card-1")?.rating)
     }
 
     @Test

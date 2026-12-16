@@ -366,7 +366,12 @@ class ChatViewModel(
         }
     }
 
-    fun rateFlashcard(artifactId: String, cardId: String, rating: String) {
+    fun rateFlashcard(
+        artifactId: String,
+        cardId: String,
+        rating: String,
+        onSuccess: () -> Unit = {},
+    ) {
         val conn = connection ?: return
         val key = "$artifactId:$cardId"
         if (key in _uiState.value.ratingFlashcardKeys) return
@@ -388,6 +393,7 @@ class ChatViewModel(
                             flashcardSchedules = state.flashcardSchedules + (artifactId to deckMap),
                         )
                     }
+                    onSuccess()
                 }
                 is ApiResult.Failure -> {
                     if (expectedSessionGen != sessionGeneration) return@launch

@@ -64,6 +64,21 @@ import com.okhayp.mivra.ui.artifacts.PlacementChoice
 import com.okhayp.mivra.ui.markdown.MarkdownText
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
 
+internal data class LessonArtifactInteractionMode(
+    val checksReadOnly: Boolean,
+    val flashcardsReadOnly: Boolean,
+)
+
+/**
+ * Finished lessons freeze graded checks (ADR-011), while flashcard ratings only schedule
+ * personal spaced-repetition reviews and remain enabled on frozen lessons.
+ */
+internal fun lessonArtifactInteractionMode(isFrozenLesson: Boolean): LessonArtifactInteractionMode =
+    LessonArtifactInteractionMode(
+        checksReadOnly = isFrozenLesson,
+        flashcardsReadOnly = false,
+    )
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun LessonReaderScreen(
@@ -439,7 +454,7 @@ private fun LessonSectionCard(
     onSubmitMultipleChoice: (artifactId: String, optionIndex: Int) -> Unit,
     onSubmitPlacement: (artifactId: String, choice: PlacementChoice) -> Unit,
     onSubmitInterviewContext: (artifactId: String, text: String?, skipped: Boolean) -> Unit,
-    onRateFlashcard: (artifactId: String, cardId: String, rating: String) -> Unit,
+    onRateFlashcard: (artifactId: String, cardId: String, rating: String, onSuccess: () -> Unit) -> Unit,
     onOpenRevisit: (LessonRevisitLink) -> Unit,
 ) {
     val border = if (isHighlighted) {
@@ -497,9 +512,11 @@ private fun LessonSectionCard(
                 }
 
                 is LessonArtifactSection -> {
+                    val interaction = lessonArtifactInteractionMode(isFrozenLesson)
                     ArtifactViewCard(
                         artifact = section.artifact,
-                        readOnly = isFrozenLesson,
+                        readOnly = interaction.checksReadOnly,
+                        flashcardsReadOnly = interaction.flashcardsReadOnly,
                         isSubmitting = section.artifact.id in submittingArtifactIds,
                         flashcardSchedules = flashcardSchedules[section.artifact.id].orEmpty(),
                         ratingInFlightCardIds = ratingFlashcardKeys
@@ -515,8 +532,8 @@ private fun LessonSectionCard(
                         onSubmitInterviewContext = { text, skipped ->
                             onSubmitInterviewContext(section.artifact.id, text, skipped)
                         },
-                        onRateFlashcard = { cardId, rating ->
-                            onRateFlashcard(section.artifact.id, cardId, rating)
+                        onRateFlashcard = { cardId, rating, onSuccess ->
+                            onRateFlashcard(section.artifact.id, cardId, rating, onSuccess)
                         },
                     )
                 }

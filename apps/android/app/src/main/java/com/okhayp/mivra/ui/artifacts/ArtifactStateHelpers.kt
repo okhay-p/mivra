@@ -13,6 +13,7 @@ import com.okhayp.mivra.protocol.TableSpec
 import com.okhayp.mivra.protocol.TracePointer
 import com.okhayp.mivra.protocol.TraceRange
 import com.okhayp.mivra.protocol.TraceVariable
+import java.time.Instant
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -22,6 +23,11 @@ import kotlinx.serialization.json.contentOrNull
 
 /** Maximum characters allowed in an `interview_context` answer (matches `@mivra/protocol`). */
 const val MAX_INTERVIEW_CONTEXT_CHARS = 2000
+
+/** Maximum lines rendered per disclosure page in [ArtifactCodePane] to bound Compose layout cost. */
+const val CODE_PANE_PAGE_LINES = 120
+
+private const val DAY_MS = 24L * 60L * 60L * 1000L
 
 /**
  * Placement question choice submitted to `POST /api/artifacts/:id/attempts`.
@@ -53,8 +59,67 @@ fun buildInterviewContextAnswer(text: String?, skipped: Boolean): JsonObject = b
     }
 }
 
-fun splitCodeLines(source: String): List<String> =
-    source.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+/**
+ * Splits source code into lines, normalizing CRLF/CR and ignoring a single trailing newline
+ * (matching `codeLines()` in `@mivra/protocol`).
+ */
+fun splitCodeLines(source: String): List<String> {
+    val normalized = source.replace("\r\n", "\n").replace("\r", "\n")
+    val withoutSingleTrailingNewline = if (normalized.endsWith("\n")) {
+        normalized.dropLast(1)
+    } else {
+        normalized
+    }
+    return withoutSingleTrailingNewline.split("\n")
+}
+
+data class CodePaneWindow(
+    val visibleLines: List<String>,
+    val totalLineCount: Int,
+    val remainingLineCount: Int,
+)
+
+/**
+ * Bounds the number of source lines rendered at once in [ArtifactCodePane] so large or hostile
+ * newline-heavy code payloads (up to 50,000 chars in `@mivra/protocol`) never compose tens of
+ * thousands of rows in one lazy-list item.
+ */
+fun paginateCodeLines(
+    lines: List<String>,
+    visibleLimit: Int,
+    activeLines: Set<Int> = emptySet(),
+    pageSize: Int = CODE_PANE_PAGE_LINES,
+): CodePaneWindow {
+    if (lines.isEmpty()) {
+        return CodePaneWindow(visibleLines = emptyList(), totalLineCount = 0, remainingLineCount = 0)
+    }
+    val safeLimit = visibleLimit.coerceAtLeast(pageSize)
+    val highestActive = activeLines.filter { it in 1..lines.size }.maxOrNull() ?: 0
+    val targetCount = maxOf(safeLimit, highestActive).coerceAtMost(lines.size)
+    return CodePaneWindow(
+        visibleLines = lines.subList(0, targetCount),
+        totalLineCount = lines.size,
+        remainingLineCount = (lines.size - targetCount).coerceAtLeast(0),
+    )
+}
+
+/**
+ * Computes a uniform cell width (in dp) for `algorithm_trace` sequence cells so values up to the
+ * 24-character protocol limit remain legible without truncating into indistinguishable ellipses.
+ */
+fun traceCellWidthDp(
+    values: List<JsonPrimitive>,
+    pointers: List<TracePointer>,
+): Int {
+    val longestValue = values.maxOfOrNull { formatJsonPrimitive(it).length } ?: 0
+    val longestPointerGroup = pointers
+        .groupBy { it.index }
+        .values
+        .maxOfOrNull { group -> group.joinToString(", ") { it.name }.length + 2 }
+        ?: 0
+    val longest = maxOf(longestValue, longestPointerGroup)
+    return (32 + longest * 8).coerceIn(56, 184)
+}
 
 fun formatJsonPrimitive(value: JsonPrimitive, booleanAsTruthSymbol: Boolean = false): String {
     if (booleanAsTruthSymbol) {
@@ -307,11 +372,32 @@ fun formatFlashcardRatingLabel(rating: String): String = when (rating.lowercase(
     else -> rating.replaceFirstChar { it.uppercase() }
 }
 
-fun formatFlashcardScheduleSummary(schedule: FlashcardSchedule): String {
-    val intervalText = when (schedule.intervalDays) {
-        0 -> "Back again this session"
-        1 -> "Next review in 1 day"
-        else -> "Next review in ${schedule.intervalDays} days"
+/**
+ * Formats when a rated flashcard comes back, computed from `dueAt` relative to [nowMillis]
+ * (matching `nextReviewText` in web `FlashcardDeck.tsx`).
+ */
+fun formatFlashcardScheduleSummary(
+    schedule: FlashcardSchedule,
+    nowMillis: Long = System.currentTimeMillis(),
+): String {
+    val intervalText = if (schedule.intervalDays == 0) {
+        "Back again this session"
+    } else {
+        val dueMillis = runCatching { Instant.parse(schedule.dueAt).toEpochMilli() }.getOrNull()
+        if (dueMillis != null) {
+            val diffMs = dueMillis - nowMillis
+            val days = if (diffMs <= 0L) 0L else (diffMs + DAY_MS - 1L) / DAY_MS
+            when {
+                days <= 0L -> "Due for review now"
+                days == 1L -> "Next review in 1 day"
+                else -> "Next review in $days days"
+            }
+        } else {
+            when (schedule.intervalDays) {
+                1 -> "Next review in 1 day"
+                else -> "Next review in ${schedule.intervalDays} days"
+            }
+        }
     }
     return "Rated ${formatFlashcardRatingLabel(schedule.rating)} · $intervalText"
 }

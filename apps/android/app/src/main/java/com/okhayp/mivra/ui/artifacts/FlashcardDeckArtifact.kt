@@ -62,7 +62,7 @@ fun FlashcardDeckArtifact(
     schedules: Map<String, FlashcardSchedule>,
     ratingInFlightCardIds: Set<String>,
     readOnly: Boolean,
-    onRateCard: (cardId: String, rating: String) -> Unit,
+    onRateCard: (cardId: String, rating: String, onSuccess: () -> Unit) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val cards = artifact.spec.cards
@@ -169,10 +169,12 @@ fun FlashcardDeckArtifact(
                     for (rating in FLASHCARD_RATINGS) {
                         val isMiddle = rating == "good"
                         val onClickRating = {
-                            onRateCard(currentCard.id, rating)
-                            if (currentIndex < cards.lastIndex) {
-                                coroutineScope.launch {
-                                    pagerState.animateScrollToPage(currentIndex + 1)
+                            val targetNextPage = currentIndex + 1
+                            onRateCard(currentCard.id, rating) {
+                                if (targetNextPage <= cards.lastIndex && pagerState.currentPage == currentIndex) {
+                                    coroutineScope.launch {
+                                        pagerState.animateScrollToPage(targetNextPage)
+                                    }
                                 }
                             }
                         }

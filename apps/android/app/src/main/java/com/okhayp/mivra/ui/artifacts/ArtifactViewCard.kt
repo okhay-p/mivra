@@ -30,13 +30,14 @@ fun ArtifactViewCard(
     artifact: ArtifactView,
     modifier: Modifier = Modifier,
     readOnly: Boolean = false,
+    flashcardsReadOnly: Boolean = false,
     isSubmitting: Boolean = false,
     flashcardSchedules: Map<String, FlashcardSchedule> = emptyMap(),
     ratingInFlightCardIds: Set<String> = emptySet(),
     onSubmitMultipleChoice: (optionIndex: Int) -> Unit = {},
     onSubmitPlacement: (choice: PlacementChoice) -> Unit = {},
     onSubmitInterviewContext: (text: String?, skipped: Boolean) -> Unit = { _, _ -> },
-    onRateFlashcard: (cardId: String, rating: String) -> Unit = { _, _ -> },
+    onRateFlashcard: (cardId: String, rating: String, onSuccess: () -> Unit) -> Unit = { _, _, _ -> },
 ) {
     when (artifact) {
         is FlashcardDeckArtifactView -> {
@@ -44,7 +45,7 @@ fun ArtifactViewCard(
                 artifact = artifact,
                 schedules = flashcardSchedules,
                 ratingInFlightCardIds = ratingInFlightCardIds,
-                readOnly = readOnly,
+                readOnly = flashcardsReadOnly,
                 onRateCard = onRateFlashcard,
                 modifier = modifier,
             )

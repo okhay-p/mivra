@@ -9,11 +9,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -35,11 +33,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
@@ -314,7 +319,9 @@ internal fun ArtifactStepperBar(
 }
 
 /**
- * Numbered source code pane with 1-based line highlighting for `algorithm_trace` and `code_walkthrough`.
+ * Numbered source code pane with 1-based line highlighting for `algorithm_trace`, `code_walkthrough`,
+ * and `code_exercise`. Renders in bounded pages of [CODE_PANE_PAGE_LINES] lines so large payloads
+ * never overwhelm Compose layout.
  */
 @Composable
 internal fun ArtifactCodePane(
@@ -322,8 +329,22 @@ internal fun ArtifactCodePane(
     activeLines: Set<Int>,
     modifier: Modifier = Modifier,
 ) {
-    val lines = splitCodeLines(code.source)
-    val gutterWidth = if (lines.size >= 100) 36.dp else 28.dp
+    val allLines = remember(code.source) { splitCodeLines(code.source) }
+    var visibleLimit by remember(code.source) { mutableIntStateOf(CODE_PANE_PAGE_LINES) }
+    val window = remember(allLines, visibleLimit, activeLines) {
+        paginateCodeLines(
+            lines = allLines,
+            visibleLimit = visibleLimit,
+            activeLines = activeLines,
+        )
+    }
+    val gutterWidth = when {
+        window.totalLineCount >= 1000 -> 44.dp
+        window.totalLineCount >= 100 -> 36.dp
+        else -> 28.dp
+    }
+    val activeAccentColor = MaterialTheme.colorScheme.primary
+    val activeBackgroundColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -348,35 +369,24 @@ internal fun ArtifactCodePane(
                     .horizontalScroll(rememberScrollState())
                     .padding(vertical = 8.dp),
             ) {
-                lines.forEachIndexed { idx, lineText ->
+                window.visibleLines.forEachIndexed { idx, lineText ->
                     val lineNumber = idx + 1
                     val isActive = lineNumber in activeLines
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(IntrinsicSize.Min)
-                            .background(
+                            .background(if (isActive) activeBackgroundColor else Color.Transparent)
+                            .drawBehind {
                                 if (isActive) {
-                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
-                                } else {
-                                    Color.Transparent
-                                },
-                            )
-                            .padding(end = 12.dp),
+                                    drawRect(
+                                        color = activeAccentColor,
+                                        size = Size(width = 3.dp.toPx(), height = size.height),
+                                    )
+                                }
+                            }
+                            .padding(start = 3.dp, end = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.dp)
-                                .fillMaxHeight()
-                                .background(
-                                    if (isActive) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        Color.Transparent
-                                    },
-                                ),
-                        )
                         Text(
                             text = lineNumber.toString(),
                             style = MaterialTheme.typography.bodySmall.copy(
@@ -407,6 +417,27 @@ internal fun ArtifactCodePane(
                             softWrap = false,
                             modifier = Modifier.padding(vertical = 2.dp),
                         )
+                    }
+                }
+            }
+
+            if (window.remainingLineCount > 0) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Showing ${window.visibleLines.size} of ${window.totalLineCount} lines",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val nextChunk = window.remainingLineCount.coerceAtMost(CODE_PANE_PAGE_LINES)
+                    TextButton(onClick = { visibleLimit = window.visibleLines.size + CODE_PANE_PAGE_LINES }) {
+                        Text("Show $nextChunk more")
                     }
                 }
             }

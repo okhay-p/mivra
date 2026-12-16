@@ -183,7 +183,12 @@ class LessonReaderViewModel(
         }
     }
 
-    fun rateFlashcard(artifactId: String, cardId: String, rating: String) {
+    fun rateFlashcard(
+        artifactId: String,
+        cardId: String,
+        rating: String,
+        onSuccess: () -> Unit = {},
+    ) {
         val conn = connection ?: return
         val key = "$artifactId:$cardId"
         if (key in _uiState.value.ratingFlashcardKeys) return
@@ -205,6 +210,7 @@ class LessonReaderViewModel(
                             flashcardSchedules = state.flashcardSchedules + (artifactId to deckMap),
                         )
                     }
+                    onSuccess()
                 }
                 is ApiResult.Failure -> {
                     if (expectedGen != generation) return@launch

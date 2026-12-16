@@ -1148,8 +1148,10 @@ class ChatAndSessionsViewModelTest {
         testDispatcher.scheduler.runCurrent()
 
         // Rate locally while initial schedule fetch is still in flight.
-        vm.rateFlashcard(deck.id, "c1", "easy")
+        var ratingConfirmed = false
+        vm.rateFlashcard(deck.id, "c1", "easy") { ratingConfirmed = true }
         testDispatcher.scheduler.runCurrent()
+        assertTrue(ratingConfirmed)
         assertEquals("easy", vm.uiState.value.flashcardSchedules[deck.id]?.get("c1")?.rating)
 
         // Release stale schedule snapshot -> newer local rating must win.
@@ -1157,5 +1159,13 @@ class ChatAndSessionsViewModelTest {
         advanceUntilIdle()
         assertEquals("easy", vm.uiState.value.flashcardSchedules[deck.id]?.get("c1")?.rating)
         assertEquals(4, vm.uiState.value.flashcardSchedules[deck.id]?.get("c1")?.intervalDays)
+
+        // Failed rating must NOT invoke onSuccess callback.
+        fakeClient.rateFlashcardHandler = { _, _, _ -> ApiResult.Failure("Network error") }
+        var failedConfirmed = false
+        vm.rateFlashcard(deck.id, "c1", "again") { failedConfirmed = true }
+        advanceUntilIdle()
+        assertFalse(failedConfirmed)
+        assertEquals("Network error", vm.uiState.value.errorMessage)
     }
 }

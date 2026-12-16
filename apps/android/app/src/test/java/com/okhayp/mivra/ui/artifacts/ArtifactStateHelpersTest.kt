@@ -27,6 +27,7 @@ import com.okhayp.mivra.protocol.TracePointer
 import com.okhayp.mivra.protocol.TraceRange
 import com.okhayp.mivra.protocol.TraceStep
 import com.okhayp.mivra.protocol.TraceVariable
+import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -240,23 +241,81 @@ class ArtifactStateHelpersTest {
     }
 
     @Test
-    fun flashcardScheduleSummaryFormatsIntervalsCleanly() {
+    fun splitCodeLinesIgnoresSingleTrailingNewlineAndPaginatesHostilePayloads() {
+        assertEquals(listOf("a", "b"), splitCodeLines("a\nb\n"))
+        assertEquals(listOf("a", "b"), splitCodeLines("a\r\nb\r\n"))
+        assertEquals(listOf("a", "b", ""), splitCodeLines("a\nb\n\n"))
+
+        val hostileLines = splitCodeLines("\n".repeat(50_000))
+        assertEquals(50_000, hostileLines.size)
+        val firstPage = paginateCodeLines(hostileLines, visibleLimit = CODE_PANE_PAGE_LINES)
+        assertEquals(CODE_PANE_PAGE_LINES, firstPage.visibleLines.size)
+        assertEquals(50_000, firstPage.totalLineCount)
+        assertEquals(50_000 - CODE_PANE_PAGE_LINES, firstPage.remainingLineCount)
+
+        val expandedForActive = paginateCodeLines(
+            lines = hostileLines,
+            visibleLimit = CODE_PANE_PAGE_LINES,
+            activeLines = setOf(150),
+        )
+        assertEquals(150, expandedForActive.visibleLines.size)
+        assertEquals(50_000 - 150, expandedForActive.remainingLineCount)
+    }
+
+    @Test
+    fun traceCellWidthExpandsForLongValuesWithoutOverflowingBounds() {
+        val narrow = traceCellWidthDp(
+            values = listOf(JsonPrimitive(1), JsonPrimitive(2)),
+            pointers = listOf(TracePointer("i", 0)),
+        )
+        assertEquals(56, narrow)
+
+        val wide = traceCellWidthDp(
+            values = listOf(JsonPrimitive("123456789012345678901234")),
+            pointers = emptyList(),
+        )
+        assertEquals(184, wide)
+    }
+
+    @Test
+    fun flashcardScheduleSummaryComputesRemainingDaysFromDueAtWithFixedClock() {
+        val now = Instant.parse("2026-12-16T12:00:00Z").toEpochMilli()
+
         assertEquals(
             "Rated Again · Back again this session",
             formatFlashcardScheduleSummary(
-                FlashcardSchedule("c1", "again", intervalDays = 0, dueAt = "2026-12-16T00:00:00Z", ratedAt = "2026-12-16T00:00:00Z"),
+                FlashcardSchedule("c1", "again", intervalDays = 0, dueAt = "2026-12-16T12:00:00Z", ratedAt = "2026-12-16T12:00:00Z"),
+                nowMillis = now,
             ),
         )
         assertEquals(
             "Rated Good · Next review in 1 day",
             formatFlashcardScheduleSummary(
-                FlashcardSchedule("c1", "good", intervalDays = 1, dueAt = "2026-12-17T00:00:00Z", ratedAt = "2026-12-16T00:00:00Z"),
+                FlashcardSchedule("c1", "good", intervalDays = 1, dueAt = "2026-12-17T12:00:00Z", ratedAt = "2026-12-16T12:00:00Z"),
+                nowMillis = now,
             ),
         )
         assertEquals(
             "Rated Easy · Next review in 4 days",
             formatFlashcardScheduleSummary(
-                FlashcardSchedule("c1", "easy", intervalDays = 4, dueAt = "2026-12-20T00:00:00Z", ratedAt = "2026-12-16T00:00:00Z"),
+                FlashcardSchedule("c1", "easy", intervalDays = 4, dueAt = "2026-12-20T12:00:00Z", ratedAt = "2026-12-16T12:00:00Z"),
+                nowMillis = now,
+            ),
+        )
+        // Due right now
+        assertEquals(
+            "Rated Good · Due for review now",
+            formatFlashcardScheduleSummary(
+                FlashcardSchedule("c1", "good", intervalDays = 1, dueAt = "2026-12-16T12:00:00Z", ratedAt = "2026-12-15T12:00:00Z"),
+                nowMillis = now,
+            ),
+        )
+        // Overdue by 2 days (reopened deck)
+        assertEquals(
+            "Rated Good · Due for review now",
+            formatFlashcardScheduleSummary(
+                FlashcardSchedule("c1", "good", intervalDays = 1, dueAt = "2026-12-14T12:00:00Z", ratedAt = "2026-12-13T12:00:00Z"),
+                nowMillis = now,
             ),
         )
     }

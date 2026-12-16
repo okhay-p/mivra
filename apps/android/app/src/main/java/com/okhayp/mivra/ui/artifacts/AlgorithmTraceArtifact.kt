@@ -10,8 +10,8 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -38,7 +38,6 @@ import androidx.compose.ui.unit.sp
 import com.okhayp.mivra.protocol.AlgorithmTraceArtifactView
 import com.okhayp.mivra.ui.markdown.MarkdownText
 
-private val TRACE_CELL_WIDTH = 56.dp
 private val TRACE_CELL_GAP = 6.dp
 
 /**
@@ -90,7 +89,10 @@ fun AlgorithmTraceArtifact(
 
         if (state.values.isNotEmpty()) {
             val n = state.values.size
-            val cellSlotWidth = TRACE_CELL_WIDTH + TRACE_CELL_GAP
+            val cellWidth = remember(state.values, state.pointers) {
+                traceCellWidthDp(state.values, state.pointers).dp
+            }
+            val cellSlotWidth = cellWidth + TRACE_CELL_GAP
 
             Column(
                 modifier = Modifier
@@ -104,7 +106,7 @@ fun AlgorithmTraceArtifact(
                     val tone = toneStyleFor(range.tone ?: "active")
                     val startOffset = cellSlotWidth * range.start
                     val spanCount = (range.end - range.start + 1).coerceAtLeast(1)
-                    val barWidth = TRACE_CELL_WIDTH * spanCount + TRACE_CELL_GAP * (spanCount - 1)
+                    val barWidth = cellWidth * spanCount + TRACE_CELL_GAP * (spanCount - 1)
                     Row(modifier = Modifier.fillMaxWidth()) {
                         if (range.start > 0) {
                             Spacer(modifier = Modifier.width(startOffset))
@@ -134,8 +136,8 @@ fun AlgorithmTraceArtifact(
                         val tone = toneStyleFor(traceToneAt(state.ranges, idx))
                         Surface(
                             modifier = Modifier
-                                .width(TRACE_CELL_WIDTH)
-                                .height(48.dp),
+                                .width(cellWidth)
+                                .defaultMinSize(minHeight = 48.dp),
                             shape = MaterialTheme.shapes.small,
                             color = tone?.container ?: MaterialTheme.colorScheme.surfaceContainerLowest,
                             contentColor = tone?.content ?: MaterialTheme.colorScheme.onSurface,
@@ -144,16 +146,19 @@ fun AlgorithmTraceArtifact(
                                 color = tone?.border ?: MaterialTheme.colorScheme.outlineVariant,
                             ),
                         ) {
-                            Box(modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) {
+                            Box(modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)) {
                                 Text(
                                     text = formatJsonPrimitive(value),
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         fontFamily = FontFamily.Monospace,
                                         fontWeight = FontWeight.Medium,
                                     ),
-                                    maxLines = 1,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.align(Alignment.Center),
+                                    modifier = Modifier
+                                        .align(Alignment.Center)
+                                        .padding(bottom = 8.dp),
                                 )
                                 Text(
                                     text = idx.toString(),
@@ -176,7 +181,7 @@ fun AlgorithmTraceArtifact(
                         for (idx in 0 until n) {
                             val names = pointersByIndex[idx]?.map { it.name }.orEmpty()
                             Box(
-                                modifier = Modifier.width(TRACE_CELL_WIDTH),
+                                modifier = Modifier.width(cellWidth),
                                 contentAlignment = Alignment.TopCenter,
                             ) {
                                 if (names.isNotEmpty()) {

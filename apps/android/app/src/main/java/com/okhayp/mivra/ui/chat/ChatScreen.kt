@@ -292,7 +292,7 @@ private fun MessageItem(
     onSubmitMultipleChoice: (artifactId: String, optionIndex: Int) -> Unit = { _, _ -> },
     onSubmitPlacement: (artifactId: String, choice: PlacementChoice) -> Unit = { _, _ -> },
     onSubmitInterviewContext: (artifactId: String, text: String?, skipped: Boolean) -> Unit = { _, _, _ -> },
-    onRateFlashcard: (artifactId: String, cardId: String, rating: String) -> Unit = { _, _, _ -> },
+    onRateFlashcard: (artifactId: String, cardId: String, rating: String, onSuccess: () -> Unit) -> Unit = { _, _, _, _ -> },
 ) {
     when (message.role) {
         UiMessageRole.User -> {
@@ -353,6 +353,7 @@ private fun MessageItem(
                             ArtifactViewCard(
                                 artifact = artifact,
                                 readOnly = isReplyInProgress,
+                                flashcardsReadOnly = isReplyInProgress,
                                 isSubmitting = artifact.id in submittingArtifactIds,
                                 flashcardSchedules = flashcardSchedules[artifact.id].orEmpty(),
                                 ratingInFlightCardIds = ratingFlashcardKeys
@@ -364,8 +365,8 @@ private fun MessageItem(
                                 onSubmitInterviewContext = { text, skipped ->
                                     onSubmitInterviewContext(artifact.id, text, skipped)
                                 },
-                                onRateFlashcard = { cardId, rating ->
-                                    onRateFlashcard(artifact.id, cardId, rating)
+                                onRateFlashcard = { cardId, rating, onSuccess ->
+                                    onRateFlashcard(artifact.id, cardId, rating, onSuccess)
                                 },
                             )
                         }
