@@ -212,6 +212,39 @@ class RoomOfflineCacheStoreTest {
         dao.throwOnGetSnapshot = true
         assertNull(store.getMemories(serverKey))
     }
+
+    @Test
+    fun `offline note search scans large vault in bounded pages on background dispatcher and caps results`() = runTest {
+        val dao = InMemoryMivraCacheDao()
+        val store = RoomOfflineCacheStore(dao, clock = { 10_000L })
+
+        // Seed 130 notes across multiple pages (exceeding NOTE_SEARCH_PAGE_SIZE and MAX_NOTE_SEARCH_RESULTS)
+        for (i in 1..130) {
+            val padded = i.toString().padStart(3, '0')
+            store.saveNote(
+                serverKey,
+                NoteView(
+                    id = "note-$padded",
+                    importId = "vault-large",
+                    path = "folder/note-$padded.md",
+                    title = "Topic $padded",
+                    body = if (i == 128) "Needle: dijkstra shortest path" else "shared-keyword body $padded",
+                ),
+            )
+        }
+
+        // Body match on the last page is found using bounded pages
+        val needleMatches = store.searchCachedNotes(serverKey, "vault-large", "dijkstra")
+        assertNotNull(needleMatches)
+        assertEquals(listOf("note-128"), needleMatches!!.map { it.id })
+        assertTrue(dao.notePageQueries > 1)
+        assertTrue(dao.maxNotePageLimit <= RoomOfflineCacheStore.NOTE_SEARCH_PAGE_SIZE)
+
+        // Broad query is capped at MAX_NOTE_SEARCH_RESULTS
+        val broadMatches = store.searchCachedNotes(serverKey, "vault-large", "shared-keyword")
+        assertNotNull(broadMatches)
+        assertEquals(RoomOfflineCacheStore.MAX_NOTE_SEARCH_RESULTS, broadMatches!!.size)
+    }
 }
 
 /**
@@ -234,6 +267,8 @@ private class InMemoryMivraCacheDao(
     private val downloads = MutableStateFlow<Map<Pair<String, String>, CachedCourseDownloadEntity>>(emptyMap())
     var throwOnGetNote: Boolean = false
     var throwOnGetSnapshot: Boolean = false
+    var notePageQueries: Int = 0
+    var maxNotePageLimit: Int = 0
 
     override suspend fun getCourse(serverKey: String, courseId: String) = courses[serverKey to courseId]
 
@@ -322,8 +357,20 @@ private class InMemoryMivraCacheDao(
         if (throwOnGetNote) throw IllegalStateException("Row too big to fit into CursorWindow")
         return notes[serverKey to noteId]
     }
-    override suspend fun listNotesForImport(serverKey: String, importId: String) =
-        notes.values.filter { it.serverKey == serverKey && it.importId == importId }.sortedBy { it.title }
+    override suspend fun listNotesForImportPage(
+        serverKey: String,
+        importId: String,
+        limit: Int,
+        offset: Int,
+    ): List<CachedNoteEntity> {
+        notePageQueries += 1
+        if (limit > maxNotePageLimit) maxNotePageLimit = limit
+        return notes.values
+            .filter { it.serverKey == serverKey && it.importId == importId }
+            .sortedWith(compareBy<CachedNoteEntity> { it.title }.thenBy { it.noteId })
+            .drop(offset)
+            .take(limit)
+    }
 
     override suspend fun upsertNote(entity: CachedNoteEntity) {
         notes[entity.serverKey to entity.noteId] = entity

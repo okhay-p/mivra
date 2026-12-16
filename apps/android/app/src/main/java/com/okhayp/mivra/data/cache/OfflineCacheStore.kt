@@ -24,10 +24,15 @@ import com.okhayp.mivra.protocol.UiMessage
 import com.okhayp.mivra.protocol.UiMessagePart
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -150,6 +155,7 @@ interface OfflineCacheStore {
 class RoomOfflineCacheStore(
     private val dao: MivraCacheDao,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : OfflineCacheStore {
 
     private val flashcardMutationMutex = Mutex()
@@ -493,38 +499,70 @@ class RoomOfflineCacheStore(
         serverKey: String,
         importId: String,
         query: String,
-    ): List<NoteSummary>? {
+    ): List<NoteSummary>? = withContext(ioDispatcher) {
         val graph = getImportGraph(serverKey, importId)
-        val cachedNotes = safeRead { dao.listNotesForImport(serverKey, importId) }
-            .orEmpty()
-            .mapNotNull { entity ->
-                decodeOrNull { CacheJson.decodeFromString(NoteView.serializer(), entity.payloadJson) }
-            }
-        if (graph == null && cachedNotes.isEmpty()) return null
-
         val needle = query.trim().lowercase()
         val matchedById = linkedMapOf<String, NoteSummary>()
+        var sawAnyCachedNote = false
+        var offset = 0
 
-        for (note in cachedNotes) {
-            if (note.title.lowercase().contains(needle) ||
-                note.path.lowercase().contains(needle) ||
-                note.body.lowercase().contains(needle) ||
-                note.tags.any { it.lowercase().contains(needle) }
-            ) {
-                matchedById[note.id] = NoteSummary(id = note.id, title = note.title, path = note.path)
-            }
-        }
-        graph?.notes?.forEach { node ->
-            if (node.id !in matchedById && (
-                    node.title.lowercase().contains(needle) ||
-                        node.path.lowercase().contains(needle) ||
-                        node.tags.any { it.lowercase().contains(needle) }
+        while (matchedById.size < MAX_NOTE_SEARCH_RESULTS) {
+            currentCoroutineContext().ensureActive()
+            val page = safeRead {
+                dao.listNotesForImportPage(
+                    serverKey = serverKey,
+                    importId = importId,
+                    limit = NOTE_SEARCH_PAGE_SIZE,
+                    offset = offset,
                 )
-            ) {
-                matchedById[node.id] = NoteSummary(id = node.id, title = node.title, path = node.path)
+            } ?: break
+            if (page.isEmpty()) break
+            sawAnyCachedNote = true
+
+            for (entity in page) {
+                currentCoroutineContext().ensureActive()
+                if (matchedById.size >= MAX_NOTE_SEARCH_RESULTS) break
+                val titleOrPathMatched =
+                    entity.title.lowercase().contains(needle) ||
+                        entity.path.lowercase().contains(needle)
+                if (titleOrPathMatched) {
+                    matchedById[entity.noteId] = NoteSummary(
+                        id = entity.noteId,
+                        title = entity.title,
+                        path = entity.path,
+                    )
+                    continue
+                }
+                val note = decodeOrNull {
+                    CacheJson.decodeFromString(NoteView.serializer(), entity.payloadJson)
+                } ?: continue
+                if (note.body.lowercase().contains(needle) ||
+                    note.tags.any { it.lowercase().contains(needle) }
+                ) {
+                    matchedById[note.id] = NoteSummary(id = note.id, title = note.title, path = note.path)
+                }
+            }
+
+            if (page.size < NOTE_SEARCH_PAGE_SIZE) break
+            offset += page.size
+        }
+
+        if (graph == null && !sawAnyCachedNote) return@withContext null
+
+        if (graph != null && matchedById.size < MAX_NOTE_SEARCH_RESULTS) {
+            for (node in graph.notes) {
+                if (matchedById.size >= MAX_NOTE_SEARCH_RESULTS) break
+                if (node.id !in matchedById && (
+                        node.title.lowercase().contains(needle) ||
+                            node.path.lowercase().contains(needle) ||
+                            node.tags.any { it.lowercase().contains(needle) }
+                    )
+                ) {
+                    matchedById[node.id] = NoteSummary(id = node.id, title = node.title, path = node.path)
+                }
             }
         }
-        return matchedById.values.toList()
+        matchedById.values.toList()
     }
 
     override suspend fun getModels(serverKey: String): ModelPickerState? = safeRead {
@@ -598,6 +636,8 @@ class RoomOfflineCacheStore(
     companion object {
         // Keep individual cached rows safely below Android's 2 MB SQLite CursorWindow limit.
         internal const val MAX_CACHED_ROW_BYTES = 1_500_000
+        internal const val NOTE_SEARCH_PAGE_SIZE = 25
+        internal const val MAX_NOTE_SEARCH_RESULTS = 100
         private const val SNAPSHOT_COURSES = "courses_list"
         private const val SNAPSHOT_SESSIONS = "sessions_list"
         private const val SNAPSHOT_DUE_REVIEWS = "due_reviews"

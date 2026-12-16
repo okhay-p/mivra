@@ -180,8 +180,16 @@ interface MivraCacheDao {
     @Query("SELECT * FROM notes WHERE serverKey = :serverKey AND noteId = :noteId LIMIT 1")
     suspend fun getNote(serverKey: String, noteId: String): CachedNoteEntity?
 
-    @Query("SELECT * FROM notes WHERE serverKey = :serverKey AND importId = :importId ORDER BY title ASC")
-    suspend fun listNotesForImport(serverKey: String, importId: String): List<CachedNoteEntity>
+    @Query(
+        "SELECT * FROM notes WHERE serverKey = :serverKey AND importId = :importId " +
+            "ORDER BY title ASC, noteId ASC LIMIT :limit OFFSET :offset",
+    )
+    suspend fun listNotesForImportPage(
+        serverKey: String,
+        importId: String,
+        limit: Int,
+        offset: Int,
+    ): List<CachedNoteEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertNote(entity: CachedNoteEntity)
