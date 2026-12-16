@@ -1,5 +1,9 @@
 package com.okhayp.mivra.ui.review
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +29,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Flip
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Style
@@ -47,28 +52,42 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.okhayp.mivra.data.ConceptMastery
+import com.okhayp.mivra.data.DueFlashcardDeck
 import com.okhayp.mivra.data.DueReviewItem
 import com.okhayp.mivra.data.PrerequisiteRecommendation
 import com.okhayp.mivra.data.SessionSummary
 import com.okhayp.mivra.data.cache.ReachabilityState
+import com.okhayp.mivra.notifications.ReviewNotificationManager
+import com.okhayp.mivra.notifications.ReviewNotificationPreferences
+import com.okhayp.mivra.notifications.ReviewNotificationScheduler
+import com.okhayp.mivra.notifications.ReviewReminderSettings
+import com.okhayp.mivra.protocol.Flashcard
+import com.okhayp.mivra.protocol.FlashcardDeckArtifactView
+import com.okhayp.mivra.protocol.FlashcardDeckSpec
+import com.okhayp.mivra.ui.artifacts.FlashcardDeckArtifact
 import com.okhayp.mivra.ui.common.OfflineStatusBanner
 import com.okhayp.mivra.ui.courses.CoursesErrorBanner
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
+import kotlinx.coroutines.launch
 
 private const val MAX_BATCH_CONCEPTS = 5
 
@@ -170,6 +189,7 @@ fun ReviewScreen(
                         item(key = "review-hero") {
                             ReviewHeroCard(
                                 totalDue = queue.total,
+                                dueFlashcardCount = state.dueFlashcards.dueCount,
                                 isBusy = state.startingActionKey != null,
                                 isStartingBatch = state.startingActionKey == "batch",
                                 isOffline = isOffline,
@@ -182,6 +202,43 @@ fun ReviewScreen(
                                     )
                                 },
                             )
+                        }
+
+                        if (state.dueFlashcards.decks.isNotEmpty()) {
+                            item(key = "due-flashcards-heading") {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Due flashcards (${state.dueFlashcards.dueCount})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                    Text(
+                                        text = "Self-rated flashcard decks due for practice — kept separate from your graded mastery queue.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            items(
+                                items = state.dueFlashcards.decks,
+                                key = { "due-deck-${it.artifactId}" },
+                            ) { deck ->
+                                DueFlashcardDeckSection(
+                                    deck = deck,
+                                    schedules = state.flashcardSchedules[deck.artifactId].orEmpty(),
+                                    ratingInFlightCardIds = state.ratingInFlightCardKeys
+                                        .filter { it.startsWith("${deck.artifactId}:") }
+                                        .map { it.substringAfter(':') }
+                                        .toSet(),
+                                    isOffline = isOffline,
+                                    onRateCard = { cardId, rating, onSuccess ->
+                                        viewModel.rateDueFlashcard(deck.artifactId, cardId, rating, onSuccess)
+                                    },
+                                )
+                            }
+                        }
+
+                        item(key = "review-reminders") {
+                            ReviewRemindersCard()
                         }
 
                         if (queue.items.isNotEmpty()) {
@@ -319,6 +376,7 @@ fun ReviewScreen(
 @Composable
 private fun ReviewHeroCard(
     totalDue: Int,
+    dueFlashcardCount: Int,
     isBusy: Boolean,
     isStartingBatch: Boolean,
     isOffline: Boolean,
@@ -353,7 +411,7 @@ private fun ReviewHeroCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (totalDue == 0) {
+                if (totalDue == 0 && dueFlashcardCount == 0) {
                     Icon(
                         imageVector = Icons.Outlined.CheckCircle,
                         contentDescription = null,
@@ -361,19 +419,24 @@ private fun ReviewHeroCard(
                     )
                 }
                 Text(
-                    text = when (totalDue) {
-                        0 -> "You're all caught up"
-                        1 -> "1 concept is ready for a fresh check"
+                    text = when {
+                        totalDue == 0 && dueFlashcardCount > 0 ->
+                            "$dueFlashcardCount ${if (dueFlashcardCount == 1) "flashcard is" else "flashcards are"} due for review"
+                        totalDue == 0 -> "You're all caught up"
+                        totalDue == 1 -> "1 concept is ready for a fresh check"
                         else -> "$totalDue concepts are ready for a fresh check"
                     },
                     style = MaterialTheme.typography.titleLarge,
                 )
             }
             Text(
-                text = if (totalDue == 0) {
-                    "Nothing is due right now. Concepts return here when an answer was missed or unsure, or when a spaced retention check comes due."
-                } else {
-                    "A short tutor session of fresh checks on $covered. One right answer clears an item."
+                text = when {
+                    totalDue == 0 && dueFlashcardCount > 0 ->
+                        "No graded concept checks are due right now, but your self-rated flashcards below are ready to practice."
+                    totalDue == 0 ->
+                        "Nothing is due right now. Concepts return here when an answer was missed or unsure, or when a spaced retention check comes due."
+                    else ->
+                        "A short tutor session of fresh checks on $covered. One right answer clears an item."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -719,6 +782,177 @@ private fun ConceptRecallFlashcardDeck(
                         contentDescription = "Next concept card",
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DueFlashcardDeckSection(
+    deck: DueFlashcardDeck,
+    schedules: Map<String, com.okhayp.mivra.data.FlashcardSchedule>,
+    ratingInFlightCardIds: Set<String>,
+    isOffline: Boolean,
+    onRateCard: (cardId: String, rating: String, onSuccess: () -> Unit) -> Unit,
+) {
+    val artifactView = remember(deck) {
+        FlashcardDeckArtifactView(
+            id = deck.artifactId,
+            createdAt = "",
+            spec = FlashcardDeckSpec(
+                title = deck.title,
+                cards = deck.cards.map { c ->
+                    Flashcard(id = c.id, front = c.front, back = c.back, concept = c.concept)
+                },
+            ),
+        )
+    }
+    FlashcardDeckArtifact(
+        artifact = artifactView,
+        schedules = schedules,
+        ratingInFlightCardIds = ratingInFlightCardIds,
+        readOnly = isOffline,
+        onRateCard = onRateCard,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ReviewRemindersCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember(context) { ReviewNotificationPreferences(context) }
+    val settings by prefs.settings.collectAsStateWithLifecycle(initialValue = ReviewReminderSettings())
+    var permissionDeniedNote by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        ReviewNotificationManager.cancelDueReviewNotification(context)
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            permissionDeniedNote = false
+            scope.launch {
+                prefs.setEnabled(true)
+                ReviewNotificationScheduler.syncSchedule(
+                    context = context,
+                    enabled = true,
+                    intervalHours = settings.intervalHours,
+                )
+            }
+        } else {
+            permissionDeniedNote = true
+        }
+    }
+
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.NotificationsActive,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column {
+                        Text(
+                            text = "Due review reminders",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            text = if (settings.enabled) {
+                                "Checks every ${settings.intervalHours}h when online"
+                            } else {
+                                "Local notifications when flashcards or reviews are due"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Switch(
+                    checked = settings.enabled,
+                    onCheckedChange = { enable ->
+                        if (enable) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !ReviewNotificationManager.hasNotificationPermission(context)
+                            ) {
+                                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                permissionDeniedNote = false
+                                scope.launch {
+                                    prefs.setEnabled(true)
+                                    ReviewNotificationScheduler.syncSchedule(
+                                        context = context,
+                                        enabled = true,
+                                        intervalHours = settings.intervalHours,
+                                    )
+                                }
+                            }
+                        } else {
+                            permissionDeniedNote = false
+                            scope.launch {
+                                prefs.setEnabled(false)
+                                ReviewNotificationScheduler.syncSchedule(
+                                    context = context,
+                                    enabled = false,
+                                    intervalHours = settings.intervalHours,
+                                )
+                            }
+                        }
+                    },
+                )
+            }
+
+            if (settings.enabled) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for (hours in listOf(6, 12, 24)) {
+                        FilterChip(
+                            selected = settings.intervalHours == hours,
+                            onClick = {
+                                scope.launch {
+                                    prefs.setIntervalHours(hours)
+                                    ReviewNotificationScheduler.syncSchedule(
+                                        context = context,
+                                        enabled = true,
+                                        intervalHours = hours,
+                                    )
+                                }
+                            },
+                            label = { Text("Every ${hours}h") },
+                        )
+                    }
+                }
+            }
+
+            if (permissionDeniedNote) {
+                Text(
+                    text = "Notification permission was denied. Enable notifications for Mivra in Android Settings to receive review reminders.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
         }
     }

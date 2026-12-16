@@ -43,6 +43,7 @@ class MivraNavigationSaverTest {
                 focusSectionId = null,
             ),
             MivraDestination.NoteDetail(noteId = "note-9", title = "Cauchy Sequences"),
+            MivraDestination.Roadmap(roadmapId = "rm-1", title = "Systems", returnTab = MivraTopLevelTab.Sessions),
             MivraDestination.ServerSettings(returnTab = MivraTopLevelTab.Review),
             MivraDestination.Chat(session = chatSession, returnTab = MivraTopLevelTab.Review),
         )

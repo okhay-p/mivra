@@ -7,6 +7,7 @@ import com.okhayp.mivra.data.CourseLessonTopicRow
 import com.okhayp.mivra.data.CourseLessonsView
 import com.okhayp.mivra.data.CourseSummaryView
 import com.okhayp.mivra.data.CourseView
+import com.okhayp.mivra.data.DueFlashcardsSummary
 import com.okhayp.mivra.data.DueReviewItem
 import com.okhayp.mivra.data.DueReviewQueue
 import com.okhayp.mivra.data.FlashcardDeckSchedule
@@ -23,10 +24,13 @@ import com.okhayp.mivra.data.ModelPickerState
 import com.okhayp.mivra.data.ModelSelection
 import com.okhayp.mivra.data.NoteGraph
 import com.okhayp.mivra.data.NoteGraphNote
+import com.okhayp.mivra.data.NoteGraphView
 import com.okhayp.mivra.data.NoteSummary
 import com.okhayp.mivra.data.NoteView
+import com.okhayp.mivra.data.RoadmapView
 import com.okhayp.mivra.data.ServerConnection
 import com.okhayp.mivra.data.SessionSummary
+import com.okhayp.mivra.data.SourceView
 import com.okhayp.mivra.data.StartDrillResponse
 import com.okhayp.mivra.data.StartReviewResponse
 import com.okhayp.mivra.data.SyllabusTopic
@@ -329,6 +333,35 @@ class CachingMivraClientTest {
         } finally {
             Dispatchers.resetMain()
         }
+    }
+
+    @Test
+    fun `delegates v2 roadmap, graph, due flashcards online and blocks share writes offline`() = runTest {
+        val remote = FakeRemoteClient()
+        val cache = InMemoryOfflineCacheStore()
+        var offline = false
+        val client = CachingMivraClient(
+            chatDelegate = remote,
+            learningDelegate = remote,
+            cache = cache,
+            isOffline = { offline },
+        )
+        val conn = ServerConnection(url = "https://mivra.example.com", token = "secret")
+
+        assertTrue(client.getRoadmap(conn, "rm-1") is ApiResult.Success<*>)
+        assertTrue(client.getConceptGraphView(conn) is ApiResult.Success<*>)
+        assertTrue(client.getImportGraphView(conn, "imp1") is ApiResult.Success<*>)
+        assertTrue(client.getDueFlashcards(conn) is ApiResult.Success<*>)
+        assertTrue(client.createTextSource(conn, "Title", "Some content over twenty chars") is ApiResult.Success<*>)
+        assertTrue(client.uploadSourceFile(conn, "doc.pdf", "application/pdf", "%PDF".toByteArray()) is ApiResult.Success<*>)
+
+        offline = true
+        val offlineText = client.createTextSource(conn, "Title", "Some content over twenty chars")
+        assertTrue(offlineText is ApiResult.Failure && offlineText.message.contains("Offline"))
+        val offlineFile = client.uploadSourceFile(conn, "doc.pdf", "application/pdf", "%PDF".toByteArray())
+        assertTrue(offlineFile is ApiResult.Failure && offlineFile.message.contains("Offline"))
+        val offlineRoadmap = client.getRoadmap(conn, "rm-1")
+        assertTrue(offlineRoadmap is ApiResult.Failure && offlineRoadmap.message.contains("Offline"))
     }
 }
 
@@ -709,4 +742,50 @@ internal class FakeRemoteClient : MivraChatClient, MivraLearningClient {
             )
         }
     }
+
+    override suspend fun getDueFlashcards(connection: ServerConnection) = guarded {
+        DueFlashcardsSummary(dueCount = 2)
+    }
+
+    override suspend fun getImportGraphView(
+        connection: ServerConnection,
+        importId: String,
+        mode: String,
+        focus: String?,
+        depth: Int,
+        tag: String?,
+        folder: String?,
+    ) = guarded { NoteGraphView() }
+
+    override suspend fun getConceptGraphView(
+        connection: ServerConnection,
+        mode: String,
+        focus: String?,
+        depth: Int,
+    ) = guarded { NoteGraphView() }
+
+    override suspend fun getRoadmap(connection: ServerConnection, roadmapId: String) = guarded {
+        RoadmapView(id = roadmapId, sessionId = "s1", title = "Roadmap", goal = "Goal")
+    }
+
+    override suspend fun getSessionRoadmap(connection: ServerConnection, sessionId: String) = guarded {
+        RoadmapView(id = "rm1", sessionId = sessionId, title = "Roadmap", goal = "Goal")
+    }
+
+    override suspend fun listSources(connection: ServerConnection) = guarded { emptyList<SourceView>() }
+
+    override suspend fun createTextSource(
+        connection: ServerConnection,
+        title: String?,
+        content: String,
+        kind: String,
+        sessionId: String?,
+    ) = guarded { SourceView(id = "src1", filename = title ?: "shared.txt", kind = kind) }
+
+    override suspend fun uploadSourceFile(
+        connection: ServerConnection,
+        filename: String,
+        mimeType: String,
+        bytes: ByteArray,
+    ) = guarded { SourceView(id = "src2", filename = filename, kind = "pdf", byteSize = bytes.size) }
 }

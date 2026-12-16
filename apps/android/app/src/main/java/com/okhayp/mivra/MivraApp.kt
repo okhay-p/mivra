@@ -66,8 +66,13 @@ import com.okhayp.mivra.ui.pairing.PairingScreen
 import com.okhayp.mivra.ui.pairing.PairingViewModel
 import com.okhayp.mivra.ui.review.ReviewScreen
 import com.okhayp.mivra.ui.review.ReviewViewModel
+import com.okhayp.mivra.ui.roadmap.RoadmapScreen
+import com.okhayp.mivra.ui.roadmap.RoadmapViewModel
 import com.okhayp.mivra.ui.sessions.SessionsScreen
 import com.okhayp.mivra.ui.sessions.SessionsViewModel
+import com.okhayp.mivra.ui.share.IncomingShare
+import com.okhayp.mivra.ui.share.ShareTargetViewModel
+import com.okhayp.mivra.ui.share.ShareToSourcesDialog
 import com.okhayp.mivra.ui.theme.MivraTheme
 import java.security.MessageDigest
 
@@ -144,6 +149,12 @@ internal sealed interface MivraDestination {
         val returnTab: MivraTopLevelTab = MivraTopLevelTab.Sessions,
     ) : MivraDestination
 
+    data class Roadmap(
+        val roadmapId: String,
+        val title: String,
+        val returnTab: MivraTopLevelTab = MivraTopLevelTab.Courses,
+    ) : MivraDestination
+
     data class ServerSettings(
         val returnTab: MivraTopLevelTab = MivraTopLevelTab.Courses,
     ) : MivraDestination
@@ -173,6 +184,7 @@ internal val MivraDestinationSaver: Saver<MivraDestination, Any> = listSaver(
                 dest.focusSectionId.orEmpty(),
             )
             is MivraDestination.NoteDetail -> listOf("note", dest.noteId, dest.title)
+            is MivraDestination.Roadmap -> listOf("roadmap", dest.roadmapId, dest.title, dest.returnTab.key)
             is MivraDestination.ServerSettings -> listOf("settings", dest.returnTab.key)
             is MivraDestination.Chat -> listOf(
                 "chat",
@@ -214,6 +226,15 @@ internal val MivraDestinationSaver: Saver<MivraDestination, Any> = listSaver(
             } else {
                 MivraDestination.Notes
             }
+            "roadmap" -> if (saved.size >= 3) {
+                MivraDestination.Roadmap(
+                    roadmapId = saved[1],
+                    title = saved[2],
+                    returnTab = MivraTopLevelTab.fromKey(saved.getOrNull(3)),
+                )
+            } else {
+                MivraDestination.Courses
+            }
             "settings" -> MivraDestination.ServerSettings(
                 returnTab = MivraTopLevelTab.fromKey(saved.getOrNull(1)),
             )
@@ -254,7 +275,12 @@ private val ADAPTIVE_RAIL_MIN_WIDTH = 600.dp
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun MivraApp() {
+fun MivraApp(
+    incomingShareEvent: Pair<Long, IncomingShare>? = null,
+    onConsumedShareEvent: () -> Unit = {},
+    requestedOpenTab: String? = null,
+    onConsumedOpenTab: () -> Unit = {},
+) {
     MivraTheme {
         val context = LocalContext.current
         val app = context.applicationContext as MivraApplication
@@ -288,6 +314,8 @@ fun MivraApp() {
         val reviewFactory = remember(cachingApiClient) { ReviewViewModel.Factory(cachingApiClient) }
         val notesMemoryFactory = remember(cachingApiClient) { NotesMemoryViewModel.Factory(cachingApiClient) }
         val noteDetailFactory = remember(cachingApiClient) { NoteDetailViewModel.Factory(cachingApiClient) }
+        val roadmapFactory = remember(cachingApiClient) { RoadmapViewModel.Factory(cachingApiClient) }
+        val shareTargetFactory = remember(cachingApiClient) { ShareTargetViewModel.Factory(cachingApiClient) }
 
         val pairingViewModel: PairingViewModel = viewModel(factory = pairingFactory)
         val sessionsViewModel: SessionsViewModel = viewModel(factory = sessionsFactory)
@@ -298,6 +326,14 @@ fun MivraApp() {
         val reviewViewModel: ReviewViewModel = viewModel(factory = reviewFactory)
         val notesMemoryViewModel: NotesMemoryViewModel = viewModel(factory = notesMemoryFactory)
         val noteDetailViewModel: NoteDetailViewModel = viewModel(factory = noteDetailFactory)
+        val roadmapViewModel: RoadmapViewModel = viewModel(factory = roadmapFactory)
+        val shareTargetViewModel: ShareTargetViewModel = viewModel(factory = shareTargetFactory)
+
+        LaunchedEffect(incomingShareEvent?.first) {
+            val event = incomingShareEvent ?: return@LaunchedEffect
+            shareTargetViewModel.receiveShare(event.second, context.contentResolver)
+            onConsumedShareEvent()
+        }
 
         val pairingState by pairingViewModel.uiState.collectAsStateWithLifecycle()
         val reviewState by reviewViewModel.uiState.collectAsStateWithLifecycle()
@@ -325,6 +361,7 @@ fun MivraApp() {
                 reviewViewModel.clearConnection()
                 notesMemoryViewModel.clearConnection()
                 noteDetailViewModel.clearConnection()
+                roadmapViewModel.clearConnection()
             } else {
                 val connectionChanged = lastConnectionKey != null && lastConnectionKey != connectionKey
                 lastConnectionKey = connectionKey
@@ -333,6 +370,7 @@ fun MivraApp() {
                     courseOverviewViewModel.clearConnection()
                     lessonReaderViewModel.clearConnection()
                     noteDetailViewModel.clearConnection()
+                    roadmapViewModel.clearConnection()
                 }
                 chatViewModel.syncConnection(connection)
                 sessionsViewModel.bindConnection(connection)
@@ -367,8 +405,24 @@ fun MivraApp() {
                             noteDetailViewModel.openNote(connection, currentDest.noteId, currentDest.title)
                         }
                     }
+                    is MivraDestination.Roadmap -> {
+                        if (roadmapViewModel.uiState.value.roadmapId != currentDest.roadmapId) {
+                            roadmapViewModel.openRoadmap(connection, currentDest.roadmapId, currentDest.title)
+                        }
+                    }
                     else -> Unit
                 }
+            }
+        }
+
+        LaunchedEffect(requestedOpenTab, connectionKey) {
+            if (requestedOpenTab != null && connection != null) {
+                val targetTab = MivraTopLevelTab.fromKey(requestedOpenTab)
+                destination = targetTab.toDestination()
+                if (targetTab == MivraTopLevelTab.Review) {
+                    reviewViewModel.refresh()
+                }
+                onConsumedOpenTab()
             }
         }
 
@@ -388,7 +442,7 @@ fun MivraApp() {
                 if (topLevelTab != null) {
                     AdaptiveTopLevelScaffold(
                         selectedTab = topLevelTab,
-                        dueReviewCount = reviewState.queue.total,
+                        dueReviewCount = reviewState.queue.total + reviewState.dueFlashcards.dueCount,
                         onSelectTab = { tab ->
                             destination = tab.toDestination()
                             when (tab) {
@@ -430,6 +484,14 @@ fun MivraApp() {
                                     },
                                     onOpenServerSettings = {
                                         destination = MivraDestination.ServerSettings(MivraTopLevelTab.Sessions)
+                                    },
+                                    onOpenRoadmap = { roadmapId, title ->
+                                        roadmapViewModel.openRoadmap(connection, roadmapId, title)
+                                        destination = MivraDestination.Roadmap(
+                                            roadmapId = roadmapId,
+                                            title = title,
+                                            returnTab = MivraTopLevelTab.Sessions,
+                                        )
                                     },
                                     reachability = reachabilityState,
                                     onRetryReachability = reachabilityMonitor::checkNow,
@@ -508,6 +570,14 @@ fun MivraApp() {
                                         returnTab = MivraTopLevelTab.Courses,
                                     )
                                 },
+                                onOpenRoadmap = { roadmapId, title ->
+                                    roadmapViewModel.openRoadmap(connection, roadmapId, title)
+                                    destination = MivraDestination.Roadmap(
+                                        roadmapId = roadmapId,
+                                        title = title,
+                                        returnTab = MivraTopLevelTab.Courses,
+                                    )
+                                },
                                 reachability = reachabilityState,
                                 onRetryReachability = reachabilityMonitor::checkNow,
                             )
@@ -574,6 +644,29 @@ fun MivraApp() {
                                 onRetryReachability = reachabilityMonitor::checkNow,
                             )
                         }
+                        is MivraDestination.Roadmap -> {
+                            BackHandler {
+                                destination = dest.returnTab.toDestination()
+                            }
+                            RoadmapScreen(
+                                viewModel = roadmapViewModel,
+                                onNavigateBack = { destination = dest.returnTab.toDestination() },
+                                onOpenCourse = { course ->
+                                    courseOverviewViewModel.openCourse(connection, course.id, course.title)
+                                    destination = MivraDestination.CourseOverview(
+                                        courseId = course.id,
+                                        title = course.title,
+                                    )
+                                },
+                                onOpenRoadmapChat = { session ->
+                                    chatViewModel.openSession(connection, session)
+                                    destination = MivraDestination.Chat(
+                                        session = session,
+                                        returnTab = dest.returnTab,
+                                    )
+                                },
+                            )
+                        }
                         is MivraDestination.ServerSettings -> {
                             BackHandler {
                                 destination = dest.returnTab.toDestination()
@@ -588,6 +681,12 @@ fun MivraApp() {
                 }
             }
         }
+
+        ShareToSourcesDialog(
+            viewModel = shareTargetViewModel,
+            connection = connection,
+            isOffline = reachabilityState.isOffline,
+        )
     }
 }
 

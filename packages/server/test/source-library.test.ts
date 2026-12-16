@@ -311,4 +311,88 @@ describe("migration 0027 backfill", () => {
       rmSync(`${dbPath}-shm`, { force: true });
     }
   });
+
+  it("uploads a PDF directly to the Source Library without a session via POST /api/sources", async () => {
+    const { app, db } = setup();
+    const form = new FormData();
+    form.append("file", new Blob([makePdf([["Dijkstra finds shortest paths in graphs with non-negative weights."]]) as BlobPart]), "shortest-paths.pdf");
+    const res = await app.request("/api/sources", { method: "POST", headers: auth, body: form });
+    expect(res.status).toBe(201);
+    const created = (await res.json()) as { id: string; filename: string; kind: string; attachmentCount: number };
+    expect(created).toMatchObject({ filename: "shortest-paths.pdf", kind: "pdf", attachmentCount: 0 });
+
+    const listed = (await (await app.request("/api/sources", { headers: auth })).json()) as { id: string; filename: string }[];
+    expect(listed.some((s) => s.id === created.id && s.filename === "shortest-paths.pdf")).toBe(true);
+    expect(ftsCount(db, '"dijkstra"')).toBe(1);
+  });
+
+  it("accepts formatted short-link Markdown sources via POST /api/sources/text", async () => {
+    const { app } = setup();
+    const res = await app.request("/api/sources/text", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        title: "example.org",
+        content: "# example.org\n\nhttps://example.org",
+        kind: "markdown",
+      }),
+    });
+    expect(res.status).toBe(201);
+    const created = (await res.json()) as { filename: string; kind: string };
+    expect(created).toMatchObject({ filename: "example.org", kind: "markdown" });
+  });
+
+  it("counts overdue flashcards via GET /api/flashcards/due independently of graded review queue", async () => {
+    const { app, db, newSession } = setup();
+    const sessionId = await newSession();
+    const store = createSessionStore(db);
+    const runId = store.startRun(store.findSession(sessionId)!, { id: "u1", role: "user", parts: [{ type: "text", text: "cards" }] });
+    const artifact = store.createArtifact({
+      sessionId,
+      runId,
+      toolCallId: "tc-fc-1",
+      kind: "flashcard_deck",
+      version: 1,
+      spec: {
+        title: "Graphs",
+        cards: [
+          { id: "c1", front: "BFS", back: "Queue" },
+          { id: "c2", front: "DFS", back: "Stack" },
+        ],
+      },
+    });
+    store.finishRun(runId, sessionId, "completed");
+    const before = (await (await app.request("/api/flashcards/due", { headers: auth })).json()) as { dueCount: number };
+    expect(before.dueCount).toBe(0);
+
+    const rateAgain = await app.request(`/api/artifacts/${artifact.id}/flashcards/c1/ratings`, {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ rating: "again" }),
+    });
+    expect(rateAgain.status).toBe(201);
+    const rateGood = await app.request(`/api/artifacts/${artifact.id}/flashcards/c2/ratings`, {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ rating: "good" }),
+    });
+    expect(rateGood.status).toBe(201);
+
+    const after = (await (await app.request("/api/flashcards/due", { headers: auth })).json()) as {
+      dueCount: number;
+      decks: { artifactId: string; title: string; dueCount: number; cards: { id: string; front: string; back: string }[] }[];
+    };
+    expect(after.dueCount).toBe(1);
+    expect(after.decks).toMatchObject([
+      {
+        artifactId: artifact.id,
+        title: "Graphs",
+        dueCount: 1,
+        cards: [{ id: "c1", front: "BFS", back: "Queue" }],
+      },
+    ]);
+
+    const reviewDue = (await (await app.request("/api/review/due", { headers: auth })).json()) as { total: number };
+    expect(reviewDue.total).toBe(0);
+  });
 });

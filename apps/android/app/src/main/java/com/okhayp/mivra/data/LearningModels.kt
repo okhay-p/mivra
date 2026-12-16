@@ -306,6 +306,31 @@ data class FlashcardDeckSchedule(
     val cards: List<FlashcardSchedule> = emptyList(),
 )
 
+@Serializable
+data class DueFlashcardItem(
+    val id: String,
+    val front: String,
+    val back: String,
+    val concept: String? = null,
+    val dueAt: String = "",
+)
+
+@Serializable
+data class DueFlashcardDeck(
+    val artifactId: String,
+    val sessionId: String,
+    val title: String,
+    val dueCount: Int = 0,
+    val cards: List<DueFlashcardItem> = emptyList(),
+)
+
+@Serializable
+data class DueFlashcardsSummary(
+    val dueCount: Int = 0,
+    val asOf: String = "",
+    val decks: List<DueFlashcardDeck> = emptyList(),
+)
+
 // ---------------------------------------------------------------------------
 // Notes & Memory Summary (ADR-009, ADR-014)
 // ---------------------------------------------------------------------------
@@ -435,6 +460,149 @@ data class NoteView(
 )
 
 // ---------------------------------------------------------------------------
+// Roadmaps (ADR-019)
+// ---------------------------------------------------------------------------
+
+@Serializable
+data class MasterySummary(
+    val status: String,
+    val attempts: Int = 0,
+    val correct: Int = 0,
+    val incorrect: Int = 0,
+    val unsure: Int = 0,
+    val modelJudged: Int = 0,
+    val modelApproved: Int = 0,
+)
+
+@Serializable
+data class RoadmapPlacementSummary(
+    val background: String,
+    val targetDepth: String,
+    val preferredLanguage: String? = null,
+    val notes: String? = null,
+    val date: String = "",
+)
+
+@Serializable
+data class RoadmapChangeView(
+    val version: Int,
+    val source: String,
+    val reason: String? = null,
+    val changedNodeKeys: List<String> = emptyList(),
+    val removedTitles: List<String> = emptyList(),
+    val canUndo: Boolean = false,
+    val createdAt: String = "",
+)
+
+@Serializable
+data class RoadmapEdge(
+    val fromNodeKey: String,
+    val toNodeKey: String,
+)
+
+@Serializable
+data class RoadmapNodeView(
+    val id: String,
+    val nodeKey: String,
+    val title: String,
+    val goal: String,
+    val suggestedKind: String = "lessons",
+    val conceptKeys: List<String> = emptyList(),
+    val conceptState: Map<String, MasterySummary> = emptyMap(),
+    val assertion: String? = null,
+    val status: String = "not_started",
+    val course: CourseSummaryView? = null,
+)
+
+@Serializable
+data class RoadmapView(
+    val id: String,
+    val sessionId: String,
+    val title: String,
+    val goal: String,
+    val status: String = "active",
+    val placementDepth: String = "quick",
+    val placementSummary: RoadmapPlacementSummary? = null,
+    val placementCompletedAt: String? = null,
+    val activeVersion: Int = 1,
+    val interviewMessageId: String? = null,
+    val change: RoadmapChangeView? = null,
+    val nodes: List<RoadmapNodeView> = emptyList(),
+    val edges: List<RoadmapEdge> = emptyList(),
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+// ---------------------------------------------------------------------------
+// Notes & Global Concept Graph View (ADR-014)
+// ---------------------------------------------------------------------------
+
+@Serializable
+data class NoteGraphViewNode(
+    val id: String,
+    val kind: String,
+    val label: String,
+    val path: String? = null,
+    val notes: Int? = null,
+    val hops: Int? = null,
+    val fromSessions: Boolean? = null,
+    val mastery: MasterySummary? = null,
+)
+
+@Serializable
+data class NoteGraphViewEdge(
+    val from: String,
+    val to: String,
+    val kind: String,
+    val fromSessions: Boolean? = null,
+)
+
+@Serializable
+data class NoteGraphTagFacet(
+    val name: String,
+    val notes: Int,
+)
+
+@Serializable
+data class NoteGraphFolderFacet(
+    val path: String,
+    val notes: Int,
+)
+
+@Serializable
+data class NoteGraphView(
+    val mode: String = "whole",
+    val focus: String? = null,
+    val depth: Int = 2,
+    val totalNotes: Int = 0,
+    val matchingNotes: Int = 0,
+    val totalConcepts: Int? = null,
+    val truncated: Boolean = false,
+    val nodes: List<NoteGraphViewNode> = emptyList(),
+    val edges: List<NoteGraphViewEdge> = emptyList(),
+    val tags: List<NoteGraphTagFacet> = emptyList(),
+    val folders: List<NoteGraphFolderFacet> = emptyList(),
+)
+
+// ---------------------------------------------------------------------------
+// Source Library (ADR-018, ADR-020 Share Sheet)
+// ---------------------------------------------------------------------------
+
+@Serializable
+data class SourceView(
+    val id: String,
+    val filename: String,
+    val kind: String,
+    val byteSize: Int = 0,
+    val textChars: Int = 0,
+    val pageCount: Int = 0,
+    val pagesWithText: Int = 0,
+    val status: String = "ready",
+    val attachmentCount: Int = 0,
+    val createdAt: String = "",
+)
+
+// ---------------------------------------------------------------------------
 // Learning API Client Interface
 // ---------------------------------------------------------------------------
 
@@ -455,6 +623,7 @@ interface MivraLearningClient {
     ): ApiResult<ArtifactView>
 
     suspend fun getDueReviews(connection: ServerConnection): ApiResult<DueReviewQueue>
+    suspend fun getDueFlashcards(connection: ServerConnection): ApiResult<DueFlashcardsSummary>
     suspend fun startReview(connection: ServerConnection, concepts: List<String>? = null): ApiResult<StartReviewResponse>
     suspend fun startDrill(connection: ServerConnection, prerequisite: String, concept: String): ApiResult<StartDrillResponse>
     suspend fun getFlashcardSchedule(connection: ServerConnection, artifactId: String): ApiResult<FlashcardDeckSchedule>
@@ -469,6 +638,42 @@ interface MivraLearningClient {
     suspend fun getMastery(connection: ServerConnection): ApiResult<MasteryRecord>
     suspend fun listImports(connection: ServerConnection): ApiResult<List<VaultImportView>>
     suspend fun getImportGraph(connection: ServerConnection, importId: String): ApiResult<NoteGraph>
+    suspend fun getImportGraphView(
+        connection: ServerConnection,
+        importId: String,
+        mode: String = "auto",
+        focus: String? = null,
+        depth: Int = 2,
+        tag: String? = null,
+        folder: String? = null,
+    ): ApiResult<NoteGraphView>
+
+    suspend fun getConceptGraphView(
+        connection: ServerConnection,
+        mode: String = "auto",
+        focus: String? = null,
+        depth: Int = 2,
+    ): ApiResult<NoteGraphView>
+
     suspend fun findImportNotes(connection: ServerConnection, importId: String, query: String): ApiResult<List<NoteSummary>>
     suspend fun getNote(connection: ServerConnection, noteId: String): ApiResult<NoteView>
+
+    suspend fun getRoadmap(connection: ServerConnection, roadmapId: String): ApiResult<RoadmapView>
+    suspend fun getSessionRoadmap(connection: ServerConnection, sessionId: String): ApiResult<RoadmapView>
+    suspend fun listSources(connection: ServerConnection): ApiResult<List<SourceView>>
+
+    suspend fun createTextSource(
+        connection: ServerConnection,
+        title: String?,
+        content: String,
+        kind: String = "text",
+        sessionId: String? = null,
+    ): ApiResult<SourceView>
+
+    suspend fun uploadSourceFile(
+        connection: ServerConnection,
+        filename: String,
+        mimeType: String,
+        bytes: ByteArray,
+    ): ApiResult<SourceView>
 }

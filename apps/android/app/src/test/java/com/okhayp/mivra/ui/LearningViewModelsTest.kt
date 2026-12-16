@@ -7,6 +7,9 @@ import com.okhayp.mivra.data.CourseLessonTopicRow
 import com.okhayp.mivra.data.CourseLessonsView
 import com.okhayp.mivra.data.CourseSummaryView
 import com.okhayp.mivra.data.CourseView
+import com.okhayp.mivra.data.DueFlashcardItem
+import com.okhayp.mivra.data.DueFlashcardDeck
+import com.okhayp.mivra.data.DueFlashcardsSummary
 import com.okhayp.mivra.data.DueReviewItem
 import com.okhayp.mivra.data.DueReviewQueue
 import com.okhayp.mivra.data.FlashcardDeckSchedule
@@ -22,11 +25,14 @@ import com.okhayp.mivra.data.MemoryView
 import com.okhayp.mivra.data.MivraLearningClient
 import com.okhayp.mivra.data.NoteGraph
 import com.okhayp.mivra.data.NoteGraphNote
+import com.okhayp.mivra.data.NoteGraphView
 import com.okhayp.mivra.data.NoteSummary
 import com.okhayp.mivra.data.NoteView
 import com.okhayp.mivra.data.PrerequisiteRecommendation
+import com.okhayp.mivra.data.RoadmapView
 import com.okhayp.mivra.data.ServerConnection
 import com.okhayp.mivra.data.SessionSummary
+import com.okhayp.mivra.data.SourceView
 import com.okhayp.mivra.data.StartDrillResponse
 import com.okhayp.mivra.data.StartReviewResponse
 import com.okhayp.mivra.data.SyllabusTopic
@@ -206,6 +212,99 @@ class LearningViewModelsTest {
         detailVm.openNote(connection, "n1", "Vectors")
         advanceUntilIdle()
         assertTrue(detailVm.uiState.value.note?.body?.contains("Updated after vault re-import") == true)
+    }
+
+    @Test
+    fun dueFlashcardSequentialRatingNeverSkipsNextCard() = runTest(testDispatcher) {
+        val fake = FakeLearningClient()
+        val remainingCards = mutableListOf(
+            DueFlashcardItem(id = "card-A", front = "Q A", back = "Ans A"),
+            DueFlashcardItem(id = "card-B", front = "Q B", back = "Ans B"),
+            DueFlashcardItem(id = "card-C", front = "Q C", back = "Ans C"),
+        )
+        fake.getDueFlashcardsOverride = {
+            val snapshot = remainingCards.toList()
+            ApiResult.Success(
+                DueFlashcardsSummary(
+                    dueCount = snapshot.size,
+                    asOf = "2026-12-16T00:00:00.000Z",
+                    decks = if (snapshot.isEmpty()) {
+                        emptyList()
+                    } else {
+                        listOf(
+                            DueFlashcardDeck(
+                                artifactId = "deck-1",
+                                sessionId = "s-1",
+                                title = "Calculus Recall",
+                                dueCount = snapshot.size,
+                                cards = snapshot,
+                            ),
+                        )
+                    },
+                ),
+            )
+        }
+        fake.rateFlashcardOverride = { _, cardId, rating ->
+            if (rating != "again") {
+                remainingCards.removeAll { it.id == cardId }
+            }
+            ApiResult.Success(
+                FlashcardSchedule(
+                    cardId = cardId,
+                    rating = rating,
+                    intervalDays = if (rating == "again") 0 else 3,
+                ),
+            )
+        }
+
+        val vm = ReviewViewModel(fake)
+        vm.bindConnection(connection)
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf("card-A", "card-B", "card-C"),
+            vm.uiState.value.dueFlashcards.decks.single().cards.map { it.id },
+        )
+
+        // Simulate pager at index 0 ("card-A"). Rating A "good" removes A from due list;
+        // onSuccess must NOT fire so the pager stays at index 0 (now "card-B") instead of
+        // advancing to index 1 ("card-C") and skipping "card-B".
+        var pagerIndex = 0
+        var onSuccessCalls = 0
+        vm.rateDueFlashcard("deck-1", "card-A", "good") {
+            onSuccessCalls += 1
+            pagerIndex += 1
+        }
+        advanceUntilIdle()
+
+        assertEquals(0, onSuccessCalls)
+        val afterA = vm.uiState.value.dueFlashcards.decks.single().cards.map { it.id }
+        assertEquals(listOf("card-B", "card-C"), afterA)
+        assertEquals("card-B", afterA[pagerIndex.coerceIn(0, afterA.lastIndex)])
+
+        // Rating B "again" keeps B in the due list; onSuccess MUST fire so the learner advances to C.
+        vm.rateDueFlashcard("deck-1", "card-B", "again") {
+            onSuccessCalls += 1
+            pagerIndex += 1
+        }
+        advanceUntilIdle()
+
+        assertEquals(1, onSuccessCalls)
+        val afterB = vm.uiState.value.dueFlashcards.decks.single().cards.map { it.id }
+        assertEquals(listOf("card-B", "card-C"), afterB)
+        assertEquals("card-C", afterB[pagerIndex.coerceIn(0, afterB.lastIndex)])
+
+        // Rating C "easy" removes C; onSuccess does not fire, and clamped index returns to B.
+        vm.rateDueFlashcard("deck-1", "card-C", "easy") {
+            onSuccessCalls += 1
+            pagerIndex += 1
+        }
+        advanceUntilIdle()
+
+        assertEquals(1, onSuccessCalls)
+        val afterC = vm.uiState.value.dueFlashcards.decks.single().cards.map { it.id }
+        assertEquals(listOf("card-B"), afterC)
+        assertEquals("card-B", afterC[pagerIndex.coerceIn(0, afterC.lastIndex)])
     }
 
     @Test
@@ -615,14 +714,20 @@ class LearningViewModelsTest {
             artifactId: String,
         ): ApiResult<FlashcardDeckSchedule> = ApiResult.Success(FlashcardDeckSchedule(artifactId = artifactId))
 
+        var getDueFlashcardsOverride: (suspend () -> ApiResult<DueFlashcardsSummary>)? = null
+        var rateFlashcardOverride: (suspend (String, String, String) -> ApiResult<FlashcardSchedule>)? = null
+
         override suspend fun rateFlashcard(
             connection: ServerConnection,
             artifactId: String,
             cardId: String,
             rating: String,
-        ): ApiResult<FlashcardSchedule> = ApiResult.Success(
-            FlashcardSchedule(cardId = cardId, rating = rating, intervalDays = 3),
-        )
+        ): ApiResult<FlashcardSchedule> {
+            rateFlashcardOverride?.let { return it(artifactId, cardId, rating) }
+            return ApiResult.Success(
+                FlashcardSchedule(cardId = cardId, rating = rating, intervalDays = 3),
+            )
+        }
 
         override suspend fun listMemories(connection: ServerConnection): ApiResult<List<MemoryView>> =
             ApiResult.Success(
@@ -672,5 +777,55 @@ class LearningViewModelsTest {
                     body = noteBody,
                 ),
             )
+
+        override suspend fun getDueFlashcards(connection: ServerConnection): ApiResult<DueFlashcardsSummary> {
+            getDueFlashcardsOverride?.let { return it() }
+            return ApiResult.Success(DueFlashcardsSummary(dueCount = 0))
+        }
+
+        override suspend fun getImportGraphView(
+            connection: ServerConnection,
+            importId: String,
+            mode: String,
+            focus: String?,
+            depth: Int,
+            tag: String?,
+            folder: String?,
+        ): ApiResult<NoteGraphView> = ApiResult.Success(NoteGraphView())
+
+        override suspend fun getConceptGraphView(
+            connection: ServerConnection,
+            mode: String,
+            focus: String?,
+            depth: Int,
+        ): ApiResult<NoteGraphView> = ApiResult.Success(NoteGraphView())
+
+        override suspend fun getRoadmap(connection: ServerConnection, roadmapId: String): ApiResult<RoadmapView> =
+            ApiResult.Success(RoadmapView(id = roadmapId, sessionId = "s-rm", title = "Roadmap", goal = "Goal"))
+
+        override suspend fun getSessionRoadmap(connection: ServerConnection, sessionId: String): ApiResult<RoadmapView> =
+            ApiResult.Success(RoadmapView(id = "rm-1", sessionId = sessionId, title = "Roadmap", goal = "Goal"))
+
+        override suspend fun listSources(connection: ServerConnection): ApiResult<List<SourceView>> =
+            ApiResult.Success(emptyList())
+
+        override suspend fun createTextSource(
+            connection: ServerConnection,
+            title: String?,
+            content: String,
+            kind: String,
+            sessionId: String?,
+        ): ApiResult<SourceView> = ApiResult.Success(
+            SourceView(id = "src-1", filename = title ?: "note.txt", kind = kind),
+        )
+
+        override suspend fun uploadSourceFile(
+            connection: ServerConnection,
+            filename: String,
+            mimeType: String,
+            bytes: ByteArray,
+        ): ApiResult<SourceView> = ApiResult.Success(
+            SourceView(id = "src-2", filename = filename, kind = "pdf", byteSize = bytes.size),
+        )
     }
 }

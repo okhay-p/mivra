@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
@@ -65,6 +66,7 @@ fun SessionsScreen(
     viewModel: SessionsViewModel,
     onOpenSession: (SessionSummary) -> Unit,
     onOpenServerSettings: () -> Unit,
+    onOpenRoadmap: (roadmapId: String, title: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
     reachability: ReachabilityState = ReachabilityState(),
     onRetryReachability: () -> Unit = {},
@@ -166,7 +168,6 @@ fun SessionsScreen(
                                     )
                                 }
                             }
-
                             if (state.sessions.isEmpty() && state.errorMessage == null) {
                                 item(key = "empty-state") {
                                     EmptySessionsCard(
@@ -183,6 +184,9 @@ fun SessionsScreen(
                                         session = session,
                                         isOffline = isOffline,
                                         onClick = { onOpenSession(session) },
+                                        onOpenRoadmap = session.roadmapId?.let { rmId ->
+                                            { onOpenRoadmap(rmId, session.title.ifBlank { "Roadmap" }) }
+                                        },
                                         onRename = { viewModel.requestRename(session) },
                                         onDelete = { viewModel.requestDelete(session) },
                                     )
@@ -219,6 +223,7 @@ private fun SessionRowCard(
     session: SessionSummary,
     isOffline: Boolean,
     onClick: () -> Unit,
+    onOpenRoadmap: (() -> Unit)?,
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -240,10 +245,10 @@ private fun SessionRowCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                imageVector = if (session.courseId != null) {
-                    Icons.Outlined.School
-                } else {
-                    Icons.AutoMirrored.Outlined.Chat
+                imageVector = when {
+                    session.courseId != null -> Icons.Outlined.School
+                    session.roadmapId != null -> Icons.Outlined.Route
+                    else -> Icons.AutoMirrored.Outlined.Chat
                 },
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
@@ -290,6 +295,16 @@ private fun SessionRowCard(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
                 ) {
+                    if (onOpenRoadmap != null) {
+                        DropdownMenuItem(
+                            text = { Text("View roadmap") },
+                            leadingIcon = { Icon(Icons.Outlined.Route, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenRoadmap()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(if (isOffline) "Rename (offline)" else "Rename") },
                         leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },

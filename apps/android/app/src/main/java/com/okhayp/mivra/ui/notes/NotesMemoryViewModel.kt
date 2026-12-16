@@ -8,6 +8,7 @@ import com.okhayp.mivra.data.MasteryRecord
 import com.okhayp.mivra.data.MemoryView
 import com.okhayp.mivra.data.MivraLearningClient
 import com.okhayp.mivra.data.NoteGraphNote
+import com.okhayp.mivra.data.NoteGraphView
 import com.okhayp.mivra.data.NoteSummary
 import com.okhayp.mivra.data.ServerConnection
 import com.okhayp.mivra.data.VaultImportView
@@ -20,9 +21,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+const val GRAPH_SCOPE_ALL_CONCEPTS = "__concepts"
+
 enum class NotesMemorySection(val label: String) {
     Memory("Memory"),
     Notes("Notes"),
+    Graph("Graph"),
 }
 
 enum class MemoryKindFilter(val label: String, val kindKey: String?) {
@@ -46,6 +50,9 @@ data class NotesMemoryUiState(
     val notes: List<NoteGraphNote> = emptyList(),
     val searchQuery: String = "",
     val searchResults: List<NoteSummary>? = null,
+    val graphScope: String = GRAPH_SCOPE_ALL_CONCEPTS,
+    val isLoadingGraph: Boolean = false,
+    val graphView: NoteGraphView? = null,
     val errorMessage: String? = null,
 ) {
     val filteredMemories: List<MemoryView>
@@ -67,6 +74,7 @@ class NotesMemoryViewModel(
     private var loadJob: Job? = null
     private var notesJob: Job? = null
     private var searchJob: Job? = null
+    private var graphJob: Job? = null
 
     fun bindConnection(connection: ServerConnection) {
         if (currentConnection == connection) return
@@ -77,6 +85,7 @@ class NotesMemoryViewModel(
             loadJob?.cancel()
             notesJob?.cancel()
             searchJob?.cancel()
+            graphJob?.cancel()
             _uiState.value = NotesMemoryUiState(isLoading = true)
         }
         loadOverview(isInitial = true)
@@ -90,6 +99,8 @@ class NotesMemoryViewModel(
         notesJob = null
         searchJob?.cancel()
         searchJob = null
+        graphJob?.cancel()
+        graphJob = null
         currentConnection = null
         _uiState.value = NotesMemoryUiState(isLoading = true)
     }
@@ -105,6 +116,51 @@ class NotesMemoryViewModel(
             val importId = _uiState.value.selectedImportId ?: _uiState.value.imports.firstOrNull()?.id
             if (importId != null && _uiState.value.notes.isEmpty() && !_uiState.value.isLoadingNotes) {
                 selectImport(importId)
+            }
+        } else if (section == NotesMemorySection.Graph) {
+            if (_uiState.value.graphView == null && !_uiState.value.isLoadingGraph) {
+                selectGraphScope(_uiState.value.graphScope)
+            }
+        }
+    }
+
+    fun selectGraphScope(scope: String) {
+        val conn = currentConnection ?: return
+        val expectedGen = connectionGeneration
+        graphJob?.cancel()
+        val switchingScope = _uiState.value.graphScope != scope
+        _uiState.update {
+            it.copy(
+                graphScope = scope,
+                isLoadingGraph = true,
+                graphView = if (switchingScope) null else it.graphView,
+                errorMessage = null,
+            )
+        }
+        graphJob = viewModelScope.launch {
+            val result = if (scope == GRAPH_SCOPE_ALL_CONCEPTS) {
+                apiClient.getConceptGraphView(conn)
+            } else {
+                apiClient.getImportGraphView(conn, scope)
+            }
+            if (expectedGen != connectionGeneration) return@launch
+            when (result) {
+                is ApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingGraph = false,
+                            graphView = result.data,
+                        )
+                    }
+                }
+                is ApiResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingGraph = false,
+                            errorMessage = result.message,
+                        )
+                    }
+                }
             }
         }
     }
@@ -228,6 +284,15 @@ class NotesMemoryViewModel(
 
             if (selectedId != null && (_uiState.value.selectedSection == NotesMemorySection.Notes || !isInitial)) {
                 selectImport(selectedId)
+            }
+            if (_uiState.value.selectedSection == NotesMemorySection.Graph) {
+                val activeScope = _uiState.value.graphScope
+                val validScope = if (activeScope == GRAPH_SCOPE_ALL_CONCEPTS || effectiveImports.any { it.id == activeScope }) {
+                    activeScope
+                } else {
+                    GRAPH_SCOPE_ALL_CONCEPTS
+                }
+                selectGraphScope(validScope)
             }
         }
     }

@@ -5,6 +5,7 @@ import com.okhayp.mivra.data.ChatStreamEvent
 import com.okhayp.mivra.data.CourseLessonsView
 import com.okhayp.mivra.data.CourseSummaryView
 import com.okhayp.mivra.data.CourseView
+import com.okhayp.mivra.data.DueFlashcardsSummary
 import com.okhayp.mivra.data.DueReviewQueue
 import com.okhayp.mivra.data.FlashcardDeckSchedule
 import com.okhayp.mivra.data.FlashcardSchedule
@@ -16,10 +17,13 @@ import com.okhayp.mivra.data.MivraLearningClient
 import com.okhayp.mivra.data.ModelPickerState
 import com.okhayp.mivra.data.ModelSelection
 import com.okhayp.mivra.data.NoteGraph
+import com.okhayp.mivra.data.NoteGraphView
 import com.okhayp.mivra.data.NoteSummary
 import com.okhayp.mivra.data.NoteView
+import com.okhayp.mivra.data.RoadmapView
 import com.okhayp.mivra.data.ServerConnection
 import com.okhayp.mivra.data.SessionSummary
+import com.okhayp.mivra.data.SourceView
 import com.okhayp.mivra.data.StartDrillResponse
 import com.okhayp.mivra.data.StartReviewResponse
 import com.okhayp.mivra.data.VaultImportView
@@ -528,6 +532,107 @@ class CachingMivraClient(
             writeCache = { cache.saveNote(key, it) },
             offlineMissMessage = "Offline — this note hasn't been cached on this device yet.",
         )
+    }
+
+    override suspend fun getDueFlashcards(
+        connection: ServerConnection,
+    ): ApiResult<DueFlashcardsSummary> = onlineOnlyRead(
+        offlineMessage = "Offline — reconnect to check due flashcards.",
+        fetch = { learningDelegate.getDueFlashcards(connection) },
+    )
+
+    override suspend fun getImportGraphView(
+        connection: ServerConnection,
+        importId: String,
+        mode: String,
+        focus: String?,
+        depth: Int,
+        tag: String?,
+        folder: String?,
+    ): ApiResult<NoteGraphView> = onlineOnlyRead(
+        offlineMessage = "Offline — reconnect to load the notes graph.",
+        fetch = { learningDelegate.getImportGraphView(connection, importId, mode, focus, depth, tag, folder) },
+    )
+
+    override suspend fun getConceptGraphView(
+        connection: ServerConnection,
+        mode: String,
+        focus: String?,
+        depth: Int,
+    ): ApiResult<NoteGraphView> = onlineOnlyRead(
+        offlineMessage = "Offline — reconnect to load the concept graph.",
+        fetch = { learningDelegate.getConceptGraphView(connection, mode, focus, depth) },
+    )
+
+    override suspend fun getRoadmap(
+        connection: ServerConnection,
+        roadmapId: String,
+    ): ApiResult<RoadmapView> = onlineOnlyRead(
+        offlineMessage = "Offline — reconnect to view this roadmap.",
+        fetch = { learningDelegate.getRoadmap(connection, roadmapId) },
+    )
+
+    override suspend fun getSessionRoadmap(
+        connection: ServerConnection,
+        sessionId: String,
+    ): ApiResult<RoadmapView> = onlineOnlyRead(
+        offlineMessage = "Offline — reconnect to view this roadmap.",
+        fetch = { learningDelegate.getSessionRoadmap(connection, sessionId) },
+    )
+
+    override suspend fun listSources(connection: ServerConnection): ApiResult<List<SourceView>> = onlineOnlyRead(
+        offlineMessage = "Offline — reconnect to browse the Source Library.",
+        fetch = { learningDelegate.listSources(connection) },
+    )
+
+    override suspend fun createTextSource(
+        connection: ServerConnection,
+        title: String?,
+        content: String,
+        kind: String,
+        sessionId: String?,
+    ): ApiResult<SourceView> {
+        if (isOffline()) return offlineWriteFailure("save shared text to Sources")
+        val result = learningDelegate.createTextSource(connection, title, content, kind, sessionId)
+        if (result is ApiResult.Success) {
+            onNetworkSuccess()
+        } else if (result.isTransportFailure()) {
+            onNetworkFailure()
+        }
+        return result
+    }
+
+    override suspend fun uploadSourceFile(
+        connection: ServerConnection,
+        filename: String,
+        mimeType: String,
+        bytes: ByteArray,
+    ): ApiResult<SourceView> {
+        if (isOffline()) return offlineWriteFailure("upload shared files to Sources")
+        val result = learningDelegate.uploadSourceFile(connection, filename, mimeType, bytes)
+        if (result is ApiResult.Success) {
+            onNetworkSuccess()
+        } else if (result.isTransportFailure()) {
+            onNetworkFailure()
+        }
+        return result
+    }
+
+    private suspend fun <T> onlineOnlyRead(
+        offlineMessage: String,
+        fetch: suspend () -> ApiResult<T>,
+    ): ApiResult<T> {
+        if (isOffline()) return ApiResult.Failure(offlineMessage)
+        return when (val result = fetch()) {
+            is ApiResult.Success -> {
+                onNetworkSuccess()
+                result
+            }
+            is ApiResult.Failure -> {
+                if (result.isTransportFailure()) onNetworkFailure()
+                result
+            }
+        }
     }
 
     // -----------------------------------------------------------------------

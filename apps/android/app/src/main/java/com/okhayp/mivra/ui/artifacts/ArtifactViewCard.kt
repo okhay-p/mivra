@@ -20,10 +20,9 @@ import com.okhayp.mivra.protocol.UnknownArtifactView
 import com.okhayp.mivra.protocol.WorkedStepsArtifactView
 
 /**
- * Unified native Material 3 renderer for every v1 Mivra [ArtifactView] kind (ADR-006, ADR-020).
+ * Unified native Material 3 renderer for every Mivra [ArtifactView] kind (ADR-006, ADR-020).
  *
- * v2-only canvas kinds (`graph`, `set_diagram`, `composition`) and unknown future artifact kinds
- * render [UnsupportedArtifactCard] for forward compatibility.
+ * Unknown future artifact kinds render [UnsupportedArtifactCard] for forward compatibility.
  */
 @Composable
 fun ArtifactViewCard(
@@ -122,23 +121,20 @@ fun ArtifactViewCard(
             )
         }
         is GraphArtifactView -> {
-            UnsupportedArtifactCard(
-                kind = artifact.kind,
-                title = artifact.spec.title,
+            GraphArtifact(
+                artifact = artifact,
                 modifier = modifier,
             )
         }
         is SetDiagramArtifactView -> {
-            UnsupportedArtifactCard(
-                kind = artifact.kind,
-                title = artifact.spec.title,
+            SetDiagramArtifact(
+                artifact = artifact,
                 modifier = modifier,
             )
         }
         is CompositionArtifactView -> {
-            UnsupportedArtifactCard(
-                kind = artifact.kind,
-                title = artifact.spec.title,
+            CompositionArtifact(
+                artifact = artifact,
                 modifier = modifier,
             )
         }

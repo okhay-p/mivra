@@ -31,6 +31,8 @@ import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -640,6 +642,13 @@ class MivraApiClient(
         return executeJson(request, DueReviewQueue.serializer())
     }
 
+    override suspend fun getDueFlashcards(connection: ServerConnection): ApiResult<DueFlashcardsSummary> {
+        val url = buildUrl(connection, "api", "flashcards", "due")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val request = authorizedRequest(url, connection.token).get().build()
+        return executeJson(request, DueFlashcardsSummary.serializer())
+    }
+
     override suspend fun startReview(
         connection: ServerConnection,
         concepts: List<String>?,
@@ -746,6 +755,112 @@ class MivraApiClient(
             ?: return ApiResult.Failure("Invalid server URL.")
         val request = authorizedRequest(url, connection.token).get().build()
         return executeJson(request, NoteView.serializer())
+    }
+
+    override suspend fun getImportGraphView(
+        connection: ServerConnection,
+        importId: String,
+        mode: String,
+        focus: String?,
+        depth: Int,
+        tag: String?,
+        folder: String?,
+    ): ApiResult<NoteGraphView> {
+        val baseUrl = buildUrl(connection, "api", "imports", importId, "graph", "view")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val url = baseUrl.newBuilder().apply {
+            addQueryParameter("mode", mode)
+            addQueryParameter("depth", depth.coerceIn(1, 3).toString())
+            if (!focus.isNullOrBlank()) addQueryParameter("focus", focus)
+            if (!tag.isNullOrBlank()) addQueryParameter("tag", tag)
+            if (!folder.isNullOrBlank()) addQueryParameter("folder", folder)
+        }.build()
+        val request = authorizedRequest(url, connection.token).get().build()
+        return executeJson(request, NoteGraphView.serializer())
+    }
+
+    override suspend fun getConceptGraphView(
+        connection: ServerConnection,
+        mode: String,
+        focus: String?,
+        depth: Int,
+    ): ApiResult<NoteGraphView> {
+        val baseUrl = buildUrl(connection, "api", "concepts", "graph", "view")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val url = baseUrl.newBuilder().apply {
+            addQueryParameter("mode", mode)
+            addQueryParameter("depth", depth.coerceIn(1, 3).toString())
+            if (!focus.isNullOrBlank()) addQueryParameter("focus", focus)
+        }.build()
+        val request = authorizedRequest(url, connection.token).get().build()
+        return executeJson(request, NoteGraphView.serializer())
+    }
+
+    override suspend fun getRoadmap(connection: ServerConnection, roadmapId: String): ApiResult<RoadmapView> {
+        val url = buildUrl(connection, "api", "roadmaps", roadmapId)
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val request = authorizedRequest(url, connection.token).get().build()
+        return executeJson(request, RoadmapView.serializer())
+    }
+
+    override suspend fun getSessionRoadmap(connection: ServerConnection, sessionId: String): ApiResult<RoadmapView> {
+        val url = buildUrl(connection, "api", "sessions", sessionId, "roadmap")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val request = authorizedRequest(url, connection.token).get().build()
+        return executeJson(request, RoadmapView.serializer())
+    }
+
+    override suspend fun listSources(connection: ServerConnection): ApiResult<List<SourceView>> {
+        val url = buildUrl(connection, "api", "sources")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val request = authorizedRequest(url, connection.token).get().build()
+        return executeJson(request, ListSerializer(SourceView.serializer()))
+    }
+
+    override suspend fun createTextSource(
+        connection: ServerConnection,
+        title: String?,
+        content: String,
+        kind: String,
+        sessionId: String?,
+    ): ApiResult<SourceView> {
+        val url = buildUrl(connection, "api", "sources", "text")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val bodyJson = buildJsonObject {
+            val trimmedTitle = title?.trim()
+            if (!trimmedTitle.isNullOrEmpty()) put("title", JsonPrimitive(trimmedTitle))
+            put("content", JsonPrimitive(content))
+            put("kind", JsonPrimitive(kind))
+            if (!sessionId.isNullOrBlank()) put("sessionId", JsonPrimitive(sessionId))
+        }.toString()
+        val request = authorizedRequest(url, connection.token)
+            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return executeJson(request, SourceView.serializer())
+    }
+
+    override suspend fun uploadSourceFile(
+        connection: ServerConnection,
+        filename: String,
+        mimeType: String,
+        bytes: ByteArray,
+    ): ApiResult<SourceView> {
+        val url = buildUrl(connection, "api", "sources")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val safeFilename = filename.ifBlank { "shared.pdf" }
+        val mediaType = mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
+        val multipart = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart(
+                name = "file",
+                filename = safeFilename,
+                body = bytes.toRequestBody(mediaType),
+            )
+            .build()
+        val request = authorizedRequest(url, connection.token)
+            .post(multipart)
+            .build()
+        return executeJson(request, SourceView.serializer(), client = longPollClient)
     }
 
     private fun buildUrl(connection: ServerConnection, vararg segments: String): HttpUrl? {

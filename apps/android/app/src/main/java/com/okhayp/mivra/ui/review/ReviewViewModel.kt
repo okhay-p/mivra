@@ -5,8 +5,10 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.okhayp.mivra.data.ApiResult
 import com.okhayp.mivra.data.ConceptMastery
+import com.okhayp.mivra.data.DueFlashcardsSummary
 import com.okhayp.mivra.data.DueReviewItem
 import com.okhayp.mivra.data.DueReviewQueue
+import com.okhayp.mivra.data.FlashcardSchedule
 import com.okhayp.mivra.data.MasteryRecord
 import com.okhayp.mivra.data.MivraLearningClient
 import com.okhayp.mivra.data.PrerequisiteRecommendation
@@ -32,6 +34,9 @@ data class ReviewUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val queue: DueReviewQueue = DueReviewQueue(),
+    val dueFlashcards: DueFlashcardsSummary = DueFlashcardsSummary(),
+    val flashcardSchedules: Map<String, Map<String, FlashcardSchedule>> = emptyMap(),
+    val ratingInFlightCardKeys: Set<String> = emptySet(),
     val masteryByConcept: Map<String, ConceptMastery> = emptyMap(),
     val filter: ReviewFilter = ReviewFilter.All,
     val isFlashcardMode: Boolean = false,
@@ -157,6 +162,60 @@ class ReviewViewModel(
         }
     }
 
+    fun rateDueFlashcard(
+        artifactId: String,
+        cardId: String,
+        rating: String,
+        onSuccess: () -> Unit = {},
+    ) {
+        val conn = currentConnection ?: return
+        val cardKey = "$artifactId:$cardId"
+        if (cardKey in _uiState.value.ratingInFlightCardKeys) return
+        val expectedGen = connectionGeneration
+        viewModelScope.launch {
+            _uiState.update { it.copy(ratingInFlightCardKeys = it.ratingInFlightCardKeys + cardKey, errorMessage = null) }
+            when (val result = apiClient.rateFlashcard(conn, artifactId, cardId, rating)) {
+                is ApiResult.Success -> {
+                    if (expectedGen != connectionGeneration) return@launch
+                    // Refresh aggregate due flashcards BEFORE deciding whether to advance the pager:
+                    // if the rated card left the due list (e.g. rated "good" or "easy"), staying at the
+                    // current pager index naturally reveals the next due card without skipping it.
+                    val refreshed = apiClient.getDueFlashcards(conn)
+                    if (expectedGen != connectionGeneration) return@launch
+                    val updatedDue = if (refreshed is ApiResult.Success) {
+                        refreshed.data
+                    } else {
+                        _uiState.value.dueFlashcards
+                    }
+                    val cardStillDue = updatedDue.decks
+                        .firstOrNull { it.artifactId == artifactId }
+                        ?.cards
+                        ?.any { it.id == cardId } == true
+                    _uiState.update { state ->
+                        val deckMap = state.flashcardSchedules[artifactId].orEmpty() + (cardId to result.data)
+                        state.copy(
+                            ratingInFlightCardKeys = state.ratingInFlightCardKeys - cardKey,
+                            flashcardSchedules = state.flashcardSchedules + (artifactId to deckMap),
+                            dueFlashcards = updatedDue,
+                        )
+                    }
+                    if (cardStillDue) {
+                        onSuccess()
+                    }
+                }
+                is ApiResult.Failure -> {
+                    if (expectedGen != connectionGeneration) return@launch
+                    _uiState.update {
+                        it.copy(
+                            ratingInFlightCardKeys = it.ratingInFlightCardKeys - cardKey,
+                            errorMessage = result.message,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     private fun loadReviews(isInitial: Boolean) {
         val conn = currentConnection ?: return
         val expectedGen = connectionGeneration
@@ -169,14 +228,16 @@ class ReviewViewModel(
                     errorMessage = null,
                 )
             }
-            val (dueResult, masteryResult) = coroutineScope {
+            val (dueResult, flashcardsResult, masteryResult) = coroutineScope {
                 val dueDeferred = async { apiClient.getDueReviews(conn) }
+                val flashcardsDeferred = async { apiClient.getDueFlashcards(conn) }
                 val masteryDeferred = async { apiClient.getMastery(conn) }
-                dueDeferred.await() to masteryDeferred.await()
+                Triple(dueDeferred.await(), flashcardsDeferred.await(), masteryDeferred.await())
             }
             if (expectedGen != connectionGeneration) return@launch
 
             val masteryMap = (masteryResult as? ApiResult.Success)?.data?.let(::indexMastery)
+            val dueFlashcards = (flashcardsResult as? ApiResult.Success)?.data
             when (dueResult) {
                 is ApiResult.Success -> {
                     _uiState.update { state ->
@@ -184,6 +245,7 @@ class ReviewViewModel(
                             isLoading = false,
                             isRefreshing = false,
                             queue = dueResult.data,
+                            dueFlashcards = dueFlashcards ?: state.dueFlashcards,
                             masteryByConcept = masteryMap ?: state.masteryByConcept,
                             errorMessage = null,
                         )
@@ -194,6 +256,7 @@ class ReviewViewModel(
                         state.copy(
                             isLoading = false,
                             isRefreshing = false,
+                            dueFlashcards = dueFlashcards ?: state.dueFlashcards,
                             masteryByConcept = masteryMap ?: state.masteryByConcept,
                             errorMessage = dueResult.message,
                         )
