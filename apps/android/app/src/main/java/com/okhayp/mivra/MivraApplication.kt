@@ -45,9 +45,11 @@ class MivraApplication : Application() {
 
     val courseOfflineDownloader: CourseOfflineDownloader by lazy {
         CourseOfflineDownloader(
-            chatClient = cachingApiClient,
-            learningClient = cachingApiClient,
+            chatClient = rawApiClient,
+            learningClient = rawApiClient,
             cache = cacheStore,
+            onNetworkFailure = { reachabilityMonitor.reportNetworkFailure() },
+            onNetworkSuccess = { reachabilityMonitor.reportNetworkSuccess() },
         )
     }
 

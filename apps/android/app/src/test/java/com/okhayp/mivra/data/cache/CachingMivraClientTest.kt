@@ -39,12 +39,21 @@ import com.okhayp.mivra.protocol.FlashcardDeckSpec
 import com.okhayp.mivra.protocol.UiMessage
 import com.okhayp.mivra.protocol.UiMessagePart
 import com.okhayp.mivra.protocol.UiMessageRole
+import com.okhayp.mivra.protocol.UiMessageStreamChunk
+import com.okhayp.mivra.ui.chat.ChatViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
@@ -263,6 +272,55 @@ class CachingMivraClientTest {
         assertTrue(event is ChatStreamEvent.Failure)
         assertEquals(1, failures)
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `stale cached message refresh after streaming does not discard newly streamed reply`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val store = InMemoryOfflineCacheStore()
+            val remote = FakeRemoteClient()
+            val client = CachingMivraClient(
+                chatDelegate = remote,
+                learningDelegate = remote,
+                cache = store,
+                isOffline = { false },
+            )
+            var nextId = 0
+            val vm = ChatViewModel(apiClient = client, idGenerator = { "gen-${++nextId}" })
+            val session = SessionSummary("s1", "Course Chat", "2026-01-01", "2026-01-02", courseId = "c1")
+
+            // 1. Open session online: primes cache with 1 initial message
+            vm.openSession(connA, session)
+            advanceUntilIdle()
+            assertEquals(1, vm.uiState.value.messages.size)
+
+            // 2. Stream succeeds, then listMessages hits a transport failure (falls back to stale 1-message cache)
+            remote.streamChatFlow = flow {
+                emit(ChatStreamEvent.Chunk(UiMessageStreamChunk.Start(messageId = "a-new")))
+                emit(ChatStreamEvent.Chunk(UiMessageStreamChunk.TextStart(id = "t1")))
+                emit(ChatStreamEvent.Chunk(UiMessageStreamChunk.TextDelta(id = "t1", delta = "Fresh answer")))
+                emit(ChatStreamEvent.Chunk(UiMessageStreamChunk.TextEnd(id = "t1")))
+                emit(ChatStreamEvent.Chunk(UiMessageStreamChunk.Finish()))
+                emit(ChatStreamEvent.Chunk(UiMessageStreamChunk.Done))
+                remote.failWith = ApiResult.Failure("Connection dropped", statusCode = null)
+            }
+
+            vm.onComposerChanged("Follow-up question")
+            vm.sendMessage()
+            advanceUntilIdle()
+
+            // Newly sent user message + streamed assistant reply must remain visible (3 messages total, not 1)
+            assertEquals(3, vm.uiState.value.messages.size)
+            val lastText = vm.uiState.value.messages.last().parts
+                .filterIsInstance<UiMessagePart.Text>()
+                .joinToString("") { it.text }
+            assertEquals("Fresh answer", lastText)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
 }
 
 internal class InMemoryOfflineCacheStore(
@@ -432,6 +490,7 @@ internal class FakeRemoteClient : MivraChatClient, MivraLearningClient {
     val failLessonIds = mutableMapOf<String, ApiResult.Failure>()
     val failNoteIds = mutableMapOf<String, ApiResult.Failure>()
     var streamChatEvent: ChatStreamEvent = ChatStreamEvent.Closed
+    var streamChatFlow: Flow<ChatStreamEvent>? = null
 
     private val deckArtifact = FlashcardDeckArtifactView(
         id = "deck-1",
@@ -492,7 +551,7 @@ internal class FakeRemoteClient : MivraChatClient, MivraLearningClient {
     override suspend fun selectModel(connection: ServerConnection, selection: ModelSelection) = guarded { selection }
 
     override fun streamChat(connection: ServerConnection, sessionId: String, userMessage: UiMessage) =
-        flowOf(streamChatEvent)
+        streamChatFlow ?: flowOf(streamChatEvent)
 
     override suspend fun listCourses(connection: ServerConnection) = guarded {
         listOf(CourseSummaryView("c1", "s1", "Algorithms", lessonsFinished = 1, topicCount = 2))

@@ -120,6 +120,14 @@ class ServerReachabilityMonitorTest {
         assertEquals(ReachabilityStatus.Online, monitor.state.value.status)
         assertFalse(monitor.isOffline)
 
+        // Sustained reportNetworkSuccess() traffic does not postpone the 60s online health check
+        serverHealthy = false
+        advanceTimeBy(30_000L)
+        monitor.reportNetworkSuccess()
+        advanceTimeBy(30_000L)
+        runCurrent()
+        assertEquals(ReachabilityStatus.OfflineServerUnreachable, monitor.state.value.status)
+
         monitor.close()
     }
 

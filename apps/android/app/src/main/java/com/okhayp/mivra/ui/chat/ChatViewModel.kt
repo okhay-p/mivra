@@ -741,6 +741,8 @@ class ChatViewModel(
     ) {
         when (val result = apiClient.listMessages(conn, sessionId)) {
             is ApiResult.Success -> {
+                // Never overwrite newly streamed in-memory messages with a stale cache fallback.
+                if (result.fromCache) return
                 if (expectedSessionGen == sessionGeneration &&
                     _uiState.value.sessionId == sessionId &&
                     !_uiState.value.isStreaming

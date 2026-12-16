@@ -305,8 +305,11 @@ class ServerReachabilityMonitor(
                     lastCheckedAtMs = clock(),
                 )
             }
+            scheduleRetryProbe(onlineCheckIntervalMs, replaceExisting = true)
+        } else {
+            // Preserve an existing online health timer so sustained traffic cannot defer it indefinitely.
+            scheduleRetryProbe(onlineCheckIntervalMs, replaceExisting = false)
         }
-        scheduleRetryProbe(onlineCheckIntervalMs)
     }
 
     fun close() {
@@ -315,7 +318,11 @@ class ServerReachabilityMonitor(
         retryJob?.cancel()
     }
 
-    private fun scheduleRetryProbe(intervalMs: Long) {
+    private fun scheduleRetryProbe(
+        intervalMs: Long,
+        replaceExisting: Boolean = true,
+    ) {
+        if (!replaceExisting && retryJob?.isActive == true) return
         retryJob?.cancel()
         if (intervalMs <= 0L) return
         retryJob = scope.launch {

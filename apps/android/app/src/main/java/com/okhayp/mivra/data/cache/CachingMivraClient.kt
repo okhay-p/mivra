@@ -277,10 +277,10 @@ class CachingMivraClient(
         val cached = cache.getLesson(key, lessonId)
         // Frozen lessons are immutable (ADR-011, ADR-020): serve indefinitely from Room cache.
         if (cached != null && cached.isFrozen) {
-            return ApiResult.Success(cached.response)
+            return ApiResult.Success(cached.response, fromCache = true)
         }
         if (isOffline()) {
-            return cached?.let { ApiResult.Success(it.response) }
+            return cached?.let { ApiResult.Success(it.response, fromCache = true) }
                 ?: ApiResult.Failure("Offline — this lesson hasn't been cached on this device yet.")
         }
         return when (val result = learningDelegate.getLesson(connection, lessonId, after = after)) {
@@ -293,7 +293,7 @@ class CachingMivraClient(
                 if (result.isTransportFailure()) {
                     onNetworkFailure()
                     if (cached != null) {
-                        return ApiResult.Success(cached.response)
+                        return ApiResult.Success(cached.response, fromCache = true)
                     }
                 }
                 result
@@ -499,7 +499,7 @@ class CachingMivraClient(
         if (isOffline()) {
             val local = cache.searchCachedNotes(key, importId, query)
             return if (local != null) {
-                ApiResult.Success(local)
+                ApiResult.Success(local, fromCache = true)
             } else {
                 ApiResult.Failure("Offline — no cached notes to search in this vault.")
             }
@@ -513,7 +513,7 @@ class CachingMivraClient(
                 if (result.isTransportFailure()) {
                     onNetworkFailure()
                     val local = cache.searchCachedNotes(key, importId, query)
-                    if (local != null) return ApiResult.Success(local)
+                    if (local != null) return ApiResult.Success(local, fromCache = true)
                 }
                 result
             }
@@ -543,7 +543,7 @@ class CachingMivraClient(
         if (isOffline()) {
             val cached = readCache()
             return if (cached != null) {
-                ApiResult.Success(cached)
+                ApiResult.Success(cached, fromCache = true)
             } else {
                 ApiResult.Failure(offlineMissMessage)
             }
@@ -559,7 +559,7 @@ class CachingMivraClient(
                     onNetworkFailure()
                     val cached = readCache()
                     if (cached != null) {
-                        return ApiResult.Success(cached)
+                        return ApiResult.Success(cached, fromCache = true)
                     }
                 }
                 result

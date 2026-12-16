@@ -132,4 +132,36 @@ class CourseOfflineDownloaderTest {
         assertTrue(result.isFailure)
         assertNull(store.getCourseDownload(serverCacheKey(conn.url), "c1"))
     }
+
+    @Test
+    fun `updating an existing offline copy fails on mid download transport drop and preserves prior timestamp`() = runTest {
+        var now = 42_000L
+        val store = InMemoryOfflineCacheStore(clock = { now })
+        val remote = FakeRemoteClient()
+        val cachingClient = CachingMivraClient(
+            chatDelegate = remote,
+            learningDelegate = remote,
+            cache = store,
+            isOffline = { false },
+        )
+        val downloader = CourseOfflineDownloader(
+            chatClient = cachingClient,
+            learningClient = cachingClient,
+            cache = store,
+            clock = { now },
+        )
+
+        // Initial full download succeeds and populates cache
+        val initial = downloader.downloadCourse(conn, "c1")
+        assertTrue(initial.isSuccess)
+        assertEquals(42_000L, store.getCourseDownload(serverCacheKey(conn.url), "c1")?.downloadedAtMs)
+
+        // Later update hits a transport failure on the mutable active lesson;
+        // even though CachingMivraClient has a stale cached copy, update MUST fail and not bump timestamp.
+        now = 99_000L
+        remote.failLessonIds["l-active"] = ApiResult.Failure("Connection reset", statusCode = null)
+        val update = downloader.downloadCourse(conn, "c1")
+        assertTrue(update.isFailure)
+        assertEquals(42_000L, store.getCourseDownload(serverCacheKey(conn.url), "c1")?.downloadedAtMs)
+    }
 }
