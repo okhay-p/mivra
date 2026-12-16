@@ -9,6 +9,7 @@ import com.okhayp.mivra.data.LessonProseSection
 import com.okhayp.mivra.data.LessonResponse
 import com.okhayp.mivra.data.LessonView
 import com.okhayp.mivra.data.MasteryRecord
+import com.okhayp.mivra.data.NoteView
 import com.okhayp.mivra.data.SyllabusTopic
 import com.okhayp.mivra.data.SyllabusView
 import com.okhayp.mivra.protocol.Flashcard
@@ -28,7 +29,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -168,6 +171,37 @@ class RoomOfflineCacheStoreTest {
         assertEquals("l1", store.getCourseLessons(serverKey, "c1")?.currentLessonId)
         assertEquals("c1", store.getCourseMastery(serverKey, "c1")?.courseId)
     }
+
+    @Test
+    fun `serverCacheKey preserves path case while normalizing scheme host port and trailing slash`() {
+        val upperPath = serverCacheKey("https://example.org/A")
+        val lowerPath = serverCacheKey("https://example.org/a")
+        assertNotEquals(upperPath, lowerPath)
+
+        val mixedHost = serverCacheKey("HTTPS://EXAMPLE.ORG:443/App/")
+        val canonical = serverCacheKey("https://example.org/App")
+        assertEquals(canonical, mixedHost)
+    }
+
+    @Test
+    fun `oversized note payload is skipped safely and DAO read errors degrade to cache miss`() = runTest {
+        val dao = InMemoryMivraCacheDao()
+        val store = RoomOfflineCacheStore(dao, clock = { 10_000L })
+
+        val hugeNote = NoteView(
+            id = "n-huge",
+            importId = "imp1",
+            path = "huge.md",
+            title = "Huge Note",
+            body = "x".repeat(RoomOfflineCacheStore.MAX_CACHED_ROW_BYTES + 1024),
+        )
+        store.saveNote(serverKey, hugeNote)
+        assertNull(store.getNote(serverKey, "n-huge"))
+
+        // If an underlying DAO read throws (e.g. SQLiteBlobTooBigException), getNote degrades cleanly to null
+        dao.throwOnGetNote = true
+        assertNull(store.getNote(serverKey, "any"))
+    }
 }
 
 /**
@@ -188,6 +222,7 @@ private class InMemoryMivraCacheDao(
     private val importGraphs = mutableMapOf<Pair<String, String>, CachedImportGraphEntity>()
     private val snapshots = mutableMapOf<Pair<String, String>, CachedSnapshotEntity>()
     private val downloads = MutableStateFlow<Map<Pair<String, String>, CachedCourseDownloadEntity>>(emptyMap())
+    var throwOnGetNote: Boolean = false
 
     override suspend fun getCourse(serverKey: String, courseId: String) = courses[serverKey to courseId]
 
@@ -272,7 +307,10 @@ private class InMemoryMivraCacheDao(
         flashcards[entity.serverKey to entity.artifactId] = entity
     }
 
-    override suspend fun getNote(serverKey: String, noteId: String) = notes[serverKey to noteId]
+    override suspend fun getNote(serverKey: String, noteId: String): CachedNoteEntity? {
+        if (throwOnGetNote) throw IllegalStateException("Row too big to fit into CursorWindow")
+        return notes[serverKey to noteId]
+    }
     override suspend fun listNotesForImport(serverKey: String, importId: String) =
         notes.values.filter { it.serverKey == serverKey && it.importId == importId }.sortedBy { it.title }
 

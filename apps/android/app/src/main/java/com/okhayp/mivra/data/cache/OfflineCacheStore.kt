@@ -14,6 +14,8 @@ import com.okhayp.mivra.data.ModelPickerState
 import com.okhayp.mivra.data.NoteGraph
 import com.okhayp.mivra.data.NoteSummary
 import com.okhayp.mivra.data.NoteView
+import com.okhayp.mivra.data.NormalizedPairingUrl
+import com.okhayp.mivra.data.PairingUrlValidator
 import com.okhayp.mivra.data.SessionSummary
 import com.okhayp.mivra.data.VaultImportView
 import com.okhayp.mivra.protocol.ArtifactView
@@ -21,12 +23,14 @@ import com.okhayp.mivra.protocol.MivraJson
 import com.okhayp.mivra.protocol.UiMessage
 import com.okhayp.mivra.protocol.UiMessagePart
 import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * Serializer for the Room offline cache.
@@ -57,11 +61,28 @@ data class CachedLessonRecord(
 
 /**
  * Stable per-server cache namespace derived from the normalized server URL.
- * Keeps cached courses across token rotations while isolating different Mivra servers.
+ * Normalizes scheme, host, default port, and trailing slash while preserving case-sensitive
+ * URL path segments so `https://example.org/A` and `https://example.org/a` stay isolated.
  */
 fun serverCacheKey(serverUrl: String): String {
-    val normalized = serverUrl.trim().trimEnd('/').lowercase()
-    val digest = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray(Charsets.UTF_8))
+    val canonical = when (val normalized = PairingUrlValidator.normalize(serverUrl)) {
+        is NormalizedPairingUrl.Valid -> normalized.url
+        is NormalizedPairingUrl.Invalid -> {
+            val trimmed = serverUrl.trim().trimEnd('/')
+            val parsed = trimmed.toHttpUrlOrNull()
+            if (parsed != null) {
+                val isHttps = parsed.scheme == "https"
+                val defaultPort = (isHttps && parsed.port == 443) || (!isHttps && parsed.port == 80)
+                val hostLower = parsed.host.lowercase()
+                val hostPart = if (hostLower.contains(":")) "[$hostLower]" else hostLower
+                val portPart = if (defaultPort) "" else ":${parsed.port}"
+                "${parsed.scheme.lowercase()}://$hostPart$portPart${parsed.encodedPath.trimEnd('/')}"
+            } else {
+                trimmed
+            }
+        }
+    }
+    val digest = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8))
     return digest.joinToString("") { "%02x".format(it) }
 }
 
@@ -427,13 +448,14 @@ class RoomOfflineCacheStore(
         dao.upsertSnapshot(CachedSnapshotEntity(serverKey, SNAPSHOT_IMPORTS, json, clock()))
     }
 
-    override suspend fun getImportGraph(serverKey: String, importId: String): NoteGraph? {
-        val entity = dao.getImportGraph(serverKey, importId) ?: return null
-        return decodeOrNull { CacheJson.decodeFromString(NoteGraph.serializer(), entity.payloadJson) }
+    override suspend fun getImportGraph(serverKey: String, importId: String): NoteGraph? = safeRead {
+        val entity = dao.getImportGraph(serverKey, importId) ?: return@safeRead null
+        CacheJson.decodeFromString(NoteGraph.serializer(), entity.payloadJson)
     }
 
     override suspend fun saveImportGraph(serverKey: String, importId: String, graph: NoteGraph) {
         val json = CacheJson.encodeToString(NoteGraph.serializer(), graph)
+        if (!isWithinRowLimit(json)) return
         dao.upsertImportGraph(
             CachedImportGraphEntity(
                 serverKey = serverKey,
@@ -444,13 +466,14 @@ class RoomOfflineCacheStore(
         )
     }
 
-    override suspend fun getNote(serverKey: String, noteId: String): NoteView? {
-        val entity = dao.getNote(serverKey, noteId) ?: return null
-        return decodeOrNull { CacheJson.decodeFromString(NoteView.serializer(), entity.payloadJson) }
+    override suspend fun getNote(serverKey: String, noteId: String): NoteView? = safeRead {
+        val entity = dao.getNote(serverKey, noteId) ?: return@safeRead null
+        CacheJson.decodeFromString(NoteView.serializer(), entity.payloadJson)
     }
 
     override suspend fun saveNote(serverKey: String, note: NoteView) {
         val json = CacheJson.encodeToString(NoteView.serializer(), note)
+        if (!isWithinRowLimit(json)) return
         dao.upsertNote(
             CachedNoteEntity(
                 serverKey = serverKey,
@@ -470,9 +493,11 @@ class RoomOfflineCacheStore(
         query: String,
     ): List<NoteSummary>? {
         val graph = getImportGraph(serverKey, importId)
-        val cachedNotes = dao.listNotesForImport(serverKey, importId).mapNotNull { entity ->
-            decodeOrNull { CacheJson.decodeFromString(NoteView.serializer(), entity.payloadJson) }
-        }
+        val cachedNotes = safeRead { dao.listNotesForImport(serverKey, importId) }
+            .orEmpty()
+            .mapNotNull { entity ->
+                decodeOrNull { CacheJson.decodeFromString(NoteView.serializer(), entity.payloadJson) }
+            }
         if (graph == null && cachedNotes.isEmpty()) return null
 
         val needle = query.trim().lowercase()
@@ -556,7 +581,20 @@ class RoomOfflineCacheStore(
         null
     }
 
+    private inline fun <T> safeRead(block: () -> T?): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun isWithinRowLimit(json: String): Boolean =
+        json.toByteArray(Charsets.UTF_8).size <= MAX_CACHED_ROW_BYTES
+
     companion object {
+        // Keep individual cached rows safely below Android's 2 MB SQLite CursorWindow limit.
+        internal const val MAX_CACHED_ROW_BYTES = 1_500_000
         private const val SNAPSHOT_COURSES = "courses_list"
         private const val SNAPSHOT_SESSIONS = "sessions_list"
         private const val SNAPSHOT_DUE_REVIEWS = "due_reviews"

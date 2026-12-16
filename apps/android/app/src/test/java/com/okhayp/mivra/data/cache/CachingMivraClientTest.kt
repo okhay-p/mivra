@@ -124,6 +124,15 @@ class CachingMivraClientTest {
 
         // Uncached server B does not receive server A's cached data
         assertTrue(client.listCourses(connB) is ApiResult.Failure)
+
+        // Case-sensitive server paths stay isolated in cache
+        val connUpper = ServerConnection(url = "https://example.org/A", token = "token-1")
+        val connLower = ServerConnection(url = "https://example.org/a", token = "token-2")
+        offline = false
+        assertTrue(client.listCourses(connUpper) is ApiResult.Success)
+        offline = true
+        assertTrue(client.listCourses(connUpper) is ApiResult.Success)
+        assertTrue(client.listCourses(connLower) is ApiResult.Failure)
     }
 
     @Test
