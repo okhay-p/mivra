@@ -45,6 +45,7 @@ import {
   NoteGraphViewQuery,
   NoteSummary,
   NoteView,
+  SourceView,
   StartCourse,
   VaultImportInput,
   VaultImportResult,
@@ -1174,6 +1175,25 @@ const uploadDocument = createRoute({
   },
 });
 
+/** Documented only: the handler streams the body, which the request validator would buffer whole. */
+const uploadSource = createRoute({
+  method: "post",
+  path: "/sources",
+  description:
+    "Upload a PDF or PPTX file directly into the Source Library (up to 25 MB, ADR-010, ADR-018, ADR-020). The server extracts its text locally and keeps only that, not the file.",
+  request: {
+    body: { content: { "multipart/form-data": { schema: z.object({ file: z.string().openapi({ format: "binary" }) }) } } },
+  },
+  responses: {
+    201: { description: "The stored source", content: { "application/json": { schema: SourceView } } },
+    400: errorResponse("Not a multipart upload with a file field, or it didn't finish"),
+    413: errorResponse("File too large"),
+    415: errorResponse("Not a PDF or PPTX, whatever its name says"),
+    422: errorResponse("Scanned, password-protected, damaged, or too demanding to read safely"),
+    429: errorResponse("Too many uploads in progress"),
+  },
+});
+
 const deleteDocument = createRoute({
   method: "delete",
   path: "/documents/{id}",
@@ -1790,6 +1810,7 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
 
   const base = new OpenAPIHono();
   base.openAPIRegistry.registerPath(uploadDocument);
+  base.openAPIRegistry.registerPath(uploadSource);
   base.openAPIRegistry.registerPath(createImportFromZip);
   base.openAPIRegistry.registerPath(replaceImportFromZip);
   base.openAPIRegistry.registerPath(exportObsidian);
@@ -2367,6 +2388,11 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
     .openapi(getNote, (c) => {
       const note = noteStore.findNote(c.req.valid("param").id);
       return note ? c.json(toNoteJson(note), 200) : c.json({ error: "Note not found" }, 404);
+    })
+    .post("/sources", async (c) => {
+      const result = await attachDocument.uploadSource(uploadOf(c), c.req.raw.signal);
+      if (!result.ok) return c.json({ error: result.error.message }, attachErrorStatus[result.error.kind]);
+      return c.json(toSourceJson(result.source), 201);
     })
     .post("/sessions/:id/documents", async (c) => {
       const result = await attachDocument(

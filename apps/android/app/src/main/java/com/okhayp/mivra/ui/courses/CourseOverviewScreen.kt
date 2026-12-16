@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
@@ -67,6 +68,7 @@ fun CourseOverviewScreen(
     onNavigateBack: () -> Unit,
     onOpenLesson: (lessonId: String) -> Unit,
     onOpenCourseChat: (SessionSummary) -> Unit,
+    onOpenRoadmap: (roadmapId: String, title: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -180,6 +182,7 @@ fun CourseOverviewScreen(
                                             ),
                                         )
                                     },
+                                    onOpenRoadmap = onOpenRoadmap,
                                 )
                             }
                         }
@@ -372,6 +375,7 @@ private fun CourseGoalHeaderCard(
     lessonsFinished: Int,
     topicCount: Int,
     onOpenChat: () -> Unit,
+    onOpenRoadmap: (roadmapId: String, title: String) -> Unit,
 ) {
     val progress = if (topicCount > 0) {
         (lessonsFinished.toFloat() / topicCount.toFloat()).coerceIn(0f, 1f)
@@ -390,6 +394,19 @@ private fun CourseGoalHeaderCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            course.roadmap?.let { ref ->
+                AssistChip(
+                    onClick = { onOpenRoadmap(ref.id, ref.title) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Route,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    label = { Text("Roadmap: ${ref.title}") },
+                )
+            }
             Text(
                 text = "Learning goal",
                 style = MaterialTheme.typography.labelMedium,

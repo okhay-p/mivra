@@ -1,5 +1,9 @@
 package com.okhayp.mivra.ui.review
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +29,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Flip
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Style
@@ -47,17 +52,21 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -65,8 +74,13 @@ import com.okhayp.mivra.data.ConceptMastery
 import com.okhayp.mivra.data.DueReviewItem
 import com.okhayp.mivra.data.PrerequisiteRecommendation
 import com.okhayp.mivra.data.SessionSummary
+import com.okhayp.mivra.notifications.ReviewNotificationManager
+import com.okhayp.mivra.notifications.ReviewNotificationPreferences
+import com.okhayp.mivra.notifications.ReviewNotificationScheduler
+import com.okhayp.mivra.notifications.ReviewReminderSettings
 import com.okhayp.mivra.ui.courses.CoursesErrorBanner
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
+import kotlinx.coroutines.launch
 
 private const val MAX_BATCH_CONCEPTS = 5
 
@@ -167,6 +181,10 @@ fun ReviewScreen(
                                     )
                                 },
                             )
+                        }
+
+                        item(key = "review-reminders") {
+                            ReviewRemindersCard()
                         }
 
                         if (queue.items.isNotEmpty()) {
@@ -682,6 +700,148 @@ private fun ConceptRecallFlashcardDeck(
                         contentDescription = "Next concept card",
                     )
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ReviewRemindersCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember(context) { ReviewNotificationPreferences(context) }
+    val settings by prefs.settings.collectAsStateWithLifecycle(initialValue = ReviewReminderSettings())
+    var permissionDeniedNote by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        ReviewNotificationManager.cancelDueReviewNotification(context)
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            permissionDeniedNote = false
+            scope.launch {
+                prefs.setEnabled(true)
+                ReviewNotificationScheduler.syncSchedule(
+                    context = context,
+                    enabled = true,
+                    intervalHours = settings.intervalHours,
+                )
+            }
+        } else {
+            permissionDeniedNote = true
+        }
+    }
+
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.NotificationsActive,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column {
+                        Text(
+                            text = "Due review reminders",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            text = if (settings.enabled) {
+                                "Checks every ${settings.intervalHours}h when online"
+                            } else {
+                                "Local notifications when flashcards or reviews are due"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Switch(
+                    checked = settings.enabled,
+                    onCheckedChange = { enable ->
+                        if (enable) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !ReviewNotificationManager.hasNotificationPermission(context)
+                            ) {
+                                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                permissionDeniedNote = false
+                                scope.launch {
+                                    prefs.setEnabled(true)
+                                    ReviewNotificationScheduler.syncSchedule(
+                                        context = context,
+                                        enabled = true,
+                                        intervalHours = settings.intervalHours,
+                                    )
+                                }
+                            }
+                        } else {
+                            permissionDeniedNote = false
+                            scope.launch {
+                                prefs.setEnabled(false)
+                                ReviewNotificationScheduler.syncSchedule(
+                                    context = context,
+                                    enabled = false,
+                                    intervalHours = settings.intervalHours,
+                                )
+                            }
+                        }
+                    },
+                )
+            }
+
+            if (settings.enabled) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for (hours in listOf(6, 12, 24)) {
+                        FilterChip(
+                            selected = settings.intervalHours == hours,
+                            onClick = {
+                                scope.launch {
+                                    prefs.setIntervalHours(hours)
+                                    ReviewNotificationScheduler.syncSchedule(
+                                        context = context,
+                                        enabled = true,
+                                        intervalHours = hours,
+                                    )
+                                }
+                            },
+                            label = { Text("Every ${hours}h") },
+                        )
+                    }
+                }
+            }
+
+            if (permissionDeniedNote) {
+                Text(
+                    text = "Notification permission was denied. Enable notifications for Mivra in Android Settings to receive review reminders.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
         }
     }

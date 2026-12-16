@@ -311,4 +311,18 @@ describe("migration 0027 backfill", () => {
       rmSync(`${dbPath}-shm`, { force: true });
     }
   });
+
+  it("uploads a PDF directly to the Source Library without a session via POST /api/sources", async () => {
+    const { app, db } = setup();
+    const form = new FormData();
+    form.append("file", new Blob([makePdf([["Dijkstra finds shortest paths in graphs with non-negative weights."]]) as BlobPart]), "shortest-paths.pdf");
+    const res = await app.request("/api/sources", { method: "POST", headers: auth, body: form });
+    expect(res.status).toBe(201);
+    const created = (await res.json()) as { id: string; filename: string; kind: string; attachmentCount: number };
+    expect(created).toMatchObject({ filename: "shortest-paths.pdf", kind: "pdf", attachmentCount: 0 });
+
+    const listed = (await (await app.request("/api/sources", { headers: auth })).json()) as { id: string; filename: string }[];
+    expect(listed.some((s) => s.id === created.id && s.filename === "shortest-paths.pdf")).toBe(true);
+    expect(ftsCount(db, '"dijkstra"')).toBe(1);
+  });
 });

@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Refresh
@@ -150,10 +151,10 @@ fun NotesMemoryScreen(
                                         ),
                                         icon = {
                                             Icon(
-                                                imageVector = if (section == NotesMemorySection.Memory) {
-                                                    Icons.Outlined.Psychology
-                                                } else {
-                                                    Icons.AutoMirrored.Outlined.MenuBook
+                                                imageVector = when (section) {
+                                                    NotesMemorySection.Memory -> Icons.Outlined.Psychology
+                                                    NotesMemorySection.Notes -> Icons.AutoMirrored.Outlined.MenuBook
+                                                    NotesMemorySection.Graph -> Icons.Outlined.Hub
                                                 },
                                                 contentDescription = null,
                                                 modifier = Modifier.size(18.dp),
@@ -351,6 +352,87 @@ fun NotesMemoryScreen(
                                                     onClick = { onOpenNote(note.id, note.title) },
                                                 )
                                             }
+                                        }
+                                    }
+                                }
+                            }
+
+                            NotesMemorySection.Graph -> {
+                                item(key = "graph-scope-chips") {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        FilterChip(
+                                            selected = state.graphScope == GRAPH_SCOPE_ALL_CONCEPTS,
+                                            onClick = { viewModel.selectGraphScope(GRAPH_SCOPE_ALL_CONCEPTS) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Hub,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            },
+                                            label = { Text("All concepts") },
+                                        )
+                                        for (vault in state.imports) {
+                                            FilterChip(
+                                                selected = state.graphScope == vault.id,
+                                                onClick = { viewModel.selectGraphScope(vault.id) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.Folder,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                },
+                                                label = { Text(vault.name) },
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (state.isLoadingGraph) {
+                                    item(key = "loading-graph") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(32.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            LoadingIndicator()
+                                        }
+                                    }
+                                } else {
+                                    val graphView = state.graphView
+                                    if (graphView == null || graphView.nodes.isEmpty()) {
+                                        item(key = "empty-graph") {
+                                            OutlinedCard(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = MaterialTheme.shapes.large,
+                                            ) {
+                                                Text(
+                                                    text = "No graph nodes yet. Import an Obsidian vault or study concepts in a session to see your knowledge graph.",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(16.dp),
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        item(key = "graph-meta") {
+                                            Text(
+                                                text = "${graphView.nodes.size} nodes · ${graphView.edges.size} edges" +
+                                                    if (graphView.truncated) " (subset shown)" else "",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        item(key = "graph-canvas") {
+                                            NotesGraphCanvas(
+                                                view = graphView,
+                                                onOpenNote = onOpenNote,
+                                            )
                                         }
                                     }
                                 }
