@@ -498,6 +498,7 @@ class ChatAndSessionsViewModelTest {
 
         var continuationEvents: List<ChatStreamEvent> = emptyList()
         var customContinuationFlow: Flow<ChatStreamEvent>? = null
+        var continuationFlowProvider: (() -> Flow<ChatStreamEvent>)? = null
         var gradedAttemptHandler: ((String, JsonElement) -> ApiResult<ArtifactView>)? = null
 
         override suspend fun submitArtifactAttempt(
@@ -513,6 +514,7 @@ class ChatAndSessionsViewModelTest {
             connection: ServerConnection,
             sessionId: String,
         ): Flow<ChatStreamEvent> {
+            continuationFlowProvider?.let { return it() }
             customContinuationFlow?.let { return it }
             val contText = continuationEvents
                 .filterIsInstance<ChatStreamEvent.Chunk>()
@@ -656,12 +658,11 @@ class ChatAndSessionsViewModelTest {
                 ),
             )
         }
-        fakeClient.customContinuationFlow = liveCont
-
         val vm = ChatViewModel(fakeClient)
         vm.openSession(connection, sampleSession)
         advanceUntilIdle()
 
+        fakeClient.customContinuationFlow = liveCont
         vm.submitMultipleChoice("mc-stop-1", 1)
         testDispatcher.scheduler.runCurrent()
         assertTrue(vm.uiState.value.isStreaming)
@@ -708,12 +709,11 @@ class ChatAndSessionsViewModelTest {
                 ),
             )
         }
-        fakeClient.customContinuationFlow = liveCont
-
         val vm = ChatViewModel(fakeClient)
         vm.openSession(connection, sampleSession)
         advanceUntilIdle()
 
+        fakeClient.customContinuationFlow = liveCont
         vm.submitMultipleChoice("mc-early-stop-1", 1)
         testDispatcher.scheduler.runCurrent()
         assertTrue(vm.uiState.value.isStreaming)
@@ -790,6 +790,163 @@ class ChatAndSessionsViewModelTest {
             vm.uiState.value.messages.any { msg ->
                 msg.parts.filterIsInstance<UiMessagePart.Text>()
                     .any { it.text.contains("Already finished continuation reply.") }
+            },
+        )
+    }
+
+    @Test
+    fun openSessionSubscribesToLiveContinuationAndRecoversReply() = runTest(testDispatcher) {
+        val fakeClient = FakeMivraChatClient()
+        fakeClient.storedMessages.add(
+            UiMessage(
+                id = "u-1",
+                role = UiMessageRole.User,
+                parts = listOf(UiMessagePart.Text(text = "Review chain rule")),
+            ),
+        )
+        val liveCont = MutableSharedFlow<ChatStreamEvent>(replay = 0)
+        fakeClient.customContinuationFlow = liveCont
+
+        val vm = ChatViewModel(fakeClient)
+        vm.openSession(connection, sampleSession)
+        testDispatcher.scheduler.runCurrent()
+
+        // No UI flicker before ContinuationOpened arrives.
+        assertFalse(vm.uiState.value.isStreaming)
+
+        // Live continuation arrives on the reopened session.
+        liveCont.emit(ChatStreamEvent.ContinuationOpened(stopId = "cont-reopen-1"))
+        liveCont.emit(ChatStreamEvent.Chunk(UiMessageStreamChunk.Start("cont-msg-1")))
+        liveCont.emit(ChatStreamEvent.Chunk(UiMessageStreamChunk.TextStart("t-1")))
+        liveCont.emit(ChatStreamEvent.Chunk(UiMessageStreamChunk.TextDelta("t-1", "Continuing your review.")))
+        liveCont.emit(ChatStreamEvent.Chunk(UiMessageStreamChunk.TextEnd("t-1")))
+        testDispatcher.scheduler.runCurrent()
+
+        assertTrue(vm.uiState.value.isStreaming)
+        assertTrue(
+            vm.uiState.value.streamingMessage?.parts
+                ?.filterIsInstance<UiMessagePart.Text>()
+                ?.any { it.text.contains("Continuing your review.") } == true,
+        )
+
+        fakeClient.storedMessages.add(
+            UiMessage(
+                id = "cont-msg-1",
+                role = UiMessageRole.Assistant,
+                parts = listOf(UiMessagePart.Text(text = "Continuing your review.")),
+            ),
+        )
+        liveCont.emit(ChatStreamEvent.Chunk(UiMessageStreamChunk.Finish("stop")))
+        liveCont.emit(ChatStreamEvent.Chunk(UiMessageStreamChunk.Done))
+        // Complete the flow by switching provider? MutableSharedFlow never closes on its own,
+        // so cancel via stop or verify via finite flow:
+        vm.stopStreaming()
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isStreaming)
+        assertEquals(sampleSession.id to "cont-reopen-1", fakeClient.lastStopped)
+    }
+
+    @Test
+    fun overlappingCheckAnswersReplayPendingContinuationCheck() = runTest(testDispatcher) {
+        val mc1 = MultipleChoiceArtifactView(
+            id = "mc-overlap-1",
+            createdAt = "2026-12-16T00:00:00.000Z",
+            spec = MultipleChoicePublic(
+                concept = "derivatives",
+                question = "Q1",
+                options = listOf(PublicChoiceOption("A"), PublicChoiceOption("B")),
+            ),
+        )
+        val mc2 = MultipleChoiceArtifactView(
+            id = "mc-overlap-2",
+            createdAt = "2026-12-16T00:00:00.000Z",
+            spec = MultipleChoicePublic(
+                concept = "chain rule",
+                question = "Q2",
+                options = listOf(PublicChoiceOption("C"), PublicChoiceOption("D")),
+            ),
+        )
+        val firstContGate = CompletableDeferred<Unit>()
+        var continuationCallCount = 0
+
+        val fakeClient = FakeMivraChatClient()
+        fakeClient.storedMessages.add(
+            UiMessage(
+                id = "asst-checks",
+                role = UiMessageRole.Assistant,
+                parts = listOf(
+                    UiMessagePart.DataArtifact(id = mc1.id, data = mc1),
+                    UiMessagePart.DataArtifact(id = mc2.id, data = mc2),
+                ),
+            ),
+        )
+        fakeClient.gradedAttemptHandler = { artifactId, _ ->
+            val base = if (artifactId == mc1.id) mc1 else mc2
+            ApiResult.Success(
+                base.copy(
+                    latestAttempt = MultipleChoiceAttempt(
+                        answer = MultipleChoiceAnswer(0),
+                        grade = MultipleChoiceGrade(true, 0, "Good"),
+                        createdAt = "2026-12-16T00:01:00.000Z",
+                    ),
+                ),
+            )
+        }
+        fakeClient.continuationFlowProvider = {
+            continuationCallCount += 1
+            when (continuationCallCount) {
+                // Initial openSession check -> 204
+                1 -> flowOf(ChatStreamEvent.Closed)
+                // First answer's continuation GET -> delayed 204 (waiting for second check)
+                2 -> kotlinx.coroutines.flow.flow {
+                    firstContGate.await()
+                    emit(ChatStreamEvent.Closed)
+                }
+                // Replayed pending check -> actual continuation reply!
+                else -> {
+                    fakeClient.storedMessages.add(
+                        UiMessage(
+                            id = "cont-final",
+                            role = UiMessageRole.Assistant,
+                            parts = listOf(UiMessagePart.Text(text = "Both checks answered!")),
+                        ),
+                    )
+                    flowOf(
+                        ChatStreamEvent.Chunk(UiMessageStreamChunk.Start("cont-final")),
+                        ChatStreamEvent.Chunk(UiMessageStreamChunk.TextStart("t1")),
+                        ChatStreamEvent.Chunk(UiMessageStreamChunk.TextDelta("t1", "Both checks answered!")),
+                        ChatStreamEvent.Chunk(UiMessageStreamChunk.TextEnd("t1")),
+                        ChatStreamEvent.Chunk(UiMessageStreamChunk.Finish("stop")),
+                        ChatStreamEvent.Chunk(UiMessageStreamChunk.Done),
+                    )
+                }
+            }
+        }
+
+        val vm = ChatViewModel(fakeClient)
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+        assertEquals(1, continuationCallCount)
+
+        // Submit first check -> starts delayed continuation GET (#2).
+        vm.submitMultipleChoice(mc1.id, 0)
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(2, continuationCallCount)
+
+        // Submit second check while #2 is still in flight -> queues pending continuation check.
+        vm.submitMultipleChoice(mc2.id, 0)
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(2, continuationCallCount)
+
+        // Release #2 (returns 204) -> ViewModel automatically replays #3 and receives the tutor reply!
+        firstContGate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(3, continuationCallCount)
+        assertTrue(
+            vm.uiState.value.messages.any { msg ->
+                msg.parts.filterIsInstance<UiMessagePart.Text>()
+                    .any { it.text.contains("Both checks answered!") }
             },
         )
     }

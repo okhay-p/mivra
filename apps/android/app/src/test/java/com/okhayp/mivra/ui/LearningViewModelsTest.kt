@@ -364,6 +364,15 @@ class LearningViewModelsTest {
         assertEquals(MAX_LAZY_TABLE_COLUMNS, row.cells.size)
         assertTrue(header.truncatedColumns)
         assertTrue(row.truncatedColumns)
+
+        // Uneven rows are padded to match the table's column count.
+        val uneven = "h1|h2|h3\n---|---|---\nonly1|only2\n"
+        val unevenItems = flattenMarkdownBlocksForLazyList(MarkdownParser.parse(uneven))
+        val unevenHeader = unevenItems[0] as LazyMarkdownItem.TableHeader
+        val unevenRow = unevenItems[1] as LazyMarkdownItem.TableRow
+        assertEquals(3, unevenHeader.cells.size)
+        assertEquals(3, unevenRow.cells.size)
+        assertEquals(unevenHeader.tableId, unevenRow.tableId)
     }
 
     private class FakeLearningClient : MivraLearningClient {

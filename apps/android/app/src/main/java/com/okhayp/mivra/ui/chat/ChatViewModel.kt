@@ -60,6 +60,7 @@ class ChatViewModel(
     private var activeUserMessageId: String? = null
     private var isFollowingContinuation: Boolean = false
     private var pendingContinuationStop: Boolean = false
+    private var pendingContinuationCheck: Boolean = false
     private var connectionGeneration: Long = 0L
     private var sessionGeneration: Long = 0L
     private var streamGeneration: Long = 0L
@@ -99,8 +100,12 @@ class ChatViewModel(
             if (trimmedInitial.isNotEmpty() && !_uiState.value.isStreaming) {
                 _uiState.update { it.copy(composerText = trimmedInitial) }
                 sendMessage()
-            } else if (!_uiState.value.isStreaming) {
-                loadMessages(session.id, showLoading = _uiState.value.messages.isEmpty())
+            } else if (!_uiState.value.isStreaming && !isFollowingContinuation) {
+                loadMessages(
+                    sessionId = session.id,
+                    showLoading = _uiState.value.messages.isEmpty(),
+                    checkContinuationAfter = true,
+                )
             }
             if (_uiState.value.modelPicker == null) {
                 loadModels()
@@ -117,6 +122,7 @@ class ChatViewModel(
         activeUserMessageId = null
         isFollowingContinuation = false
         pendingContinuationStop = false
+        pendingContinuationCheck = false
 
         val trimmedInitial = initialMessage?.trim().orEmpty()
         _uiState.update { state ->
@@ -139,7 +145,7 @@ class ChatViewModel(
         if (trimmedInitial.isNotEmpty()) {
             sendMessage()
         } else {
-            loadMessages(session.id, showLoading = true)
+            loadMessages(session.id, showLoading = true, checkContinuationAfter = true)
         }
     }
 
@@ -159,6 +165,7 @@ class ChatViewModel(
         activeUserMessageId = null
         isFollowingContinuation = false
         pendingContinuationStop = false
+        pendingContinuationCheck = false
         connection = null
         _uiState.value = ChatUiState()
     }
@@ -195,6 +202,7 @@ class ChatViewModel(
         activeUserMessageId = userMessageId
         isFollowingContinuation = false
         pendingContinuationStop = false
+        pendingContinuationCheck = false
 
         _uiState.update { state ->
             state.copy(
@@ -308,8 +316,15 @@ class ChatViewModel(
                     _uiState.update {
                         it.copy(submittingArtifactIds = it.submittingArtifactIds - artifactId)
                     }
-                    if (!_uiState.value.isStreaming) {
-                        followContinuation(conn, sessionId, expectedSessionGen)
+                    if (_uiState.value.isStreaming || isFollowingContinuation) {
+                        pendingContinuationCheck = true
+                    } else {
+                        followContinuation(
+                            conn = conn,
+                            sessionId = sessionId,
+                            expectedSessionGen = expectedSessionGen,
+                            eagerStreamingUi = true,
+                        )
                     }
                 }
                 is ApiResult.Failure -> {
@@ -347,6 +362,7 @@ class ChatViewModel(
         conn: ServerConnection,
         sessionId: String,
         expectedSessionGen: Long,
+        eagerStreamingUi: Boolean = true,
     ) {
         val initialModel = _uiState.value.modelPicker?.current?.model
         val accumulator = StreamingMessageAccumulator(
@@ -364,12 +380,15 @@ class ChatViewModel(
         streamJob = viewModelScope.launch {
             var streamError: String? = null
             var receivedAnyChunk = false
-            _uiState.update {
-                it.copy(
-                    streamingMessage = accumulator.snapshot().message,
-                    isStreaming = true,
-                    errorMessage = null,
-                )
+            var streamingUiActivated = eagerStreamingUi
+            if (eagerStreamingUi) {
+                _uiState.update {
+                    it.copy(
+                        streamingMessage = accumulator.snapshot().message,
+                        isStreaming = true,
+                        errorMessage = null,
+                    )
+                }
             }
             try {
                 apiClient.streamContinuation(conn, sessionId).collect { event ->
@@ -389,6 +408,15 @@ class ChatViewModel(
                                     return@collect
                                 }
                             }
+                            if (!streamingUiActivated) {
+                                streamingUiActivated = true
+                                _uiState.update {
+                                    it.copy(
+                                        streamingMessage = accumulator.snapshot().message,
+                                        isStreaming = true,
+                                    )
+                                }
+                            }
                             if (!event.errorHeader.isNullOrBlank()) {
                                 streamError = event.errorHeader
                                 _uiState.update { it.copy(errorMessage = event.errorHeader) }
@@ -401,6 +429,7 @@ class ChatViewModel(
                                 return@collect
                             }
                             receivedAnyChunk = true
+                            streamingUiActivated = true
                             val snapshot = accumulator.apply(event.chunk)
                             if (event.chunk is UiMessageStreamChunk.Error) {
                                 streamError = event.chunk.errorText
@@ -408,6 +437,7 @@ class ChatViewModel(
                             _uiState.update { state ->
                                 state.copy(
                                     streamingMessage = snapshot.message,
+                                    isStreaming = true,
                                     errorMessage = streamError ?: state.errorMessage,
                                 )
                             }
@@ -424,18 +454,20 @@ class ChatViewModel(
             } finally {
                 if (expectedSessionGen == sessionGeneration && expectedStreamGen == streamGeneration) {
                     val finalizedMessage = accumulator.snapshot().message
-                    _uiState.update { state ->
-                        val updatedMessages = if (receivedAnyChunk && finalizedMessage.parts.isNotEmpty()) {
-                            state.messages + finalizedMessage
-                        } else {
-                            state.messages
+                    if (streamingUiActivated) {
+                        _uiState.update { state ->
+                            val updatedMessages = if (receivedAnyChunk && finalizedMessage.parts.isNotEmpty()) {
+                                state.messages + finalizedMessage
+                            } else {
+                                state.messages
+                            }
+                            state.copy(
+                                messages = updatedMessages,
+                                streamingMessage = null,
+                                isStreaming = false,
+                                errorMessage = streamError ?: state.errorMessage,
+                            )
                         }
-                        state.copy(
-                            messages = updatedMessages,
-                            streamingMessage = null,
-                            isStreaming = false,
-                            errorMessage = streamError ?: state.errorMessage,
-                        )
                     }
                     activeUserMessageId = null
                     isFollowingContinuation = false
@@ -444,7 +476,21 @@ class ChatViewModel(
             }
 
             if (expectedSessionGen == sessionGeneration && expectedStreamGen == streamGeneration) {
-                refreshMessagesSilently(conn, sessionId, expectedSessionGen)
+                if (eagerStreamingUi || receivedAnyChunk || streamingUiActivated) {
+                    refreshMessagesSilently(conn, sessionId, expectedSessionGen)
+                }
+                if (pendingContinuationCheck &&
+                    expectedSessionGen == sessionGeneration &&
+                    expectedStreamGen == streamGeneration
+                ) {
+                    pendingContinuationCheck = false
+                    followContinuation(
+                        conn = conn,
+                        sessionId = sessionId,
+                        expectedSessionGen = expectedSessionGen,
+                        eagerStreamingUi = true,
+                    )
+                }
             }
         }
     }
@@ -526,7 +572,11 @@ class ChatViewModel(
         _uiState.update { it.copy(errorMessage = null) }
     }
 
-    private fun loadMessages(sessionId: String, showLoading: Boolean) {
+    private fun loadMessages(
+        sessionId: String,
+        showLoading: Boolean,
+        checkContinuationAfter: Boolean = false,
+    ) {
         val conn = connection ?: return
         val expectedSessionGen = sessionGeneration
         val expectedStreamGen = streamGeneration
@@ -548,6 +598,17 @@ class ChatViewModel(
                             isLoadingMessages = false,
                             messages = result.data,
                             errorMessage = null,
+                        )
+                    }
+                    if (checkContinuationAfter &&
+                        !_uiState.value.isStreaming &&
+                        !isFollowingContinuation
+                    ) {
+                        followContinuation(
+                            conn = conn,
+                            sessionId = sessionId,
+                            expectedSessionGen = expectedSessionGen,
+                            eagerStreamingUi = false,
                         )
                     }
                 }

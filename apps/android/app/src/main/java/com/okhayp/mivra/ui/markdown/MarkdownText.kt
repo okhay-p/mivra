@@ -141,12 +141,24 @@ fun flattenMarkdownBlocksForLazyList(blocks: List<MarkdownBlock>): List<LazyMark
                 }
                 is MarkdownBlock.Table -> {
                     val tableId = nextTableId++
+                    val maxCols = maxOf(
+                        block.headers.size,
+                        block.rows.maxOfOrNull { it.size } ?: 0,
+                    ).coerceAtMost(MAX_LAZY_TABLE_COLUMNS)
                     val truncated = block.headers.size > MAX_LAZY_TABLE_COLUMNS ||
                         block.rows.any { it.size > MAX_LAZY_TABLE_COLUMNS }
+                    fun padRow(cells: List<List<MarkdownInline>>): List<List<MarkdownInline>> {
+                        val capped = cells.take(maxCols)
+                        return if (capped.size < maxCols) {
+                            capped + List(maxCols - capped.size) { emptyList() }
+                        } else {
+                            capped
+                        }
+                    }
                     out.add(
                         LazyMarkdownItem.TableHeader(
                             tableId = tableId,
-                            cells = block.headers.take(MAX_LAZY_TABLE_COLUMNS),
+                            cells = padRow(block.headers),
                             truncatedColumns = truncated,
                         ),
                     )
@@ -154,7 +166,7 @@ fun flattenMarkdownBlocksForLazyList(blocks: List<MarkdownBlock>): List<LazyMark
                         out.add(
                             LazyMarkdownItem.TableRow(
                                 tableId = tableId,
-                                cells = row.take(MAX_LAZY_TABLE_COLUMNS),
+                                cells = padRow(row),
                                 truncatedColumns = truncated,
                             ),
                         )
