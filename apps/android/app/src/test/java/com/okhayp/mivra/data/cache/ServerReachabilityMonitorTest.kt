@@ -73,11 +73,56 @@ class ServerReachabilityMonitorTest {
         assertEquals(ReachabilityStatus.Online, monitor.state.value.status)
         assertFalse(monitor.isOffline)
 
-        // Transport failure callback marks unreachable immediately; success recovers
+        // Transport failure callback marks unreachable immediately; success triggers health verification
         monitor.reportNetworkFailure()
         assertEquals(ReachabilityStatus.OfflineServerUnreachable, monitor.state.value.status)
         monitor.reportNetworkSuccess()
+        advanceUntilIdle()
         assertEquals(ReachabilityStatus.Online, monitor.state.value.status)
+
+        monitor.close()
+    }
+
+    @Test
+    fun `late reportNetworkSuccess does not clear offline state without connectivity and healthy probe`() = runTest {
+        val networkFlow = MutableStateFlow(true)
+        var serverHealthy = false
+        val connectivity = object : NetworkConnectivitySource {
+            override fun isNetworkAvailable(): Boolean = networkFlow.value
+            override fun observeNetworkAvailable(): Flow<Boolean> = networkFlow
+        }
+        val probe = object : HealthProbe {
+            override suspend fun checkHealth(serverUrl: String): Boolean = serverHealthy
+        }
+
+        val monitor = ServerReachabilityMonitor(
+            connectivitySource = connectivity,
+            healthProbe = probe,
+            scope = this,
+            retryIntervalMs = 0L,
+            onlineCheckIntervalMs = 0L,
+        )
+
+        // Unreachable server: late in-flight success must NOT flip to Online while /api/health still fails
+        monitor.bindConnection(conn)
+        advanceUntilIdle()
+        assertEquals(ReachabilityStatus.OfflineServerUnreachable, monitor.state.value.status)
+
+        monitor.reportNetworkSuccess()
+        advanceUntilIdle()
+        assertEquals(ReachabilityStatus.OfflineServerUnreachable, monitor.state.value.status)
+        assertTrue(monitor.isOffline)
+
+        // Lost device network: late in-flight success must NOT flip to Online
+        networkFlow.value = false
+        advanceUntilIdle()
+        assertEquals(ReachabilityStatus.OfflineNoNetwork, monitor.state.value.status)
+
+        serverHealthy = true
+        monitor.reportNetworkSuccess()
+        advanceUntilIdle()
+        assertEquals(ReachabilityStatus.OfflineNoNetwork, monitor.state.value.status)
+        assertTrue(monitor.isOffline)
 
         monitor.close()
     }

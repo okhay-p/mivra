@@ -352,6 +352,8 @@ internal class InMemoryOfflineCacheStore(
     private val notes = mutableMapOf<Pair<String, String>, NoteView>()
     private val models = mutableMapOf<String, ModelPickerState>()
     private val downloadsFlow = MutableStateFlow<Map<String, Map<String, CourseDownloadRecord>>>(emptyMap())
+    var rejectNoteIds: Set<String> = emptySet()
+    var rejectImportGraphIds: Set<String> = emptySet()
 
     override suspend fun getCourses(serverKey: String) = coursesList[serverKey]
     override suspend fun saveCourses(serverKey: String, courses: List<CourseSummaryView>) {
@@ -448,13 +450,17 @@ internal class InMemoryOfflineCacheStore(
     }
 
     override suspend fun getImportGraph(serverKey: String, importId: String) = importGraphs[serverKey to importId]
-    override suspend fun saveImportGraph(serverKey: String, importId: String, graph: NoteGraph) {
+    override suspend fun saveImportGraph(serverKey: String, importId: String, graph: NoteGraph): Boolean {
+        if (importId in rejectImportGraphIds) return false
         importGraphs[serverKey to importId] = graph
+        return true
     }
 
     override suspend fun getNote(serverKey: String, noteId: String) = notes[serverKey to noteId]
-    override suspend fun saveNote(serverKey: String, note: NoteView) {
+    override suspend fun saveNote(serverKey: String, note: NoteView): Boolean {
+        if (note.id in rejectNoteIds) return false
         notes[serverKey to note.id] = note
+        return true
     }
 
     override suspend fun searchCachedNotes(serverKey: String, importId: String, query: String): List<NoteSummary>? {

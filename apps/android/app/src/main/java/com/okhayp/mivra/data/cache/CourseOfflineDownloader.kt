@@ -205,7 +205,11 @@ class CourseOfflineDownloader(
                         IllegalStateException("Could not download notes from ${vault.name}: ${it.message}"),
                     )
                 }
-                cache.saveImportGraph(serverKey, vault.id, graph)
+                if (!cache.saveImportGraph(serverKey, vault.id, graph)) {
+                    return Result.failure(
+                        IllegalStateException("Vault \"${vault.name}\" is too large to cache offline on this device."),
+                    )
+                }
                 for (node in graph.notes) {
                     val titleLower = node.title.lowercase()
                     val matchesCourse = courseKeywords.any { kw ->
@@ -222,6 +226,7 @@ class CourseOfflineDownloader(
             val allCandidateNoteIds = (prioritizedNoteIds + remainingNoteIds).toList()
             val noteIdsToFetch = allCandidateNoteIds.take(maxNotesPerDownload)
             var cachedNotesCount = 0
+            var skippedOversizedNotes = 0
             if (noteIdsToFetch.isNotEmpty()) {
                 totalSteps += noteIdsToFetch.size
                 for ((idx, noteId) in noteIdsToFetch.withIndex()) {
@@ -237,12 +242,23 @@ class CourseOfflineDownloader(
                             IllegalStateException("Could not download note ${idx + 1}: ${it.message}"),
                         )
                     }
-                    cache.saveNote(serverKey, note)
-                    cachedNotesCount += 1
+                    if (cache.saveNote(serverKey, note)) {
+                        cachedNotesCount += 1
+                    } else {
+                        skippedOversizedNotes += 1
+                    }
                     completedSteps += 1
                 }
             } else {
                 completedSteps += 1
+            }
+
+            if (skippedOversizedNotes > 0) {
+                return Result.failure(
+                    IllegalStateException(
+                        "Download incomplete: $skippedOversizedNotes note${if (skippedOversizedNotes == 1) "" else "s"} exceeded the offline cache size limit.",
+                    ),
+                )
             }
 
             val record = CourseDownloadRecord(

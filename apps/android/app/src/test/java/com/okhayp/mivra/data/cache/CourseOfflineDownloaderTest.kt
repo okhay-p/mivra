@@ -164,4 +164,21 @@ class CourseOfflineDownloaderTest {
         assertTrue(update.isFailure)
         assertEquals(42_000L, store.getCourseDownload(serverCacheKey(conn.url), "c1")?.downloadedAtMs)
     }
+
+    @Test
+    fun `oversized note skipped by cache fails download instead of marking course offline ready`() = runTest {
+        val store = InMemoryOfflineCacheStore().apply {
+            rejectNoteIds = setOf("n1")
+        }
+        val remote = FakeRemoteClient()
+        val downloader = CourseOfflineDownloader(
+            chatClient = remote,
+            learningClient = remote,
+            cache = store,
+        )
+
+        val result = downloader.downloadCourse(conn, "c1")
+        assertTrue(result.isFailure)
+        assertNull(store.getCourseDownload(serverCacheKey(conn.url), "c1"))
+    }
 }

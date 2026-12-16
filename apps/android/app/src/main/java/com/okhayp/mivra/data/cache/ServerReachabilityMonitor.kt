@@ -294,21 +294,39 @@ class ServerReachabilityMonitor(
 
     /**
      * Called by [CachingMivraClient] when any HTTP request reaches the server successfully.
+     *
+     * Never blindly clears an established offline state from a potentially late in-flight
+     * response: requires active connectivity and a fresh `/api/health` probe to leave
+     * [ReachabilityStatus.OfflineServerUnreachable].
      */
     fun reportNetworkSuccess() {
-        val wasOffline = _state.value.status != ReachabilityStatus.Online
-        if (wasOffline) {
-            _state.update {
-                it.copy(
-                    status = ReachabilityStatus.Online,
-                    isChecking = false,
-                    lastCheckedAtMs = clock(),
-                )
+        if (!connectivitySource.isNetworkAvailable()) {
+            if (_state.value.status != ReachabilityStatus.OfflineNoNetwork) {
+                probeJob?.cancel()
+                retryJob?.cancel()
+                _state.update {
+                    it.copy(
+                        status = ReachabilityStatus.OfflineNoNetwork,
+                        isChecking = false,
+                        lastCheckedAtMs = clock(),
+                    )
+                }
             }
-            scheduleRetryProbe(onlineCheckIntervalMs, replaceExisting = true)
-        } else {
-            // Preserve an existing online health timer so sustained traffic cannot defer it indefinitely.
-            scheduleRetryProbe(onlineCheckIntervalMs, replaceExisting = false)
+            return
+        }
+        when (_state.value.status) {
+            ReachabilityStatus.Online -> {
+                // Preserve an existing online health timer so sustained traffic cannot defer it indefinitely.
+                scheduleRetryProbe(onlineCheckIntervalMs, replaceExisting = false)
+            }
+            ReachabilityStatus.OfflineNoNetwork,
+            ReachabilityStatus.OfflineServerUnreachable,
+            -> {
+                // Verify recovery with a live /api/health probe before re-enabling writes.
+                if (probeJob?.isActive != true) {
+                    checkNow()
+                }
+            }
         }
     }
 

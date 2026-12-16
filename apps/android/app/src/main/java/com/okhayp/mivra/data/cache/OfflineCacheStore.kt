@@ -133,10 +133,10 @@ interface OfflineCacheStore {
     suspend fun saveImports(serverKey: String, imports: List<VaultImportView>)
 
     suspend fun getImportGraph(serverKey: String, importId: String): NoteGraph?
-    suspend fun saveImportGraph(serverKey: String, importId: String, graph: NoteGraph)
+    suspend fun saveImportGraph(serverKey: String, importId: String, graph: NoteGraph): Boolean
 
     suspend fun getNote(serverKey: String, noteId: String): NoteView?
-    suspend fun saveNote(serverKey: String, note: NoteView)
+    suspend fun saveNote(serverKey: String, note: NoteView): Boolean
     suspend fun searchCachedNotes(serverKey: String, importId: String, query: String): List<NoteSummary>?
 
     suspend fun getModels(serverKey: String): ModelPickerState?
@@ -154,25 +154,25 @@ class RoomOfflineCacheStore(
 
     private val flashcardMutationMutex = Mutex()
 
-    override suspend fun getCourses(serverKey: String): List<CourseSummaryView>? {
-        val snap = dao.getSnapshot(serverKey, SNAPSHOT_COURSES) ?: return null
-        return decodeOrNull {
-            CacheJson.decodeFromString(ListSerializer(CourseSummaryView.serializer()), snap.payloadJson)
-        }
+    override suspend fun getCourses(serverKey: String): List<CourseSummaryView>? = safeRead {
+        val snap = dao.getSnapshot(serverKey, SNAPSHOT_COURSES) ?: return@safeRead null
+        CacheJson.decodeFromString(ListSerializer(CourseSummaryView.serializer()), snap.payloadJson)
     }
 
     override suspend fun saveCourses(serverKey: String, courses: List<CourseSummaryView>) {
         val json = CacheJson.encodeToString(ListSerializer(CourseSummaryView.serializer()), courses)
+        if (!isWithinRowLimit(json)) return
         dao.upsertSnapshot(CachedSnapshotEntity(serverKey, SNAPSHOT_COURSES, json, clock()))
     }
 
-    override suspend fun getCourse(serverKey: String, courseId: String): CourseView? {
-        val raw = dao.getCourse(serverKey, courseId)?.courseJson ?: return null
-        return decodeOrNull { CacheJson.decodeFromString(CourseView.serializer(), raw) }
+    override suspend fun getCourse(serverKey: String, courseId: String): CourseView? = safeRead {
+        val raw = dao.getCourse(serverKey, courseId)?.courseJson ?: return@safeRead null
+        CacheJson.decodeFromString(CourseView.serializer(), raw)
     }
 
     override suspend fun saveCourse(serverKey: String, course: CourseView) {
         val json = CacheJson.encodeToString(CourseView.serializer(), course)
+        if (!isWithinRowLimit(json)) return
         dao.upsertCourseDetail(
             serverKey = serverKey,
             courseId = course.id,
@@ -181,13 +181,14 @@ class RoomOfflineCacheStore(
         )
     }
 
-    override suspend fun getCourseLessons(serverKey: String, courseId: String): CourseLessonsView? {
-        val raw = dao.getCourse(serverKey, courseId)?.lessonsIndexJson ?: return null
-        return decodeOrNull { CacheJson.decodeFromString(CourseLessonsView.serializer(), raw) }
+    override suspend fun getCourseLessons(serverKey: String, courseId: String): CourseLessonsView? = safeRead {
+        val raw = dao.getCourse(serverKey, courseId)?.lessonsIndexJson ?: return@safeRead null
+        CacheJson.decodeFromString(CourseLessonsView.serializer(), raw)
     }
 
     override suspend fun saveCourseLessons(serverKey: String, courseId: String, lessons: CourseLessonsView) {
         val json = CacheJson.encodeToString(CourseLessonsView.serializer(), lessons)
+        if (!isWithinRowLimit(json)) return
         dao.upsertCourseLessonsIndex(
             serverKey = serverKey,
             courseId = courseId,
@@ -196,13 +197,14 @@ class RoomOfflineCacheStore(
         )
     }
 
-    override suspend fun getCourseMastery(serverKey: String, courseId: String): MasteryRecord? {
-        val raw = dao.getCourse(serverKey, courseId)?.masteryJson ?: return null
-        return decodeOrNull { CacheJson.decodeFromString(MasteryRecord.serializer(), raw) }
+    override suspend fun getCourseMastery(serverKey: String, courseId: String): MasteryRecord? = safeRead {
+        val raw = dao.getCourse(serverKey, courseId)?.masteryJson ?: return@safeRead null
+        CacheJson.decodeFromString(MasteryRecord.serializer(), raw)
     }
 
     override suspend fun saveCourseMastery(serverKey: String, courseId: String, mastery: MasteryRecord) {
         val json = CacheJson.encodeToString(MasteryRecord.serializer(), mastery)
+        if (!isWithinRowLimit(json)) return
         dao.upsertCourseMastery(
             serverKey = serverKey,
             courseId = courseId,
@@ -211,12 +213,10 @@ class RoomOfflineCacheStore(
         )
     }
 
-    override suspend fun getLesson(serverKey: String, lessonId: String): CachedLessonRecord? {
-        val entity = dao.getLesson(serverKey, lessonId) ?: return null
-        val decoded = decodeOrNull {
-            CacheJson.decodeFromString(LessonResponse.serializer(), entity.payloadJson)
-        } ?: return null
-        return CachedLessonRecord(
+    override suspend fun getLesson(serverKey: String, lessonId: String): CachedLessonRecord? = safeRead {
+        val entity = dao.getLesson(serverKey, lessonId) ?: return@safeRead null
+        val decoded = CacheJson.decodeFromString(LessonResponse.serializer(), entity.payloadJson)
+        CachedLessonRecord(
             response = decoded,
             isFrozen = entity.isFrozen || decoded.lesson.isFrozen,
             cachedAtMs = entity.cachedAtMs,
@@ -404,47 +404,47 @@ class RoomOfflineCacheStore(
         }
     }
 
-    override suspend fun getDueReviews(serverKey: String): DueReviewQueue? {
-        val snap = dao.getSnapshot(serverKey, SNAPSHOT_DUE_REVIEWS) ?: return null
-        return decodeOrNull { CacheJson.decodeFromString(DueReviewQueue.serializer(), snap.payloadJson) }
+    override suspend fun getDueReviews(serverKey: String): DueReviewQueue? = safeRead {
+        val snap = dao.getSnapshot(serverKey, SNAPSHOT_DUE_REVIEWS) ?: return@safeRead null
+        CacheJson.decodeFromString(DueReviewQueue.serializer(), snap.payloadJson)
     }
 
     override suspend fun saveDueReviews(serverKey: String, queue: DueReviewQueue) {
         val json = CacheJson.encodeToString(DueReviewQueue.serializer(), queue)
+        if (!isWithinRowLimit(json)) return
         dao.upsertSnapshot(CachedSnapshotEntity(serverKey, SNAPSHOT_DUE_REVIEWS, json, clock()))
     }
 
-    override suspend fun getMemories(serverKey: String): List<MemoryView>? {
-        val snap = dao.getSnapshot(serverKey, SNAPSHOT_MEMORIES) ?: return null
-        return decodeOrNull {
-            CacheJson.decodeFromString(ListSerializer(MemoryView.serializer()), snap.payloadJson)
-        }
+    override suspend fun getMemories(serverKey: String): List<MemoryView>? = safeRead {
+        val snap = dao.getSnapshot(serverKey, SNAPSHOT_MEMORIES) ?: return@safeRead null
+        CacheJson.decodeFromString(ListSerializer(MemoryView.serializer()), snap.payloadJson)
     }
 
     override suspend fun saveMemories(serverKey: String, memories: List<MemoryView>) {
         val json = CacheJson.encodeToString(ListSerializer(MemoryView.serializer()), memories)
+        if (!isWithinRowLimit(json)) return
         dao.upsertSnapshot(CachedSnapshotEntity(serverKey, SNAPSHOT_MEMORIES, json, clock()))
     }
 
-    override suspend fun getGlobalMastery(serverKey: String): MasteryRecord? {
-        val snap = dao.getSnapshot(serverKey, SNAPSHOT_GLOBAL_MASTERY) ?: return null
-        return decodeOrNull { CacheJson.decodeFromString(MasteryRecord.serializer(), snap.payloadJson) }
+    override suspend fun getGlobalMastery(serverKey: String): MasteryRecord? = safeRead {
+        val snap = dao.getSnapshot(serverKey, SNAPSHOT_GLOBAL_MASTERY) ?: return@safeRead null
+        CacheJson.decodeFromString(MasteryRecord.serializer(), snap.payloadJson)
     }
 
     override suspend fun saveGlobalMastery(serverKey: String, mastery: MasteryRecord) {
         val json = CacheJson.encodeToString(MasteryRecord.serializer(), mastery)
+        if (!isWithinRowLimit(json)) return
         dao.upsertSnapshot(CachedSnapshotEntity(serverKey, SNAPSHOT_GLOBAL_MASTERY, json, clock()))
     }
 
-    override suspend fun getImports(serverKey: String): List<VaultImportView>? {
-        val snap = dao.getSnapshot(serverKey, SNAPSHOT_IMPORTS) ?: return null
-        return decodeOrNull {
-            CacheJson.decodeFromString(ListSerializer(VaultImportView.serializer()), snap.payloadJson)
-        }
+    override suspend fun getImports(serverKey: String): List<VaultImportView>? = safeRead {
+        val snap = dao.getSnapshot(serverKey, SNAPSHOT_IMPORTS) ?: return@safeRead null
+        CacheJson.decodeFromString(ListSerializer(VaultImportView.serializer()), snap.payloadJson)
     }
 
     override suspend fun saveImports(serverKey: String, imports: List<VaultImportView>) {
         val json = CacheJson.encodeToString(ListSerializer(VaultImportView.serializer()), imports)
+        if (!isWithinRowLimit(json)) return
         dao.upsertSnapshot(CachedSnapshotEntity(serverKey, SNAPSHOT_IMPORTS, json, clock()))
     }
 
@@ -453,9 +453,9 @@ class RoomOfflineCacheStore(
         CacheJson.decodeFromString(NoteGraph.serializer(), entity.payloadJson)
     }
 
-    override suspend fun saveImportGraph(serverKey: String, importId: String, graph: NoteGraph) {
+    override suspend fun saveImportGraph(serverKey: String, importId: String, graph: NoteGraph): Boolean {
         val json = CacheJson.encodeToString(NoteGraph.serializer(), graph)
-        if (!isWithinRowLimit(json)) return
+        if (!isWithinRowLimit(json)) return false
         dao.upsertImportGraph(
             CachedImportGraphEntity(
                 serverKey = serverKey,
@@ -464,6 +464,7 @@ class RoomOfflineCacheStore(
                 cachedAtMs = clock(),
             ),
         )
+        return true
     }
 
     override suspend fun getNote(serverKey: String, noteId: String): NoteView? = safeRead {
@@ -471,9 +472,9 @@ class RoomOfflineCacheStore(
         CacheJson.decodeFromString(NoteView.serializer(), entity.payloadJson)
     }
 
-    override suspend fun saveNote(serverKey: String, note: NoteView) {
+    override suspend fun saveNote(serverKey: String, note: NoteView): Boolean {
         val json = CacheJson.encodeToString(NoteView.serializer(), note)
-        if (!isWithinRowLimit(json)) return
+        if (!isWithinRowLimit(json)) return false
         dao.upsertNote(
             CachedNoteEntity(
                 serverKey = serverKey,
@@ -485,6 +486,7 @@ class RoomOfflineCacheStore(
                 cachedAtMs = clock(),
             ),
         )
+        return true
     }
 
     override suspend fun searchCachedNotes(
@@ -525,13 +527,14 @@ class RoomOfflineCacheStore(
         return matchedById.values.toList()
     }
 
-    override suspend fun getModels(serverKey: String): ModelPickerState? {
-        val snap = dao.getSnapshot(serverKey, SNAPSHOT_MODELS) ?: return null
-        return decodeOrNull { CacheJson.decodeFromString(ModelPickerState.serializer(), snap.payloadJson) }
+    override suspend fun getModels(serverKey: String): ModelPickerState? = safeRead {
+        val snap = dao.getSnapshot(serverKey, SNAPSHOT_MODELS) ?: return@safeRead null
+        CacheJson.decodeFromString(ModelPickerState.serializer(), snap.payloadJson)
     }
 
     override suspend fun saveModels(serverKey: String, models: ModelPickerState) {
         val json = CacheJson.encodeToString(ModelPickerState.serializer(), models)
+        if (!isWithinRowLimit(json)) return
         dao.upsertSnapshot(CachedSnapshotEntity(serverKey, SNAPSHOT_MODELS, json, clock()))
     }
 

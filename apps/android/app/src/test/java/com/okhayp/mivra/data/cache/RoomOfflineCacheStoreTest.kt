@@ -9,6 +9,7 @@ import com.okhayp.mivra.data.LessonProseSection
 import com.okhayp.mivra.data.LessonResponse
 import com.okhayp.mivra.data.LessonView
 import com.okhayp.mivra.data.MasteryRecord
+import com.okhayp.mivra.data.MemoryView
 import com.okhayp.mivra.data.NoteView
 import com.okhayp.mivra.data.SyllabusTopic
 import com.okhayp.mivra.data.SyllabusView
@@ -195,12 +196,21 @@ class RoomOfflineCacheStoreTest {
             title = "Huge Note",
             body = "x".repeat(RoomOfflineCacheStore.MAX_CACHED_ROW_BYTES + 1024),
         )
-        store.saveNote(serverKey, hugeNote)
+        assertEquals(false, store.saveNote(serverKey, hugeNote))
         assertNull(store.getNote(serverKey, "n-huge"))
 
-        // If an underlying DAO read throws (e.g. SQLiteBlobTooBigException), getNote degrades cleanly to null
+        // Oversized memories snapshot is skipped safely
+        val hugeMemories = listOf(
+            MemoryView(id = "m-huge", kind = "goal", text = "y".repeat(RoomOfflineCacheStore.MAX_CACHED_ROW_BYTES + 1024)),
+        )
+        store.saveMemories(serverKey, hugeMemories)
+        assertNull(store.getMemories(serverKey))
+
+        // If an underlying DAO read throws (e.g. SQLiteBlobTooBigException), reads degrade cleanly to null
         dao.throwOnGetNote = true
         assertNull(store.getNote(serverKey, "any"))
+        dao.throwOnGetSnapshot = true
+        assertNull(store.getMemories(serverKey))
     }
 }
 
@@ -223,6 +233,7 @@ private class InMemoryMivraCacheDao(
     private val snapshots = mutableMapOf<Pair<String, String>, CachedSnapshotEntity>()
     private val downloads = MutableStateFlow<Map<Pair<String, String>, CachedCourseDownloadEntity>>(emptyMap())
     var throwOnGetNote: Boolean = false
+    var throwOnGetSnapshot: Boolean = false
 
     override suspend fun getCourse(serverKey: String, courseId: String) = courses[serverKey to courseId]
 
@@ -323,7 +334,10 @@ private class InMemoryMivraCacheDao(
         importGraphs[entity.serverKey to entity.importId] = entity
     }
 
-    override suspend fun getSnapshot(serverKey: String, snapshotKey: String) = snapshots[serverKey to snapshotKey]
+    override suspend fun getSnapshot(serverKey: String, snapshotKey: String): CachedSnapshotEntity? {
+        if (throwOnGetSnapshot) throw IllegalStateException("Row too big to fit into CursorWindow")
+        return snapshots[serverKey to snapshotKey]
+    }
     override suspend fun upsertSnapshot(entity: CachedSnapshotEntity) {
         snapshots[entity.serverKey to entity.snapshotKey] = entity
     }
