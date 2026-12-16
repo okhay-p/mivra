@@ -198,6 +198,7 @@ fun SessionsScreen(
     state.renamingSession?.let { target ->
         RenameSessionDialog(
             initialTitle = target.title,
+            isOffline = isOffline,
             onDismiss = viewModel::dismissRename,
             onConfirm = { newTitle -> viewModel.confirmRename(target.id, newTitle) },
         )
@@ -206,6 +207,7 @@ fun SessionsScreen(
     state.deletingSession?.let { target ->
         DeleteSessionDialog(
             session = target,
+            isOffline = isOffline,
             onDismiss = viewModel::dismissDelete,
             onConfirm = { viewModel.confirmDelete(target.id) },
         )
@@ -399,6 +401,7 @@ private fun SessionsErrorBanner(
 @Composable
 private fun RenameSessionDialog(
     initialTitle: String,
+    isOffline: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
@@ -407,18 +410,28 @@ private fun RenameSessionDialog(
         onDismissRequest = onDismiss,
         title = { Text("Rename chat") },
         text = {
-            OutlinedTextField(
-                value = title,
-                onValueChange = { if (it.length <= 120) title = it },
-                singleLine = true,
-                label = { Text("Title") },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { if (it.length <= 120) title = it },
+                    singleLine = true,
+                    enabled = !isOffline,
+                    label = { Text("Title") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (isOffline) {
+                    Text(
+                        text = "Offline — reconnect to rename this chat.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         },
         confirmButton = {
             TextButton(
                 onClick = { onConfirm(title) },
-                enabled = title.trim().isNotEmpty(),
+                enabled = !isOffline && title.trim().isNotEmpty(),
             ) {
                 Text("Save")
             }
@@ -434,6 +447,7 @@ private fun RenameSessionDialog(
 @Composable
 private fun DeleteSessionDialog(
     session: SessionSummary,
+    isOffline: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -454,10 +468,27 @@ private fun DeleteSessionDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Delete \"$displayTitle\"?") },
-        text = { Text(description) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(description)
+                if (isOffline) {
+                    Text(
+                        text = "Offline — reconnect to delete this chat.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text("Delete", color = semantics.destructive)
+            TextButton(
+                onClick = onConfirm,
+                enabled = !isOffline,
+            ) {
+                Text(
+                    "Delete",
+                    color = if (isOffline) MaterialTheme.colorScheme.onSurfaceVariant else semantics.destructive,
+                )
             }
         },
         dismissButton = {

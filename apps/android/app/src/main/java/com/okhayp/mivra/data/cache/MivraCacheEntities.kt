@@ -131,4 +131,5 @@ data class CachedCourseDownloadEntity(
     val lessonCount: Int,
     val flashcardDeckCount: Int,
     val noteCount: Int,
+    val totalAvailableNotes: Int = noteCount,
 )

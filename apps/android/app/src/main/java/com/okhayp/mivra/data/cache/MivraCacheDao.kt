@@ -14,8 +14,101 @@ interface MivraCacheDao {
     @Query("SELECT * FROM courses WHERE serverKey = :serverKey AND courseId = :courseId LIMIT 1")
     suspend fun getCourse(serverKey: String, courseId: String): CachedCourseEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertCourse(entity: CachedCourseEntity)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCourseIfAbsent(entity: CachedCourseEntity)
+
+    @Query(
+        "UPDATE courses SET courseJson = :courseJson, cachedAtMs = :cachedAtMs " +
+            "WHERE serverKey = :serverKey AND courseId = :courseId",
+    )
+    suspend fun updateCourseJson(
+        serverKey: String,
+        courseId: String,
+        courseJson: String,
+        cachedAtMs: Long,
+    )
+
+    @Query(
+        "UPDATE courses SET lessonsIndexJson = :lessonsIndexJson, cachedAtMs = :cachedAtMs " +
+            "WHERE serverKey = :serverKey AND courseId = :courseId",
+    )
+    suspend fun updateCourseLessonsIndexJson(
+        serverKey: String,
+        courseId: String,
+        lessonsIndexJson: String,
+        cachedAtMs: Long,
+    )
+
+    @Query(
+        "UPDATE courses SET masteryJson = :masteryJson, cachedAtMs = :cachedAtMs " +
+            "WHERE serverKey = :serverKey AND courseId = :courseId",
+    )
+    suspend fun updateCourseMasteryJson(
+        serverKey: String,
+        courseId: String,
+        masteryJson: String,
+        cachedAtMs: Long,
+    )
+
+    @Transaction
+    suspend fun upsertCourseDetail(
+        serverKey: String,
+        courseId: String,
+        courseJson: String,
+        cachedAtMs: Long,
+    ) {
+        insertCourseIfAbsent(
+            CachedCourseEntity(
+                serverKey = serverKey,
+                courseId = courseId,
+                courseJson = courseJson,
+                lessonsIndexJson = null,
+                masteryJson = null,
+                cachedAtMs = cachedAtMs,
+            ),
+        )
+        updateCourseJson(serverKey, courseId, courseJson, cachedAtMs)
+    }
+
+    @Transaction
+    suspend fun upsertCourseLessonsIndex(
+        serverKey: String,
+        courseId: String,
+        lessonsIndexJson: String,
+        cachedAtMs: Long,
+    ) {
+        insertCourseIfAbsent(
+            CachedCourseEntity(
+                serverKey = serverKey,
+                courseId = courseId,
+                courseJson = null,
+                lessonsIndexJson = lessonsIndexJson,
+                masteryJson = null,
+                cachedAtMs = cachedAtMs,
+            ),
+        )
+        updateCourseLessonsIndexJson(serverKey, courseId, lessonsIndexJson, cachedAtMs)
+    }
+
+    @Transaction
+    suspend fun upsertCourseMastery(
+        serverKey: String,
+        courseId: String,
+        masteryJson: String,
+        cachedAtMs: Long,
+    ) {
+        insertCourseIfAbsent(
+            CachedCourseEntity(
+                serverKey = serverKey,
+                courseId = courseId,
+                courseJson = null,
+                lessonsIndexJson = null,
+                masteryJson = masteryJson,
+                cachedAtMs = cachedAtMs,
+            ),
+        )
+        updateCourseMasteryJson(serverKey, courseId, masteryJson, cachedAtMs)
+    }
 
     // Lessons
     @Query("SELECT * FROM lessons WHERE serverKey = :serverKey AND lessonId = :lessonId LIMIT 1")

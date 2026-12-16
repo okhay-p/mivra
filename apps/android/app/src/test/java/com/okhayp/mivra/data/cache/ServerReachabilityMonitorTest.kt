@@ -7,7 +7,9 @@ import com.okhayp.mivra.ui.courses.lessonArtifactInteractionMode
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -42,6 +44,7 @@ class ServerReachabilityMonitorTest {
             healthProbe = probe,
             scope = this,
             retryIntervalMs = 0L,
+            onlineCheckIntervalMs = 0L,
         )
 
         // Binding connection when server /api/health fails marks OfflineServerUnreachable
@@ -75,6 +78,47 @@ class ServerReachabilityMonitorTest {
         assertEquals(ReachabilityStatus.OfflineServerUnreachable, monitor.state.value.status)
         monitor.reportNetworkSuccess()
         assertEquals(ReachabilityStatus.Online, monitor.state.value.status)
+
+        monitor.close()
+    }
+
+    @Test
+    fun `healthy server becoming unreachable without connectivity transition is detected`() = runTest {
+        val networkFlow = MutableStateFlow(true)
+        var serverHealthy = true
+        val connectivity = object : NetworkConnectivitySource {
+            override fun isNetworkAvailable(): Boolean = networkFlow.value
+            override fun observeNetworkAvailable(): Flow<Boolean> = networkFlow
+        }
+        val probe = object : HealthProbe {
+            override suspend fun checkHealth(serverUrl: String): Boolean = serverHealthy
+        }
+
+        val monitor = ServerReachabilityMonitor(
+            connectivitySource = connectivity,
+            healthProbe = probe,
+            scope = this,
+            retryIntervalMs = 15_000L,
+            onlineCheckIntervalMs = 60_000L,
+        )
+
+        monitor.bindConnection(conn)
+        runCurrent()
+        assertEquals(ReachabilityStatus.Online, monitor.state.value.status)
+
+        // Server stops while Wi-Fi remains connected (no connectivity transition)
+        serverHealthy = false
+        advanceTimeBy(60_000L)
+        runCurrent()
+        assertEquals(ReachabilityStatus.OfflineServerUnreachable, monitor.state.value.status)
+        assertTrue(monitor.isOffline)
+
+        // Server comes back -> periodic offline retry recovers to Online
+        serverHealthy = true
+        advanceTimeBy(15_000L)
+        runCurrent()
+        assertEquals(ReachabilityStatus.Online, monitor.state.value.status)
+        assertFalse(monitor.isOffline)
 
         monitor.close()
     }

@@ -239,6 +239,30 @@ class CachingMivraClientTest {
         assertTrue(client.finishLesson(connA, "l-active") is ApiResult.Success)
         assertEquals(true, store.getLesson(key, "l-active")?.isFrozen)
     }
+
+    @Test
+    fun `streaming chat transport failure reports network failure to reachability monitor`() = runTest {
+        val store = InMemoryOfflineCacheStore()
+        val remote = FakeRemoteClient().apply {
+            streamChatEvent = ChatStreamEvent.Failure("Lost connection", statusCode = null, isAuthError = false)
+        }
+        var failures = 0
+        val client = CachingMivraClient(
+            chatDelegate = remote,
+            learningDelegate = remote,
+            cache = store,
+            isOffline = { false },
+            onNetworkFailure = { failures += 1 },
+        )
+
+        val event = client.streamChat(
+            connA,
+            "s1",
+            UiMessage(id = "u1", role = UiMessageRole.User, parts = listOf(UiMessagePart.Text(text = "hi"))),
+        ).first()
+        assertTrue(event is ChatStreamEvent.Failure)
+        assertEquals(1, failures)
+    }
 }
 
 internal class InMemoryOfflineCacheStore(
@@ -405,6 +429,9 @@ internal class FakeRemoteClient : MivraChatClient, MivraLearningClient {
     var totalCalls = 0
     val lessonFetchCounts = mutableMapOf<String, Int>()
     var failWith: ApiResult.Failure? = null
+    val failLessonIds = mutableMapOf<String, ApiResult.Failure>()
+    val failNoteIds = mutableMapOf<String, ApiResult.Failure>()
+    var streamChatEvent: ChatStreamEvent = ChatStreamEvent.Closed
 
     private val deckArtifact = FlashcardDeckArtifactView(
         id = "deck-1",
@@ -465,7 +492,7 @@ internal class FakeRemoteClient : MivraChatClient, MivraLearningClient {
     override suspend fun selectModel(connection: ServerConnection, selection: ModelSelection) = guarded { selection }
 
     override fun streamChat(connection: ServerConnection, sessionId: String, userMessage: UiMessage) =
-        flowOf(ChatStreamEvent.Closed)
+        flowOf(streamChatEvent)
 
     override suspend fun listCourses(connection: ServerConnection) = guarded {
         listOf(CourseSummaryView("c1", "s1", "Algorithms", lessonsFinished = 1, topicCount = 2))
@@ -505,23 +532,26 @@ internal class FakeRemoteClient : MivraChatClient, MivraLearningClient {
         LessonResponse(LessonView("l-new", courseId, topicId, "New", status = "ready"), revision = "1")
     }
 
-    override suspend fun getLesson(connection: ServerConnection, lessonId: String, after: String?) = guarded {
-        lessonFetchCounts[lessonId] = (lessonFetchCounts[lessonId] ?: 0) + 1
-        val frozen = lessonId == "l-frozen"
-        LessonResponse(
-            lesson = LessonView(
-                id = lessonId,
-                courseId = "c1",
-                topicId = if (frozen) "t1" else "t2",
-                topicTitle = if (frozen) "BFS" else "DFS",
-                status = if (frozen) "finished" else "ready",
-                sections = listOf(
-                    LessonProseSection("sec-1", "Intro", markdown = "Hello"),
-                    LessonArtifactSection("sec-2", "Cards", artifact = deckArtifact),
+    override suspend fun getLesson(connection: ServerConnection, lessonId: String, after: String?): ApiResult<LessonResponse> {
+        failLessonIds[lessonId]?.let { totalCalls += 1; return it }
+        return guarded {
+            lessonFetchCounts[lessonId] = (lessonFetchCounts[lessonId] ?: 0) + 1
+            val frozen = lessonId == "l-frozen"
+            LessonResponse(
+                lesson = LessonView(
+                    id = lessonId,
+                    courseId = "c1",
+                    topicId = if (frozen) "t1" else "t2",
+                    topicTitle = if (frozen) "BFS" else "DFS",
+                    status = if (frozen) "finished" else "ready",
+                    sections = listOf(
+                        LessonProseSection("sec-1", "Intro", markdown = "Hello"),
+                        LessonArtifactSection("sec-2", "Cards", artifact = deckArtifact),
+                    ),
                 ),
-            ),
-            revision = "rev-1",
-        )
+                revision = "rev-1",
+            )
+        }
     }
 
     override suspend fun finishLesson(connection: ServerConnection, lessonId: String) = guarded {
@@ -593,13 +623,16 @@ internal class FakeRemoteClient : MivraChatClient, MivraLearningClient {
         listOf(NoteSummary("n1", "Graph Traversal", "graphs/traversal.md"))
     }
 
-    override suspend fun getNote(connection: ServerConnection, noteId: String) = guarded {
-        NoteView(
-            id = noteId,
-            importId = "imp1",
-            path = "graphs/traversal.md",
-            title = "Graph Traversal",
-            body = "BFS explores level by level.",
-        )
+    override suspend fun getNote(connection: ServerConnection, noteId: String): ApiResult<NoteView> {
+        failNoteIds[noteId]?.let { totalCalls += 1; return it }
+        return guarded {
+            NoteView(
+                id = noteId,
+                importId = "imp1",
+                path = "graphs/traversal.md",
+                title = "Graph Traversal",
+                body = "BFS explores level by level.",
+            )
+        }
     }
 }

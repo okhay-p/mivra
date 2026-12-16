@@ -27,6 +27,7 @@ import com.okhayp.mivra.protocol.ArtifactView
 import com.okhayp.mivra.protocol.UiMessage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onEach
 import kotlinx.serialization.json.JsonElement
 
 /**
@@ -125,7 +126,13 @@ class CachingMivraClient(
         messageId: String,
     ): ApiResult<Unit> {
         if (isOffline()) return offlineWriteFailure("stop replies")
-        return chatDelegate.stopChat(connection, sessionId, messageId)
+        val result = chatDelegate.stopChat(connection, sessionId, messageId)
+        if (result is ApiResult.Success) {
+            onNetworkSuccess()
+        } else if (result.isTransportFailure()) {
+            onNetworkFailure()
+        }
+        return result
     }
 
     override suspend fun listModels(connection: ServerConnection): ApiResult<ModelPickerState> {
@@ -164,7 +171,17 @@ class CachingMivraClient(
                 ),
             )
         }
-        return chatDelegate.streamChat(connection, sessionId, userMessage)
+        return chatDelegate.streamChat(connection, sessionId, userMessage).onEach { event ->
+            when (event) {
+                is ChatStreamEvent.Failure -> {
+                    if (event.statusCode == null && !event.isAuthError) {
+                        onNetworkFailure()
+                    }
+                }
+                is ChatStreamEvent.Chunk, is ChatStreamEvent.ContinuationOpened -> onNetworkSuccess()
+                ChatStreamEvent.Closed -> Unit
+            }
+        }
     }
 
     override fun streamContinuation(
@@ -172,7 +189,17 @@ class CachingMivraClient(
         sessionId: String,
     ): Flow<ChatStreamEvent> {
         if (isOffline()) return flowOf(ChatStreamEvent.Closed)
-        return chatDelegate.streamContinuation(connection, sessionId)
+        return chatDelegate.streamContinuation(connection, sessionId).onEach { event ->
+            when (event) {
+                is ChatStreamEvent.Failure -> {
+                    if (event.statusCode == null && !event.isAuthError) {
+                        onNetworkFailure()
+                    }
+                }
+                is ChatStreamEvent.Chunk, is ChatStreamEvent.ContinuationOpened -> onNetworkSuccess()
+                ChatStreamEvent.Closed -> Unit
+            }
+        }
     }
 
     // -----------------------------------------------------------------------

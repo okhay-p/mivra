@@ -507,7 +507,11 @@ private fun CourseGoalHeaderCard(
                             add("${rec.flashcardDeckCount} flashcard deck${if (rec.flashcardDeckCount == 1) "" else "s"}")
                         }
                         if (rec.noteCount > 0) {
-                            add("${rec.noteCount} note${if (rec.noteCount == 1) "" else "s"}")
+                            if (rec.totalAvailableNotes > rec.noteCount) {
+                                add("${rec.noteCount} of ${rec.totalAvailableNotes} notes (course-prioritized)")
+                            } else {
+                                add("${rec.noteCount} note${if (rec.noteCount == 1) "" else "s"}")
+                            }
                         }
                     }.joinToString(" · ")
                     Row(

@@ -126,6 +126,7 @@ class ServerReachabilityMonitor(
     private val scope: CoroutineScope,
     private val clock: () -> Long = System::currentTimeMillis,
     private val retryIntervalMs: Long = DEFAULT_RETRY_INTERVAL_MS,
+    private val onlineCheckIntervalMs: Long = DEFAULT_ONLINE_CHECK_INTERVAL_MS,
 ) {
 
     private val _state = MutableStateFlow(
@@ -243,7 +244,9 @@ class ServerReachabilityMonitor(
                     )
                 }
                 if (nextStatus == ReachabilityStatus.OfflineServerUnreachable) {
-                    scheduleRetryProbe()
+                    scheduleRetryProbe(retryIntervalMs)
+                } else if (nextStatus == ReachabilityStatus.Online) {
+                    scheduleRetryProbe(onlineCheckIntervalMs)
                 } else {
                     retryJob?.cancel()
                 }
@@ -263,7 +266,7 @@ class ServerReachabilityMonitor(
                     )
                 }
                 if (nextStatus == ReachabilityStatus.OfflineServerUnreachable) {
-                    scheduleRetryProbe()
+                    scheduleRetryProbe(retryIntervalMs)
                 }
             }
         }
@@ -285,7 +288,7 @@ class ServerReachabilityMonitor(
             )
         }
         if (nextStatus == ReachabilityStatus.OfflineServerUnreachable) {
-            scheduleRetryProbe()
+            scheduleRetryProbe(retryIntervalMs)
         }
     }
 
@@ -293,8 +296,8 @@ class ServerReachabilityMonitor(
      * Called by [CachingMivraClient] when any HTTP request reaches the server successfully.
      */
     fun reportNetworkSuccess() {
-        retryJob?.cancel()
-        if (_state.value.status != ReachabilityStatus.Online) {
+        val wasOffline = _state.value.status != ReachabilityStatus.Online
+        if (wasOffline) {
             _state.update {
                 it.copy(
                     status = ReachabilityStatus.Online,
@@ -303,6 +306,7 @@ class ServerReachabilityMonitor(
                 )
             }
         }
+        scheduleRetryProbe(onlineCheckIntervalMs)
     }
 
     fun close() {
@@ -311,12 +315,12 @@ class ServerReachabilityMonitor(
         retryJob?.cancel()
     }
 
-    private fun scheduleRetryProbe() {
-        if (retryIntervalMs <= 0L) return
-        if (retryJob?.isActive == true) return
+    private fun scheduleRetryProbe(intervalMs: Long) {
+        retryJob?.cancel()
+        if (intervalMs <= 0L) return
         retryJob = scope.launch {
-            delay(retryIntervalMs)
-            if (currentConnection != null && _state.value.status == ReachabilityStatus.OfflineServerUnreachable) {
+            delay(intervalMs)
+            if (currentConnection != null && connectivitySource.isNetworkAvailable()) {
                 checkNow()
             }
         }
@@ -324,5 +328,6 @@ class ServerReachabilityMonitor(
 
     companion object {
         const val DEFAULT_RETRY_INTERVAL_MS = 15_000L
+        const val DEFAULT_ONLINE_CHECK_INTERVAL_MS = 60_000L
     }
 }

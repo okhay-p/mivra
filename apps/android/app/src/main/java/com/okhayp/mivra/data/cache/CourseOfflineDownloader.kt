@@ -91,10 +91,9 @@ class CourseOfflineDownloader(
                             .forEach { flashcardDeckIds.add(it) }
                     }
                     is ApiResult.Failure -> {
-                        // Fail the download if a transport/auth error occurs mid-way.
-                        if (lessonRes.statusCode == null || lessonRes.isAuthError) {
-                            return Result.failure(IllegalStateException(lessonRes.message))
-                        }
+                        return Result.failure(
+                            IllegalStateException("Could not download lesson ${index + 1}: ${lessonRes.message}"),
+                        )
                     }
                 }
                 completedSteps += 1
@@ -109,14 +108,20 @@ class CourseOfflineDownloader(
                         statusLabel = "Downloading course chat…",
                     ),
                 )
-                val messagesRes = chatClient.listMessages(connection, course.sessionId)
-                if (messagesRes is ApiResult.Success) {
-                    messagesRes.data
-                        .asSequence()
-                        .flatMap { it.parts.asSequence() }
-                        .filterIsInstance<UiMessagePart.DataArtifact>()
-                        .mapNotNull { (it.data as? FlashcardDeckArtifactView)?.id }
-                        .forEach { flashcardDeckIds.add(it) }
+                when (val messagesRes = chatClient.listMessages(connection, course.sessionId)) {
+                    is ApiResult.Success -> {
+                        messagesRes.data
+                            .asSequence()
+                            .flatMap { it.parts.asSequence() }
+                            .filterIsInstance<UiMessagePart.DataArtifact>()
+                            .mapNotNull { (it.data as? FlashcardDeckArtifactView)?.id }
+                            .forEach { flashcardDeckIds.add(it) }
+                    }
+                    is ApiResult.Failure -> {
+                        return Result.failure(
+                            IllegalStateException("Could not download course chat: ${messagesRes.message}"),
+                        )
+                    }
                 }
             }
             completedSteps += 1
@@ -133,8 +138,13 @@ class CourseOfflineDownloader(
                             statusLabel = "Downloading flashcards (${idx + 1}/${flashcardDeckIds.size})…",
                         ),
                     )
-                    if (learningClient.getFlashcardSchedule(connection, deckId) is ApiResult.Success) {
-                        cachedFlashcardDecksCount += 1
+                    when (val scheduleRes = learningClient.getFlashcardSchedule(connection, deckId)) {
+                        is ApiResult.Success -> cachedFlashcardDecksCount += 1
+                        is ApiResult.Failure -> {
+                            return Result.failure(
+                                IllegalStateException("Could not download flashcard deck: ${scheduleRes.message}"),
+                            )
+                        }
                     }
                     completedSteps += 1
                 }
@@ -149,9 +159,15 @@ class CourseOfflineDownloader(
                 ),
             )
             val prioritizedNoteIds = linkedSetOf<String>()
-            val memoriesRes = learningClient.listMemories(connection)
-            if (memoriesRes is ApiResult.Success) {
-                memoriesRes.data.mapNotNull { it.source?.noteId }.forEach { prioritizedNoteIds.add(it) }
+            when (val memoriesRes = learningClient.listMemories(connection)) {
+                is ApiResult.Success -> {
+                    memoriesRes.data.mapNotNull { it.source?.noteId }.forEach { prioritizedNoteIds.add(it) }
+                }
+                is ApiResult.Failure -> {
+                    return Result.failure(
+                        IllegalStateException("Could not download learner memory: ${memoriesRes.message}"),
+                    )
+                }
             }
             val courseKeywords = buildSet {
                 course.syllabus?.topics?.forEach { topic ->
@@ -160,27 +176,38 @@ class CourseOfflineDownloader(
                 }
             }
             val remainingNoteIds = linkedSetOf<String>()
-            val importsRes = learningClient.listImports(connection)
-            if (importsRes is ApiResult.Success) {
-                for (vault in importsRes.data) {
-                    val graphRes = learningClient.getImportGraph(connection, vault.id)
-                    if (graphRes is ApiResult.Success) {
-                        for (node in graphRes.data.notes) {
-                            val titleLower = node.title.lowercase()
-                            val matchesCourse = courseKeywords.any { kw ->
-                                kw.length >= 3 && (titleLower.contains(kw) || kw.contains(titleLower))
-                            }
-                            if (matchesCourse) {
-                                prioritizedNoteIds.add(node.id)
-                            } else {
-                                remainingNoteIds.add(node.id)
-                            }
-                        }
+            val imports = when (val importsRes = learningClient.listImports(connection)) {
+                is ApiResult.Success -> importsRes.data
+                is ApiResult.Failure -> {
+                    return Result.failure(
+                        IllegalStateException("Could not download note vaults: ${importsRes.message}"),
+                    )
+                }
+            }
+            for (vault in imports) {
+                val graph = when (val graphRes = learningClient.getImportGraph(connection, vault.id)) {
+                    is ApiResult.Success -> graphRes.data
+                    is ApiResult.Failure -> {
+                        return Result.failure(
+                            IllegalStateException("Could not download notes from ${vault.name}: ${graphRes.message}"),
+                        )
+                    }
+                }
+                for (node in graph.notes) {
+                    val titleLower = node.title.lowercase()
+                    val matchesCourse = courseKeywords.any { kw ->
+                        kw.length >= 3 && (titleLower.contains(kw) || kw.contains(titleLower))
+                    }
+                    if (matchesCourse) {
+                        prioritizedNoteIds.add(node.id)
+                    } else {
+                        remainingNoteIds.add(node.id)
                     }
                 }
             }
 
-            val noteIdsToFetch = (prioritizedNoteIds + remainingNoteIds).take(maxNotesPerDownload)
+            val allCandidateNoteIds = (prioritizedNoteIds + remainingNoteIds).toList()
+            val noteIdsToFetch = allCandidateNoteIds.take(maxNotesPerDownload)
             var cachedNotesCount = 0
             if (noteIdsToFetch.isNotEmpty()) {
                 totalSteps += noteIdsToFetch.size
@@ -192,8 +219,13 @@ class CourseOfflineDownloader(
                             statusLabel = "Downloading note ${idx + 1} of ${noteIdsToFetch.size}…",
                         ),
                     )
-                    if (learningClient.getNote(connection, noteId) is ApiResult.Success) {
-                        cachedNotesCount += 1
+                    when (val noteRes = learningClient.getNote(connection, noteId)) {
+                        is ApiResult.Success -> cachedNotesCount += 1
+                        is ApiResult.Failure -> {
+                            return Result.failure(
+                                IllegalStateException("Could not download note ${idx + 1}: ${noteRes.message}"),
+                            )
+                        }
                     }
                     completedSteps += 1
                 }
@@ -207,6 +239,7 @@ class CourseOfflineDownloader(
                 lessonCount = cachedLessonsCount,
                 flashcardDeckCount = cachedFlashcardDecksCount,
                 noteCount = cachedNotesCount,
+                totalAvailableNotes = allCandidateNoteIds.size,
             )
             cache.saveCourseDownload(serverKey, record)
             return Result.success(record)

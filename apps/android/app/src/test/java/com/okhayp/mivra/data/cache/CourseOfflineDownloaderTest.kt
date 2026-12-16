@@ -5,6 +5,7 @@ import com.okhayp.mivra.data.ServerConnection
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -83,5 +84,52 @@ class CourseOfflineDownloaderTest {
 
         val result = downloader.downloadCourse(conn, "c1")
         assertTrue(result.isFailure)
+        assertNull(store.getCourseDownload(serverCacheKey(conn.url), "c1"))
+    }
+
+    @Test
+    fun `mid download lesson HTTP 500 fails download and does not mark course offline ready`() = runTest {
+        val store = InMemoryOfflineCacheStore()
+        val remote = FakeRemoteClient().apply {
+            failLessonIds["l-active"] = ApiResult.Failure("Server error", statusCode = 500)
+        }
+        val cachingClient = CachingMivraClient(
+            chatDelegate = remote,
+            learningDelegate = remote,
+            cache = store,
+            isOffline = { false },
+        )
+        val downloader = CourseOfflineDownloader(
+            chatClient = cachingClient,
+            learningClient = cachingClient,
+            cache = store,
+        )
+
+        val result = downloader.downloadCourse(conn, "c1")
+        assertTrue(result.isFailure)
+        assertNull(store.getCourseDownload(serverCacheKey(conn.url), "c1"))
+    }
+
+    @Test
+    fun `mid download flashcard or note failure fails download and does not mark course offline ready`() = runTest {
+        val store = InMemoryOfflineCacheStore()
+        val remote = FakeRemoteClient().apply {
+            failNoteIds["n1"] = ApiResult.Failure("Database busy", statusCode = 503)
+        }
+        val cachingClient = CachingMivraClient(
+            chatDelegate = remote,
+            learningDelegate = remote,
+            cache = store,
+            isOffline = { false },
+        )
+        val downloader = CourseOfflineDownloader(
+            chatClient = cachingClient,
+            learningClient = cachingClient,
+            cache = store,
+        )
+
+        val result = downloader.downloadCourse(conn, "c1")
+        assertTrue(result.isFailure)
+        assertNull(store.getCourseDownload(serverCacheKey(conn.url), "c1"))
     }
 }
