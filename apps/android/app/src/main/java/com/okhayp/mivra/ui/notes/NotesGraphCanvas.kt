@@ -2,6 +2,7 @@ package com.okhayp.mivra.ui.notes
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,14 +18,17 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,15 +45,18 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.okhayp.mivra.data.NoteGraphView
 import com.okhayp.mivra.data.NoteGraphViewNode
 import com.okhayp.mivra.ui.canvas.NotesGraphEdgeInput
+import com.okhayp.mivra.ui.canvas.NotesGraphLayout
 import com.okhayp.mivra.ui.canvas.NotesGraphNodeInput
 import com.okhayp.mivra.ui.canvas.ZoomableCanvasViewport
 import com.okhayp.mivra.ui.canvas.layoutNotesGraph
 import com.okhayp.mivra.ui.canvas.withCanvasTransform
+import com.okhayp.mivra.ui.canvas.worldSp
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.hypot
 import kotlin.math.max
 
@@ -60,17 +67,33 @@ private const val MIN_HIT_RADIUS = 16f
  * Interactive native Compose Canvas renderer for the Notes / Global Concept Graph
  * (ADR-014, ADR-020, issue #205).
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun NotesGraphCanvas(
     view: NoteGraphView,
     onOpenNote: (noteId: String, title: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val layout = remember(view.nodes, view.edges) {
-        layoutNotesGraph(
-            nodesInput = view.nodes.map { NotesGraphNodeInput(id = it.id, kind = it.kind) },
-            edgesInput = view.edges.map { NotesGraphEdgeInput(from = it.from, to = it.to) },
-        )
+    val computedLayout by produceState<NotesGraphLayout?>(initialValue = null, key1 = view.nodes, key2 = view.edges) {
+        value = null
+        value = withContext(Dispatchers.Default) {
+            layoutNotesGraph(
+                nodesInput = view.nodes.map { NotesGraphNodeInput(id = it.id, kind = it.kind) },
+                edgesInput = view.edges.map { NotesGraphEdgeInput(from = it.from, to = it.to) },
+            )
+        }
+    }
+    val layout = computedLayout
+    if (layout == null) {
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(380.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            LoadingIndicator()
+        }
+        return
     }
     var selectedNodeId by remember(view) { mutableStateOf<String?>(null) }
     val nodeById = remember(view.nodes) { view.nodes.associateBy { it.id } }
@@ -240,7 +263,7 @@ fun NotesGraphCanvas(
                                 text = node.label,
                                 style = TextStyle(
                                     color = labelColor.copy(alpha = alpha),
-                                    fontSize = if (isSelected) 11.sp else 9.5.sp,
+                                    fontSize = worldSp(if (isSelected) 11f else 9.5f),
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                 ),
                                 maxLines = 1,

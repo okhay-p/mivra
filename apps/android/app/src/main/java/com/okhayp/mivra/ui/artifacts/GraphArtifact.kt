@@ -39,7 +39,6 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.okhayp.mivra.protocol.GraphArtifactView
 import com.okhayp.mivra.ui.canvas.GraphLayoutMode
 import com.okhayp.mivra.ui.canvas.ZoomableCanvasViewport
@@ -47,6 +46,7 @@ import com.okhayp.mivra.ui.canvas.formatGraphEdgeText
 import com.okhayp.mivra.ui.canvas.graphStateAt
 import com.okhayp.mivra.ui.canvas.layoutGraph
 import com.okhayp.mivra.ui.canvas.withCanvasTransform
+import com.okhayp.mivra.ui.canvas.worldSp
 import com.okhayp.mivra.ui.markdown.MarkdownText
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
 import kotlin.math.roundToInt
@@ -203,7 +203,7 @@ fun GraphArtifact(
                         }
                         val style = TextStyle(
                             color = textColor,
-                            fontSize = 11.sp,
+                            fontSize = worldSp(11f),
                             fontFamily = FontFamily.Monospace,
                             fontWeight = if (tone == "active") FontWeight.SemiBold else FontWeight.Normal,
                         )
@@ -294,7 +294,7 @@ fun GraphArtifact(
                         val displayText = if (tone == "done") "\u2713 $rawLabel" else rawLabel
                         val style = TextStyle(
                             color = textColor,
-                            fontSize = 11.5.sp,
+                            fontSize = worldSp(12f),
                             fontFamily = FontFamily.Monospace,
                             fontWeight = if (tone == "active") FontWeight.SemiBold else FontWeight.Medium,
                         )

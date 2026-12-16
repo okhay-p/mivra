@@ -128,10 +128,12 @@ class NotesMemoryViewModel(
         val conn = currentConnection ?: return
         val expectedGen = connectionGeneration
         graphJob?.cancel()
+        val switchingScope = _uiState.value.graphScope != scope
         _uiState.update {
             it.copy(
                 graphScope = scope,
                 isLoadingGraph = true,
+                graphView = if (switchingScope) null else it.graphView,
                 errorMessage = null,
             )
         }

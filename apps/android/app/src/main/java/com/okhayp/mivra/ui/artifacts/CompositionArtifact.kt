@@ -54,7 +54,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -234,9 +233,7 @@ fun CompositionArtifact(
                     },
                     label = "composition-step-stage",
                 ) { step ->
-                    CompositionGroupsStage(
-                        groups = step.groups,
-                        connectorRequests = connectorRequests,
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .graphicsLayer(
@@ -244,9 +241,16 @@ fun CompositionArtifact(
                                 scaleY = stageScale,
                                 translationX = stageOffset.x,
                                 translationY = stageOffset.y,
-                            )
-                            .padding(10.dp),
-                    )
+                            ),
+                    ) {
+                        CompositionGroupsStage(
+                            groups = step.groups,
+                            connectorRequests = connectorRequests,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                        )
+                    }
                 }
 
                 if (stageScale != 1f || stageOffset != Offset.Zero) {
@@ -274,7 +278,7 @@ private fun CompositionGroupsStage(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    var stageRoot by remember { mutableStateOf(Offset.Zero) }
+    var stageCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var stageWidthPx by remember { mutableFloatStateOf(0f) }
     var stageHeightPx by remember { mutableFloatStateOf(0f) }
     val cardBoxes = remember(groups) { mutableStateMapOf<String, CanvasBox>() }
@@ -305,19 +309,21 @@ private fun CompositionGroupsStage(
         label = "connector-alpha",
     )
 
-    fun recordRelativeBox(coords: LayoutCoordinates): CanvasBox {
-        val pos = coords.positionInRoot() - stageRoot
+    fun recordRelativeBox(childCoords: LayoutCoordinates): CanvasBox? {
+        val parent = stageCoords ?: return null
+        if (!parent.isAttached || !childCoords.isAttached) return null
+        val pos = parent.localPositionOf(childCoords, Offset.Zero)
         return CanvasBox(
             x = pos.x,
             y = pos.y,
-            width = coords.size.width.toFloat(),
-            height = coords.size.height.toFloat(),
+            width = childCoords.size.width.toFloat(),
+            height = childCoords.size.height.toFloat(),
         )
     }
 
     BoxWithConstraints(
         modifier = modifier.onGloballyPositioned { coords ->
-            stageRoot = coords.positionInRoot()
+            stageCoords = coords
             stageWidthPx = coords.size.width.toFloat()
             stageHeightPx = coords.size.height.toFloat()
         },
@@ -338,14 +344,10 @@ private fun CompositionGroupsStage(
                         CompositionGroupColumn(
                             group = group,
                             onHeadingPositioned = { coords ->
-                                if (stageWidthPx > 0f) {
-                                    obstacleBoxes[group.id] = recordRelativeBox(coords)
-                                }
+                                recordRelativeBox(coords)?.let { obstacleBoxes[group.id] = it }
                             },
                             onEntityPositioned = { entityId, coords ->
-                                if (stageWidthPx > 0f) {
-                                    cardBoxes[entityId] = recordRelativeBox(coords)
-                                }
+                                recordRelativeBox(coords)?.let { cardBoxes[entityId] = it }
                             },
                             modifier = Modifier.weight(1f),
                         )

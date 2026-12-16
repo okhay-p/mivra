@@ -445,6 +445,23 @@ const startDrillSession = createRoute({
   },
 });
 
+const getDueFlashcards = createRoute({
+  method: "get",
+  path: "/flashcards/due",
+  description:
+    "Aggregate count of self-rated flashcards whose SM-2 schedule is currently due (ADR-009, ADR-020). Separate from the graded review queue.",
+  responses: {
+    200: {
+      description: "Due flashcard summary",
+      content: {
+        "application/json": {
+          schema: z.object({ dueCount: z.number().int().nonnegative(), asOf: z.string().datetime() }).strict(),
+        },
+      },
+    },
+  },
+});
+
 const getFlashcardSchedule = createRoute({
   method: "get",
   path: "/artifacts/{id}/flashcards",
@@ -1950,6 +1967,7 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
       if (!result.ok) return c.json({ error: result.message }, 409);
       return c.json({ session: toSessionJson(result.session), message: result.message }, 201);
     })
+    .openapi(getDueFlashcards, (c) => c.json(flashcards.dueSummary(), 200))
     .openapi(getFlashcardSchedule, (c) => {
       const result = readDeckSchedule(c.req.valid("param").id, { store, flashcards });
       return result.ok ? c.json(result.value, 200) : c.json({ error: result.error.message }, 404);

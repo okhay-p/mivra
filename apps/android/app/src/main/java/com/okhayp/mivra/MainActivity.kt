@@ -13,23 +13,35 @@ import com.okhayp.mivra.notifications.ReviewNotificationManager
 import com.okhayp.mivra.ui.share.IncomingShare
 import com.okhayp.mivra.ui.share.extractIncomingShare
 
+private const val STATE_CONSUMED_SHARE_INTENT = "com.okhayp.mivra.CONSUMED_SHARE_INTENT"
+
 class MainActivity : ComponentActivity() {
 
-    private var pendingShare by mutableStateOf<IncomingShare?>(null)
+    private var deliveredShareEvent by mutableStateOf<Pair<Long, IncomingShare>?>(null)
+    private var shareEventSeq: Long = 0L
     private var pendingOpenTab by mutableStateOf<String?>(null)
+    private var consumedInitialShareIntent: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleIntent(intent)
+        consumedInitialShareIntent = savedInstanceState?.getBoolean(STATE_CONSUMED_SHARE_INTENT, false) == true
+        if (!consumedInitialShareIntent) {
+            handleIntent(intent)
+        }
         enableEdgeToEdge()
         setContent {
             MivraApp(
-                incomingShare = pendingShare,
-                onDismissIncomingShare = { pendingShare = null },
+                incomingShareEvent = deliveredShareEvent,
+                onConsumedShareEvent = { deliveredShareEvent = null },
                 requestedOpenTab = pendingOpenTab,
                 onConsumedOpenTab = { pendingOpenTab = null },
             )
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_CONSUMED_SHARE_INTENT, consumedInitialShareIntent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -48,9 +60,13 @@ class MainActivity : ComponentActivity() {
             }
             intent.removeExtra(EXTRA_OPEN_TAB)
         }
-        val share = extractIncomingShare(intent, contentResolver)
+        val share = extractIncomingShare(intent)
         if (share != null) {
-            pendingShare = share
+            consumedInitialShareIntent = true
+            shareEventSeq += 1L
+            deliveredShareEvent = shareEventSeq to share
+            // Clear the ACTION_SEND payload so subsequent recreations never re-deliver it.
+            setIntent(Intent(Intent.ACTION_MAIN))
         }
     }
 }

@@ -306,6 +306,12 @@ data class FlashcardDeckSchedule(
     val cards: List<FlashcardSchedule> = emptyList(),
 )
 
+@Serializable
+data class DueFlashcardsSummary(
+    val dueCount: Int = 0,
+    val asOf: String = "",
+)
+
 // ---------------------------------------------------------------------------
 // Notes & Memory Summary (ADR-009, ADR-014)
 // ---------------------------------------------------------------------------
@@ -598,6 +604,7 @@ interface MivraLearningClient {
     ): ApiResult<ArtifactView>
 
     suspend fun getDueReviews(connection: ServerConnection): ApiResult<DueReviewQueue>
+    suspend fun getDueFlashcards(connection: ServerConnection): ApiResult<DueFlashcardsSummary>
     suspend fun startReview(connection: ServerConnection, concepts: List<String>? = null): ApiResult<StartReviewResponse>
     suspend fun startDrill(connection: ServerConnection, prerequisite: String, concept: String): ApiResult<StartDrillResponse>
     suspend fun getFlashcardSchedule(connection: ServerConnection, artifactId: String): ApiResult<FlashcardDeckSchedule>
@@ -620,26 +627,21 @@ interface MivraLearningClient {
         depth: Int = 2,
         tag: String? = null,
         folder: String? = null,
-    ): ApiResult<NoteGraphView> = ApiResult.Failure("Not supported")
+    ): ApiResult<NoteGraphView>
 
     suspend fun getConceptGraphView(
         connection: ServerConnection,
         mode: String = "auto",
         focus: String? = null,
         depth: Int = 2,
-    ): ApiResult<NoteGraphView> = ApiResult.Failure("Not supported")
+    ): ApiResult<NoteGraphView>
 
     suspend fun findImportNotes(connection: ServerConnection, importId: String, query: String): ApiResult<List<NoteSummary>>
     suspend fun getNote(connection: ServerConnection, noteId: String): ApiResult<NoteView>
 
-    suspend fun getRoadmap(connection: ServerConnection, roadmapId: String): ApiResult<RoadmapView> =
-        ApiResult.Failure("Not supported")
-
-    suspend fun getSessionRoadmap(connection: ServerConnection, sessionId: String): ApiResult<RoadmapView> =
-        ApiResult.Failure("Not supported")
-
-    suspend fun listSources(connection: ServerConnection): ApiResult<List<SourceView>> =
-        ApiResult.Failure("Not supported")
+    suspend fun getRoadmap(connection: ServerConnection, roadmapId: String): ApiResult<RoadmapView>
+    suspend fun getSessionRoadmap(connection: ServerConnection, sessionId: String): ApiResult<RoadmapView>
+    suspend fun listSources(connection: ServerConnection): ApiResult<List<SourceView>>
 
     suspend fun createTextSource(
         connection: ServerConnection,
@@ -647,12 +649,12 @@ interface MivraLearningClient {
         content: String,
         kind: String = "text",
         sessionId: String? = null,
-    ): ApiResult<SourceView> = ApiResult.Failure("Not supported")
+    ): ApiResult<SourceView>
 
     suspend fun uploadSourceFile(
         connection: ServerConnection,
         filename: String,
         mimeType: String,
         bytes: ByteArray,
-    ): ApiResult<SourceView> = ApiResult.Failure("Not supported")
+    ): ApiResult<SourceView>
 }

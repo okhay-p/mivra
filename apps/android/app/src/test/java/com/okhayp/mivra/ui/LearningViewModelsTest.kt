@@ -7,6 +7,7 @@ import com.okhayp.mivra.data.CourseLessonTopicRow
 import com.okhayp.mivra.data.CourseLessonsView
 import com.okhayp.mivra.data.CourseSummaryView
 import com.okhayp.mivra.data.CourseView
+import com.okhayp.mivra.data.DueFlashcardsSummary
 import com.okhayp.mivra.data.DueReviewItem
 import com.okhayp.mivra.data.DueReviewQueue
 import com.okhayp.mivra.data.FlashcardDeckSchedule
@@ -22,11 +23,14 @@ import com.okhayp.mivra.data.MemoryView
 import com.okhayp.mivra.data.MivraLearningClient
 import com.okhayp.mivra.data.NoteGraph
 import com.okhayp.mivra.data.NoteGraphNote
+import com.okhayp.mivra.data.NoteGraphView
 import com.okhayp.mivra.data.NoteSummary
 import com.okhayp.mivra.data.NoteView
 import com.okhayp.mivra.data.PrerequisiteRecommendation
+import com.okhayp.mivra.data.RoadmapView
 import com.okhayp.mivra.data.ServerConnection
 import com.okhayp.mivra.data.SessionSummary
+import com.okhayp.mivra.data.SourceView
 import com.okhayp.mivra.data.StartDrillResponse
 import com.okhayp.mivra.data.StartReviewResponse
 import com.okhayp.mivra.data.SyllabusTopic
@@ -672,5 +676,53 @@ class LearningViewModelsTest {
                     body = noteBody,
                 ),
             )
+
+        override suspend fun getDueFlashcards(connection: ServerConnection): ApiResult<DueFlashcardsSummary> =
+            ApiResult.Success(DueFlashcardsSummary(dueCount = 0))
+
+        override suspend fun getImportGraphView(
+            connection: ServerConnection,
+            importId: String,
+            mode: String,
+            focus: String?,
+            depth: Int,
+            tag: String?,
+            folder: String?,
+        ): ApiResult<NoteGraphView> = ApiResult.Success(NoteGraphView())
+
+        override suspend fun getConceptGraphView(
+            connection: ServerConnection,
+            mode: String,
+            focus: String?,
+            depth: Int,
+        ): ApiResult<NoteGraphView> = ApiResult.Success(NoteGraphView())
+
+        override suspend fun getRoadmap(connection: ServerConnection, roadmapId: String): ApiResult<RoadmapView> =
+            ApiResult.Success(RoadmapView(id = roadmapId, sessionId = "s-rm", title = "Roadmap", goal = "Goal"))
+
+        override suspend fun getSessionRoadmap(connection: ServerConnection, sessionId: String): ApiResult<RoadmapView> =
+            ApiResult.Success(RoadmapView(id = "rm-1", sessionId = sessionId, title = "Roadmap", goal = "Goal"))
+
+        override suspend fun listSources(connection: ServerConnection): ApiResult<List<SourceView>> =
+            ApiResult.Success(emptyList())
+
+        override suspend fun createTextSource(
+            connection: ServerConnection,
+            title: String?,
+            content: String,
+            kind: String,
+            sessionId: String?,
+        ): ApiResult<SourceView> = ApiResult.Success(
+            SourceView(id = "src-1", filename = title ?: "note.txt", kind = kind),
+        )
+
+        override suspend fun uploadSourceFile(
+            connection: ServerConnection,
+            filename: String,
+            mimeType: String,
+            bytes: ByteArray,
+        ): ApiResult<SourceView> = ApiResult.Success(
+            SourceView(id = "src-2", filename = filename, kind = "pdf", byteSize = bytes.size),
+        )
     }
 }

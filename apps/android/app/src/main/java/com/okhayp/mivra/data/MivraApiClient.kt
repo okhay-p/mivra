@@ -66,12 +66,16 @@ interface PairingVerifier {
     suspend fun verifyConnection(rawUrl: String, rawToken: String): PairingVerificationResult
 }
 
+interface HealthProbe {
+    suspend fun checkHealth(serverUrl: String): Boolean
+}
+
 /**
  * HTTP & SSE client for verifying and talking to a Mivra server (ADR-020).
  */
 class MivraApiClient(
     private val httpClient: OkHttpClient = defaultOkHttpClient(),
-) : PairingVerifier, MivraChatClient, MivraLearningClient {
+) : PairingVerifier, HealthProbe, MivraChatClient, MivraLearningClient {
 
     private val streamingClient: OkHttpClient by lazy {
         httpClient.newBuilder()
@@ -85,6 +89,39 @@ class MivraApiClient(
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(35, TimeUnit.SECONDS)
             .build()
+    }
+
+    private val healthProbeClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(5, TimeUnit.SECONDS)
+            .build()
+    }
+
+    override suspend fun checkHealth(serverUrl: String): Boolean {
+        val base = serverUrl.trim().trimEnd('/').toHttpUrlOrNull() ?: return false
+        val url = base.newBuilder()
+            .addPathSegment("api")
+            .addPathSegment("health")
+            .build()
+        val request = Request.Builder().url(url).get().build()
+        return withContext(Dispatchers.IO) {
+            when (val outcome = executeBounded(request, maxBytes = MAX_HEALTH_BODY_BYTES, client = healthProbeClient)) {
+                is BoundedOutcome.Success -> {
+                    if (outcome.code !in 200..299) {
+                        false
+                    } else {
+                        try {
+                            MivraJson.decodeFromString<HealthResponse>(outcome.body).ok
+                        } catch (_: Exception) {
+                            false
+                        }
+                    }
+                }
+                is BoundedOutcome.Failure, BoundedOutcome.TooLarge -> false
+            }
+        }
     }
 
     /**
@@ -603,6 +640,13 @@ class MivraApiClient(
             ?: return ApiResult.Failure("Invalid server URL.")
         val request = authorizedRequest(url, connection.token).get().build()
         return executeJson(request, DueReviewQueue.serializer())
+    }
+
+    override suspend fun getDueFlashcards(connection: ServerConnection): ApiResult<DueFlashcardsSummary> {
+        val url = buildUrl(connection, "api", "flashcards", "due")
+            ?: return ApiResult.Failure("Invalid server URL.")
+        val request = authorizedRequest(url, connection.token).get().build()
+        return executeJson(request, DueFlashcardsSummary.serializer())
     }
 
     override suspend fun startReview(

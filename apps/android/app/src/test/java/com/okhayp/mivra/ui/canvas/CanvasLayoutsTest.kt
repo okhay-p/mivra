@@ -301,4 +301,46 @@ class CanvasLayoutsTest {
         assertEquals(140, largeLayout.nodes.size)
         assertTrue(largeLayout.nodes.all { it.x.isFinite() && it.y.isFinite() })
     }
+
+    // -----------------------------------------------------------------------
+    // World-space text scaling & zoomed connector invariance (Review fixes #4 & #5)
+    // -----------------------------------------------------------------------
+
+    @Test
+    fun `worldPxToSp measures to identical world pixels at mdpi, xxhdpi, and scaled fonts`() {
+        val cases = listOf(
+            Triple(12f, 1f, 1f), // mdpi
+            Triple(12f, 3f, 1f), // xxhdpi
+            Triple(12f, 3f, 1.3f), // xxhdpi + large accessibility font
+            Triple(13f, 2f, 1.15f), // xhdpi
+        )
+        for ((worldPx, density, fontScale) in cases) {
+            val sp = worldPxToSp(worldPx, density = density, fontScale = fontScale)
+            val measuredPx = sp.value * density * fontScale
+            assertEquals(worldPx, measuredPx, 0.01f)
+        }
+    }
+
+    @Test
+    fun `routeConnectors produces consistent two-group layout at 1x and 2x stage scales`() {
+        val cards1x = mapOf(
+            "left" to CanvasBox(10f, 40f, 190f, 70f),
+            "right" to CanvasBox(280f, 40f, 190f, 70f),
+        )
+        val requests = listOf(ConnectorRequest("c1", from = "left", to = "right"))
+        val layout1x = routeConnectors(500f, 200f, cards1x, emptyList(), requests)
+        assertEquals(1, layout1x.connectors.size)
+
+        // Stage-local coordinates remain untransformed regardless of outer 2x graphicsLayer zoom,
+        // and even when boxes are scaled uniformly by 2x, routing still connects the facing edges.
+        val cards2x = cards1x.mapValues { (_, b) ->
+            CanvasBox(b.x * 2f, b.y * 2f, b.width * 2f, b.height * 2f)
+        }
+        val layout2x = routeConnectors(1000f, 400f, cards2x, emptyList(), requests)
+        assertEquals(1, layout2x.connectors.size)
+        val c1 = layout1x.connectors.first()
+        val c2 = layout2x.connectors.first()
+        assertEquals(c1.points.first().x * 2f, c2.points.first().x, 0.5f)
+        assertEquals(c1.points.last().x * 2f, c2.points.last().x, 0.5f)
+    }
 }

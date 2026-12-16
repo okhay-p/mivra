@@ -43,7 +43,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.okhayp.mivra.protocol.SetDiagramArtifactView
 import com.okhayp.mivra.protocol.SetDiagramRegion
 import com.okhayp.mivra.protocol.SetDiagramSpec
@@ -57,6 +56,7 @@ import com.okhayp.mivra.ui.canvas.regionBorderLoops
 import com.okhayp.mivra.ui.canvas.regionMask
 import com.okhayp.mivra.ui.canvas.setDiagramStateAt
 import com.okhayp.mivra.ui.canvas.withCanvasTransform
+import com.okhayp.mivra.ui.canvas.worldSp
 import com.okhayp.mivra.ui.markdown.MarkdownText
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
 import kotlin.math.roundToInt
@@ -209,7 +209,7 @@ fun SetDiagramArtifact(
                             text = universeLabel,
                             style = TextStyle(
                                 color = secondaryTextColor,
-                                fontSize = 11.sp,
+                                fontSize = worldSp(12f),
                                 fontWeight = FontWeight.Medium,
                             ),
                             maxLines = 1,
@@ -230,7 +230,7 @@ fun SetDiagramArtifact(
                             text = set.label,
                             style = TextStyle(
                                 color = textColor,
-                                fontSize = 12.sp,
+                                fontSize = worldSp(13f),
                                 fontWeight = FontWeight.SemiBold,
                             ),
                             maxLines = 1,
@@ -260,7 +260,7 @@ fun SetDiagramArtifact(
                         if (label.isEmpty()) continue
                         val style = TextStyle(
                             color = textColor,
-                            fontSize = 11.sp,
+                            fontSize = worldSp(12f),
                             fontFamily = FontFamily.Monospace,
                             textAlign = TextAlign.Center,
                         )

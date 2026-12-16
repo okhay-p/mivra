@@ -74,8 +74,24 @@ export function createFlashcardStore(db: Db, clock: () => Date = () => new Date(
     return { artifactId, cards: [...byCard.values()].map(({ latest, reviews }) => toSchedule(latest, reviews)) };
   }
 
+  /** Counts rated flashcards across all decks whose latest schedule is due as of `now`. */
+  function dueSummary(now: Date = clock()): { dueCount: number; asOf: string } {
+    const rows = db.select().from(flashcardReviews).orderBy(asc(flashcardReviews.createdAt), asc(flashcardReviews.id)).all();
+    const latestByCard = new Map<string, Row>();
+    for (const row of rows) {
+      latestByCard.set(`${row.artifactId}\u0000${row.cardId}`, row);
+    }
+    const nowMs = now.getTime();
+    let dueCount = 0;
+    for (const row of latestByCard.values()) {
+      if (row.dueAt.getTime() <= nowMs) dueCount++;
+    }
+    return { dueCount, asOf: now.toISOString() };
+  }
+
   return {
     deckSchedule,
+    dueSummary,
 
     /** Records one rating and returns the card's new schedule. Never touches `attempts`. */
     rate(artifactId: string, cardId: string, rating: FlashcardRating, sessionId: string): FlashcardSchedule {

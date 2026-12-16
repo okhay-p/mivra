@@ -71,6 +71,7 @@ import com.okhayp.mivra.ui.roadmap.RoadmapViewModel
 import com.okhayp.mivra.ui.sessions.SessionsScreen
 import com.okhayp.mivra.ui.sessions.SessionsViewModel
 import com.okhayp.mivra.ui.share.IncomingShare
+import com.okhayp.mivra.ui.share.ShareTargetViewModel
 import com.okhayp.mivra.ui.share.ShareToSourcesDialog
 import com.okhayp.mivra.ui.theme.MivraTheme
 import java.security.MessageDigest
@@ -275,29 +276,46 @@ private val ADAPTIVE_RAIL_MIN_WIDTH = 600.dp
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MivraApp(
-    incomingShare: IncomingShare? = null,
-    onDismissIncomingShare: () -> Unit = {},
+    incomingShareEvent: Pair<Long, IncomingShare>? = null,
+    onConsumedShareEvent: () -> Unit = {},
     requestedOpenTab: String? = null,
     onConsumedOpenTab: () -> Unit = {},
 ) {
     MivraTheme {
         val context = LocalContext.current
-        val apiClient = remember { MivraApiClient() }
-        val pairingFactory = remember(context, apiClient) {
+        val app = context.applicationContext as MivraApplication
+        val rawApiClient = app.rawApiClient
+        val cachingApiClient = app.cachingApiClient
+        val cacheStore = app.cacheStore
+        val reachabilityMonitor = app.reachabilityMonitor
+        val courseDownloader = app.courseOfflineDownloader
+        val reachabilityState by reachabilityMonitor.state.collectAsStateWithLifecycle()
+
+        val pairingFactory = remember(context, rawApiClient) {
             PairingViewModel.Factory(
                 repository = PairingRepository(context),
-                apiClient = apiClient,
+                apiClient = rawApiClient,
             )
         }
-        val sessionsFactory = remember(apiClient) { SessionsViewModel.Factory(apiClient) }
-        val chatFactory = remember(apiClient) { ChatViewModel.Factory(apiClient) }
-        val coursesFactory = remember(apiClient) { CoursesViewModel.Factory(apiClient) }
-        val courseOverviewFactory = remember(apiClient) { CourseOverviewViewModel.Factory(apiClient) }
-        val lessonReaderFactory = remember(apiClient) { LessonReaderViewModel.Factory(apiClient) }
-        val reviewFactory = remember(apiClient) { ReviewViewModel.Factory(apiClient) }
-        val notesMemoryFactory = remember(apiClient) { NotesMemoryViewModel.Factory(apiClient) }
-        val noteDetailFactory = remember(apiClient) { NoteDetailViewModel.Factory(apiClient) }
-        val roadmapFactory = remember(apiClient) { RoadmapViewModel.Factory(apiClient) }
+        val sessionsFactory = remember(cachingApiClient) { SessionsViewModel.Factory(cachingApiClient) }
+        val chatFactory = remember(cachingApiClient) { ChatViewModel.Factory(cachingApiClient) }
+        val coursesFactory = remember(cachingApiClient, cacheStore) {
+            CoursesViewModel.Factory(cachingApiClient, cacheStore)
+        }
+        val courseOverviewFactory = remember(cachingApiClient, courseDownloader, cacheStore) {
+            CourseOverviewViewModel.Factory(cachingApiClient, courseDownloader, cacheStore)
+        }
+        val lessonReaderFactory = remember(cachingApiClient, reachabilityMonitor) {
+            LessonReaderViewModel.Factory(
+                apiClient = cachingApiClient,
+                isOfflineProvider = { reachabilityMonitor.isOffline },
+            )
+        }
+        val reviewFactory = remember(cachingApiClient) { ReviewViewModel.Factory(cachingApiClient) }
+        val notesMemoryFactory = remember(cachingApiClient) { NotesMemoryViewModel.Factory(cachingApiClient) }
+        val noteDetailFactory = remember(cachingApiClient) { NoteDetailViewModel.Factory(cachingApiClient) }
+        val roadmapFactory = remember(cachingApiClient) { RoadmapViewModel.Factory(cachingApiClient) }
+        val shareTargetFactory = remember(cachingApiClient) { ShareTargetViewModel.Factory(cachingApiClient) }
 
         val pairingViewModel: PairingViewModel = viewModel(factory = pairingFactory)
         val sessionsViewModel: SessionsViewModel = viewModel(factory = sessionsFactory)
@@ -309,6 +327,13 @@ fun MivraApp(
         val notesMemoryViewModel: NotesMemoryViewModel = viewModel(factory = notesMemoryFactory)
         val noteDetailViewModel: NoteDetailViewModel = viewModel(factory = noteDetailFactory)
         val roadmapViewModel: RoadmapViewModel = viewModel(factory = roadmapFactory)
+        val shareTargetViewModel: ShareTargetViewModel = viewModel(factory = shareTargetFactory)
+
+        LaunchedEffect(incomingShareEvent?.first) {
+            val event = incomingShareEvent ?: return@LaunchedEffect
+            shareTargetViewModel.receiveShare(event.second, context.contentResolver)
+            onConsumedShareEvent()
+        }
 
         val pairingState by pairingViewModel.uiState.collectAsStateWithLifecycle()
         val reviewState by reviewViewModel.uiState.collectAsStateWithLifecycle()
@@ -324,6 +349,7 @@ fun MivraApp(
 
         LaunchedEffect(pairingState.isLoadingSaved, connectionKey) {
             if (pairingState.isLoadingSaved) return@LaunchedEffect
+            reachabilityMonitor.bindConnection(connection)
             if (connection == null) {
                 destination = MivraDestination.Courses
                 lastConnectionKey = null
@@ -441,6 +467,8 @@ fun MivraApp(
                                     onOpenServerSettings = {
                                         destination = MivraDestination.ServerSettings(MivraTopLevelTab.Courses)
                                     },
+                                    reachability = reachabilityState,
+                                    onRetryReachability = reachabilityMonitor::checkNow,
                                     modifier = contentModifier,
                                 )
                             }
@@ -465,6 +493,8 @@ fun MivraApp(
                                             returnTab = MivraTopLevelTab.Sessions,
                                         )
                                     },
+                                    reachability = reachabilityState,
+                                    onRetryReachability = reachabilityMonitor::checkNow,
                                     modifier = contentModifier,
                                 )
                             }
@@ -485,6 +515,8 @@ fun MivraApp(
                                     onOpenServerSettings = {
                                         destination = MivraDestination.ServerSettings(MivraTopLevelTab.Review)
                                     },
+                                    reachability = reachabilityState,
+                                    onRetryReachability = reachabilityMonitor::checkNow,
                                     modifier = contentModifier,
                                 )
                             }
@@ -498,6 +530,8 @@ fun MivraApp(
                                     onOpenServerSettings = {
                                         destination = MivraDestination.ServerSettings(MivraTopLevelTab.Notes)
                                     },
+                                    reachability = reachabilityState,
+                                    onRetryReachability = reachabilityMonitor::checkNow,
                                     modifier = contentModifier,
                                 )
                             }
@@ -544,6 +578,8 @@ fun MivraApp(
                                         returnTab = MivraTopLevelTab.Courses,
                                     )
                                 },
+                                reachability = reachabilityState,
+                                onRetryReachability = reachabilityMonitor::checkNow,
                             )
                         }
                         is MivraDestination.LessonReader -> {
@@ -572,6 +608,8 @@ fun MivraApp(
                                         focusSectionId = focusSectionId,
                                     )
                                 },
+                                reachability = reachabilityState,
+                                onRetryReachability = reachabilityMonitor::checkNow,
                             )
                         }
                         is MivraDestination.NoteDetail -> {
@@ -581,6 +619,8 @@ fun MivraApp(
                             NoteDetailScreen(
                                 viewModel = noteDetailViewModel,
                                 onNavigateBack = { destination = MivraDestination.Notes },
+                                reachability = reachabilityState,
+                                onRetryReachability = reachabilityMonitor::checkNow,
                             )
                         }
                         is MivraDestination.Chat -> {
@@ -600,6 +640,8 @@ fun MivraApp(
                                         reviewViewModel.refresh()
                                     }
                                 },
+                                reachability = reachabilityState,
+                                onRetryReachability = reachabilityMonitor::checkNow,
                             )
                         }
                         is MivraDestination.Roadmap -> {
@@ -640,14 +682,11 @@ fun MivraApp(
             }
         }
 
-        if (incomingShare != null) {
-            ShareToSourcesDialog(
-                share = incomingShare,
-                connection = connection,
-                apiClient = apiClient,
-                onDismiss = onDismissIncomingShare,
-            )
-        }
+        ShareToSourcesDialog(
+            viewModel = shareTargetViewModel,
+            connection = connection,
+            isOffline = reachabilityState.isOffline,
+        )
     }
 }
 

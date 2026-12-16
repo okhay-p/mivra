@@ -25,50 +25,30 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.okhayp.mivra.data.ApiResult
-import com.okhayp.mivra.data.MivraLearningClient
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.okhayp.mivra.data.ServerConnection
-import com.okhayp.mivra.data.SourceView
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * Material 3 dialog presented when Android's Share Sheet sends a PDF, text, or link to Mivra Sources
- * (ADR-018, ADR-020, issue #205).
+ * (ADR-018, ADR-020, issue #205). Backed by [ShareTargetViewModel] so rotation never drops uploads
+ * or replays consumed shares, and cancellation remains available during upload.
  */
 @Composable
 fun ShareToSourcesDialog(
-    share: IncomingShare,
+    viewModel: ShareTargetViewModel,
     connection: ServerConnection?,
-    apiClient: MivraLearningClient,
-    onDismiss: () -> Unit,
+    isOffline: Boolean,
 ) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val share = state.share ?: return
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val semantics = LocalMivraSemanticColors.current
-
-    var title by remember(share) {
-        mutableStateOf(
-            when (share) {
-                is IncomingShare.TextShare -> share.suggestedTitle
-                is IncomingShare.FileShare -> share.displayName
-            },
-        )
-    }
-    var isUploading by remember(share) { mutableStateOf(false) }
-    var savedSource by remember(share) { mutableStateOf<SourceView?>(null) }
-    var errorMessage by remember(share) { mutableStateOf<String?>(null) }
 
     val icon = when (share) {
         is IncomingShare.FileShare -> Icons.Outlined.PictureAsPdf
@@ -76,17 +56,17 @@ fun ShareToSourcesDialog(
     }
 
     AlertDialog(
-        onDismissRequest = { if (!isUploading) onDismiss() },
+        onDismissRequest = viewModel::cancelAndDismiss,
         icon = {
             Icon(
-                imageVector = if (savedSource != null) Icons.Outlined.CheckCircle else icon,
+                imageVector = if (state.savedSource != null) Icons.Outlined.CheckCircle else icon,
                 contentDescription = null,
-                tint = if (savedSource != null) semantics.success else MaterialTheme.colorScheme.primary,
+                tint = if (state.savedSource != null) semantics.success else MaterialTheme.colorScheme.primary,
             )
         },
         title = {
             Text(
-                text = if (savedSource != null) {
+                text = if (state.savedSource != null) {
                     "Saved to Sources"
                 } else {
                     "Send to Mivra Sources"
@@ -99,8 +79,8 @@ fun ShareToSourcesDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 when {
-                    savedSource != null -> {
-                        val saved = savedSource!!
+                    state.savedSource != null -> {
+                        val saved = state.savedSource!!
                         Text(
                             text = "\"${saved.filename}\" is now in your Mivra Source Library and ready to attach to any course or chat.",
                             style = MaterialTheme.typography.bodyMedium,
@@ -117,11 +97,11 @@ fun ShareToSourcesDialog(
                         when (share) {
                             is IncomingShare.TextShare -> {
                                 OutlinedTextField(
-                                    value = title,
-                                    onValueChange = { title = it },
+                                    value = state.title,
+                                    onValueChange = viewModel::onTitleChanged,
                                     label = { Text("Source title") },
                                     singleLine = true,
-                                    enabled = !isUploading,
+                                    enabled = !state.isUploading && !isOffline,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                                 Surface(
@@ -130,7 +110,7 @@ fun ShareToSourcesDialog(
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text(
-                                        text = share.content,
+                                        text = share.rawText,
                                         style = MaterialTheme.typography.bodySmall,
                                         maxLines = 5,
                                         overflow = TextOverflow.Ellipsis,
@@ -172,9 +152,17 @@ fun ShareToSourcesDialog(
                             }
                         }
 
-                        if (errorMessage != null) {
+                        if (isOffline) {
                             Text(
-                                text = errorMessage!!,
+                                text = "Offline — reconnect to your Mivra server to save shared items.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        state.errorMessage?.let { message ->
+                            Text(
+                                text = message,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = semantics.destructive,
                             )
@@ -185,57 +173,28 @@ fun ShareToSourcesDialog(
         },
         confirmButton = {
             when {
-                savedSource != null || connection == null -> {
-                    Button(onClick = onDismiss) {
+                state.savedSource != null || connection == null -> {
+                    Button(onClick = viewModel::cancelAndDismiss) {
                         Text("Done")
                     }
                 }
                 else -> {
                     Button(
-                        enabled = !isUploading,
+                        enabled = !state.isUploading && !isOffline,
                         onClick = {
-                            isUploading = true
-                            errorMessage = null
-                            scope.launch {
-                                val result = when (share) {
-                                    is IncomingShare.TextShare -> {
-                                        apiClient.createTextSource(
-                                            connection = connection,
-                                            title = title.trim().ifEmpty { null },
-                                            content = share.content,
-                                            kind = share.kind,
-                                        )
-                                    }
-                                    is IncomingShare.FileShare -> {
-                                        val readResult = withContext(Dispatchers.IO) {
-                                            readUriBytesBounded(
-                                                contentResolver = context.contentResolver,
-                                                uri = Uri.parse(share.uriString),
-                                            )
-                                        }
-                                        when (readResult) {
-                                            is BoundedReadResult.Success -> apiClient.uploadSourceFile(
-                                                connection = connection,
-                                                filename = share.displayName,
-                                                mimeType = share.mimeType,
-                                                bytes = readResult.bytes,
-                                            )
-                                            BoundedReadResult.TooLarge -> ApiResult.Failure(
-                                                "This file is over the 25 MB limit.",
-                                            )
-                                            is BoundedReadResult.Error -> ApiResult.Failure(readResult.message)
-                                        }
-                                    }
-                                }
-                                isUploading = false
-                                when (result) {
-                                    is ApiResult.Success -> savedSource = result.data
-                                    is ApiResult.Failure -> errorMessage = result.message
-                                }
-                            }
+                            viewModel.submit(
+                                connection = connection,
+                                isOffline = isOffline,
+                                readFileBytes = { fileShare ->
+                                    readUriBytesBounded(
+                                        contentResolver = context.contentResolver,
+                                        uri = Uri.parse(fileShare.uriString),
+                                    )
+                                },
+                            )
                         },
                     ) {
-                        if (isUploading) {
+                        if (state.isUploading) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
@@ -250,12 +209,9 @@ fun ShareToSourcesDialog(
             }
         },
         dismissButton = {
-            if (savedSource == null && connection != null) {
-                TextButton(
-                    onClick = onDismiss,
-                    enabled = !isUploading,
-                ) {
-                    Text("Cancel")
+            if (state.savedSource == null && connection != null) {
+                TextButton(onClick = viewModel::cancelAndDismiss) {
+                    Text(if (state.isUploading) "Cancel upload" else "Cancel")
                 }
             }
         },

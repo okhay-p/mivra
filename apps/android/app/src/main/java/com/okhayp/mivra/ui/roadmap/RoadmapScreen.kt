@@ -55,7 +55,6 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.okhayp.mivra.data.CourseSummaryView
 import com.okhayp.mivra.data.RoadmapNodeView
@@ -66,6 +65,7 @@ import com.okhayp.mivra.ui.canvas.ZoomableCanvasViewport
 import com.okhayp.mivra.ui.canvas.layoutRoadmapDag
 import com.okhayp.mivra.ui.canvas.prerequisitesByNode
 import com.okhayp.mivra.ui.canvas.withCanvasTransform
+import com.okhayp.mivra.ui.canvas.worldSp
 import com.okhayp.mivra.ui.courses.CoursesErrorBanner
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
 import kotlin.math.roundToInt
@@ -395,7 +395,7 @@ private fun RoadmapDagContent(
                             text = "$kindLabel · $statusBadgeText",
                             style = TextStyle(
                                 color = statusColor,
-                                fontSize = 9.5.sp,
+                                fontSize = worldSp(10f),
                                 fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.Medium,
                             ),
@@ -413,7 +413,7 @@ private fun RoadmapDagContent(
                             text = node.title,
                             style = TextStyle(
                                 color = colorScheme.onSurface,
-                                fontSize = 12.sp,
+                                fontSize = worldSp(13f),
                                 fontWeight = FontWeight.SemiBold,
                             ),
                             maxLines = 2,

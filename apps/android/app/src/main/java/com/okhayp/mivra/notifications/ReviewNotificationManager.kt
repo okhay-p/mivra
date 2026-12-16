@@ -24,23 +24,37 @@ data class DueReviewNotificationCopy(
 )
 
 /**
- * Pure helper computing human-friendly local notification title and body for due reviews.
+ * Pure helper computing human-friendly local notification title and body for due concept
+ * reviews and/or due flashcards.
  */
 fun buildDueReviewNotificationCopy(
-    dueCount: Int,
-    topConcepts: List<String>,
+    conceptDueCount: Int,
+    flashcardDueCount: Int = 0,
+    topConcepts: List<String> = emptyList(),
 ): DueReviewNotificationCopy {
-    val safeCount = dueCount.coerceAtLeast(0)
-    val title = if (safeCount == 1) {
-        "1 review due in Mivra"
-    } else {
-        "$safeCount reviews due in Mivra"
+    val concepts = conceptDueCount.coerceAtLeast(0)
+    val flashcards = flashcardDueCount.coerceAtLeast(0)
+    val total = concepts + flashcards
+
+    val title = when {
+        concepts > 0 && flashcards > 0 ->
+            "$concepts ${if (concepts == 1) "review" else "reviews"} & $flashcards ${if (flashcards == 1) "flashcard" else "flashcards"} due"
+        flashcards > 0 ->
+            if (flashcards == 1) "1 flashcard due in Mivra" else "$flashcards flashcards due in Mivra"
+        else ->
+            if (total == 1) "1 review due in Mivra" else "$total reviews due in Mivra"
     }
+
     val preview = topConcepts.map { it.trim() }.filter { it.isNotEmpty() }.take(3)
     val body = when {
-        preview.isEmpty() -> "Open Review to practice your due concepts and flashcards."
-        safeCount > preview.size -> "Up next: ${preview.joinToString(", ")} and ${safeCount - preview.size} more."
-        else -> "Up next: ${preview.joinToString(", ")}."
+        preview.isNotEmpty() && concepts > preview.size ->
+            "Up next: ${preview.joinToString(", ")} and ${concepts - preview.size} more."
+        preview.isNotEmpty() ->
+            "Up next: ${preview.joinToString(", ")}."
+        flashcards > 0 ->
+            "Open Mivra to review your due flashcards."
+        else ->
+            "Open Review to practice your due concepts and flashcards."
     }
     return DueReviewNotificationCopy(title = title, body = body)
 }
@@ -64,9 +78,10 @@ fun shouldNotifyForDueReviews(
 
 object ReviewNotificationManager {
 
-    fun ensureChannel(context: Context) {
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        if (manager.getNotificationChannel(DUE_REVIEW_CHANNEL_ID) != null) return
+    fun ensureChannel(context: Context): NotificationChannel? {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return null
+        val existing = manager.getNotificationChannel(DUE_REVIEW_CHANNEL_ID)
+        if (existing != null) return existing
         val channel = NotificationChannel(
             DUE_REVIEW_CHANNEL_ID,
             "Due review reminders",
@@ -75,6 +90,7 @@ object ReviewNotificationManager {
             description = "Local reminders when spaced-repetition reviews or flashcards are due."
         }
         manager.createNotificationChannel(channel)
+        return manager.getNotificationChannel(DUE_REVIEW_CHANNEL_ID) ?: channel
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
@@ -85,14 +101,30 @@ object ReviewNotificationManager {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    /**
+     * Checks runtime permission, app-level notification toggle, and channel importance so we
+     * never record a notification as delivered when Android will suppress it.
+     */
+    fun canDeliverNotifications(context: Context): Boolean {
+        if (!hasNotificationPermission(context)) return false
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        val channel = ensureChannel(context) ?: return false
+        return channel.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
     fun postDueReviewNotification(
         context: Context,
-        dueCount: Int,
-        topConcepts: List<String>,
+        conceptDueCount: Int,
+        flashcardDueCount: Int = 0,
+        topConcepts: List<String> = emptyList(),
     ): Boolean {
-        if (dueCount <= 0 || !hasNotificationPermission(context)) return false
-        ensureChannel(context)
-        val copy = buildDueReviewNotificationCopy(dueCount, topConcepts)
+        val total = conceptDueCount.coerceAtLeast(0) + flashcardDueCount.coerceAtLeast(0)
+        if (total <= 0 || !canDeliverNotifications(context)) return false
+        val copy = buildDueReviewNotificationCopy(
+            conceptDueCount = conceptDueCount,
+            flashcardDueCount = flashcardDueCount,
+            topConcepts = topConcepts,
+        )
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP

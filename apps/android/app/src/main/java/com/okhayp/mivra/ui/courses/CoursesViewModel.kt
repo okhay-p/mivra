@@ -7,6 +7,9 @@ import com.okhayp.mivra.data.ApiResult
 import com.okhayp.mivra.data.CourseSummaryView
 import com.okhayp.mivra.data.MivraLearningClient
 import com.okhayp.mivra.data.ServerConnection
+import com.okhayp.mivra.data.cache.CourseDownloadRecord
+import com.okhayp.mivra.data.cache.OfflineCacheStore
+import com.okhayp.mivra.data.cache.serverCacheKey
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,11 +21,13 @@ data class CoursesUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val courses: List<CourseSummaryView> = emptyList(),
+    val downloadedCourses: Map<String, CourseDownloadRecord> = emptyMap(),
     val errorMessage: String? = null,
 )
 
 class CoursesViewModel(
     private val apiClient: MivraLearningClient,
+    private val cacheStore: OfflineCacheStore? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(CoursesUiState())
@@ -31,6 +36,7 @@ class CoursesViewModel(
     private var currentConnection: ServerConnection? = null
     private var connectionGeneration: Long = 0L
     private var loadJob: Job? = null
+    private var downloadsJob: Job? = null
 
     fun bindConnection(connection: ServerConnection) {
         if (currentConnection == connection) return
@@ -40,8 +46,11 @@ class CoursesViewModel(
             connectionGeneration += 1L
             loadJob?.cancel()
             loadJob = null
+            downloadsJob?.cancel()
+            downloadsJob = null
             _uiState.value = CoursesUiState(isLoading = true)
         }
+        observeDownloads(connection)
         loadCourses(isInitial = true)
     }
 
@@ -49,8 +58,24 @@ class CoursesViewModel(
         connectionGeneration += 1L
         loadJob?.cancel()
         loadJob = null
+        downloadsJob?.cancel()
+        downloadsJob = null
         currentConnection = null
         _uiState.value = CoursesUiState(isLoading = true)
+    }
+
+    private fun observeDownloads(connection: ServerConnection) {
+        val store = cacheStore ?: return
+        val expectedGen = connectionGeneration
+        val key = serverCacheKey(connection.url)
+        downloadsJob?.cancel()
+        downloadsJob = viewModelScope.launch {
+            store.observeCourseDownloads(key).collect { records ->
+                if (expectedGen == connectionGeneration) {
+                    _uiState.update { it.copy(downloadedCourses = records) }
+                }
+            }
+        }
     }
 
     fun refresh() {
@@ -102,9 +127,10 @@ class CoursesViewModel(
 
     class Factory(
         private val apiClient: MivraLearningClient,
+        private val cacheStore: OfflineCacheStore? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            CoursesViewModel(apiClient = apiClient) as T
+            CoursesViewModel(apiClient = apiClient, cacheStore = cacheStore) as T
     }
 }

@@ -34,9 +34,25 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.min
+
+/**
+ * Converts a logical world-space font size (in the same coordinate units as layout boxes) into a
+ * [TextUnit] that measures to [worldPx] pixels in `TextMeasurer` regardless of display density,
+ * so Canvas geometry and text share one unified coordinate system before `withCanvasTransform`
+ * scales them together to physical screen pixels.
+ */
+fun worldPxToSp(worldPx: Float, density: Float, fontScale: Float): TextUnit {
+    val safeScale = (density * fontScale).coerceAtLeast(0.01f)
+    return (worldPx / safeScale).sp
+}
+
+fun Density.worldSp(worldPx: Float): TextUnit = worldPxToSp(worldPx, density, fontScale)
 
 /**
  * Shared pinch-zoom and pan transform state for native Compose Canvas diagrams (ADR-020, issue #205).
