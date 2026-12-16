@@ -58,6 +58,8 @@ class ChatViewModel(
     private var updateModelJob: Job? = null
     private var streamJob: Job? = null
     private var activeUserMessageId: String? = null
+    private var isFollowingContinuation: Boolean = false
+    private var pendingContinuationStop: Boolean = false
     private var connectionGeneration: Long = 0L
     private var sessionGeneration: Long = 0L
     private var streamGeneration: Long = 0L
@@ -113,6 +115,8 @@ class ChatViewModel(
         loadMessagesJob?.cancel()
         loadMessagesJob = null
         activeUserMessageId = null
+        isFollowingContinuation = false
+        pendingContinuationStop = false
 
         val trimmedInitial = initialMessage?.trim().orEmpty()
         _uiState.update { state ->
@@ -153,6 +157,8 @@ class ChatViewModel(
         updateModelJob?.cancel()
         updateModelJob = null
         activeUserMessageId = null
+        isFollowingContinuation = false
+        pendingContinuationStop = false
         connection = null
         _uiState.value = ChatUiState()
     }
@@ -187,6 +193,8 @@ class ChatViewModel(
         val expectedSessionGen = sessionGeneration
         val expectedStreamGen = ++streamGeneration
         activeUserMessageId = userMessageId
+        isFollowingContinuation = false
+        pendingContinuationStop = false
 
         _uiState.update { state ->
             state.copy(
@@ -211,6 +219,11 @@ class ChatViewModel(
                     }
                     when (event) {
                         is ChatStreamEvent.Chunk -> {
+                            if (pendingContinuationStop) {
+                                pendingContinuationStop = false
+                                streamJob?.cancel()
+                                return@collect
+                            }
                             receivedAnyChunk = true
                             val snapshot = accumulator.apply(event.chunk)
                             if (event.chunk is UiMessageStreamChunk.Error) {
@@ -345,6 +358,9 @@ class ChatViewModel(
 
         val expectedStreamGen = ++streamGeneration
         streamJob?.cancel()
+        activeUserMessageId = null
+        isFollowingContinuation = true
+        pendingContinuationStop = false
         streamJob = viewModelScope.launch {
             var streamError: String? = null
             var receivedAnyChunk = false
@@ -364,6 +380,14 @@ class ChatViewModel(
                         is ChatStreamEvent.ContinuationOpened -> {
                             if (!event.stopId.isNullOrBlank()) {
                                 activeUserMessageId = event.stopId
+                                if (pendingContinuationStop) {
+                                    pendingContinuationStop = false
+                                    viewModelScope.launch {
+                                        apiClient.stopChat(conn, sessionId, event.stopId)
+                                    }
+                                    streamJob?.cancel()
+                                    return@collect
+                                }
                             }
                             if (!event.errorHeader.isNullOrBlank()) {
                                 streamError = event.errorHeader
@@ -371,6 +395,11 @@ class ChatViewModel(
                             }
                         }
                         is ChatStreamEvent.Chunk -> {
+                            if (pendingContinuationStop) {
+                                pendingContinuationStop = false
+                                streamJob?.cancel()
+                                return@collect
+                            }
                             receivedAnyChunk = true
                             val snapshot = accumulator.apply(event.chunk)
                             if (event.chunk is UiMessageStreamChunk.Error) {
@@ -409,6 +438,8 @@ class ChatViewModel(
                         )
                     }
                     activeUserMessageId = null
+                    isFollowingContinuation = false
+                    pendingContinuationStop = false
                 }
             }
 
@@ -422,6 +453,13 @@ class ChatViewModel(
         val conn = connection ?: return
         val sessionId = _uiState.value.sessionId
         val messageId = activeUserMessageId
+        if (isFollowingContinuation && messageId.isNullOrEmpty()) {
+            // Keep the continuation subscription open until ContinuationOpened delivers
+            // x-mivra-continuation-stop-id, then immediately call /stop and cancel.
+            pendingContinuationStop = true
+            return
+        }
+        pendingContinuationStop = false
         streamJob?.cancel()
         streamJob = null
         if (sessionId.isNotEmpty() && !messageId.isNullOrEmpty()) {

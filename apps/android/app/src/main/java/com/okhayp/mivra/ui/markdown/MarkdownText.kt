@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
@@ -110,10 +111,12 @@ sealed interface LazyMarkdownItem {
     data class BulletEntry(val inlines: List<MarkdownInline>) : LazyMarkdownItem
     data class OrderedEntry(val number: Int, val inlines: List<MarkdownInline>) : LazyMarkdownItem
     data class TableHeader(
+        val tableId: Int,
         val cells: List<List<MarkdownInline>>,
         val truncatedColumns: Boolean = false,
     ) : LazyMarkdownItem
     data class TableRow(
+        val tableId: Int,
         val cells: List<List<MarkdownInline>>,
         val truncatedColumns: Boolean = false,
     ) : LazyMarkdownItem
@@ -121,46 +124,53 @@ sealed interface LazyMarkdownItem {
 }
 
 fun flattenMarkdownBlocksForLazyList(blocks: List<MarkdownBlock>): List<LazyMarkdownItem> {
-    val out = ArrayList<LazyMarkdownItem>(blocks.size)
-    for (block in blocks) {
-        when (block) {
-            is MarkdownBlock.BulletList -> {
-                for (item in block.items) {
-                    out.add(LazyMarkdownItem.BulletEntry(item))
+    var nextTableId = 0
+    fun flatten(list: List<MarkdownBlock>): List<LazyMarkdownItem> {
+        val out = ArrayList<LazyMarkdownItem>(list.size)
+        for (block in list) {
+            when (block) {
+                is MarkdownBlock.BulletList -> {
+                    for (item in block.items) {
+                        out.add(LazyMarkdownItem.BulletEntry(item))
+                    }
                 }
-            }
-            is MarkdownBlock.OrderedList -> {
-                block.items.forEachIndexed { idx, item ->
-                    out.add(LazyMarkdownItem.OrderedEntry(block.start + idx, item))
+                is MarkdownBlock.OrderedList -> {
+                    block.items.forEachIndexed { idx, item ->
+                        out.add(LazyMarkdownItem.OrderedEntry(block.start + idx, item))
+                    }
                 }
-            }
-            is MarkdownBlock.Table -> {
-                val truncated = block.headers.size > MAX_LAZY_TABLE_COLUMNS ||
-                    block.rows.any { it.size > MAX_LAZY_TABLE_COLUMNS }
-                out.add(
-                    LazyMarkdownItem.TableHeader(
-                        cells = block.headers.take(MAX_LAZY_TABLE_COLUMNS),
-                        truncatedColumns = truncated,
-                    ),
-                )
-                for (row in block.rows) {
+                is MarkdownBlock.Table -> {
+                    val tableId = nextTableId++
+                    val truncated = block.headers.size > MAX_LAZY_TABLE_COLUMNS ||
+                        block.rows.any { it.size > MAX_LAZY_TABLE_COLUMNS }
                     out.add(
-                        LazyMarkdownItem.TableRow(
-                            cells = row.take(MAX_LAZY_TABLE_COLUMNS),
+                        LazyMarkdownItem.TableHeader(
+                            tableId = tableId,
+                            cells = block.headers.take(MAX_LAZY_TABLE_COLUMNS),
                             truncatedColumns = truncated,
                         ),
                     )
+                    for (row in block.rows) {
+                        out.add(
+                            LazyMarkdownItem.TableRow(
+                                tableId = tableId,
+                                cells = row.take(MAX_LAZY_TABLE_COLUMNS),
+                                truncatedColumns = truncated,
+                            ),
+                        )
+                    }
                 }
-            }
-            is MarkdownBlock.BlockQuote -> {
-                for (inner in flattenMarkdownBlocksForLazyList(block.blocks)) {
-                    out.add(LazyMarkdownItem.Quoted(inner))
+                is MarkdownBlock.BlockQuote -> {
+                    for (inner in flatten(block.blocks)) {
+                        out.add(LazyMarkdownItem.Quoted(inner))
+                    }
                 }
+                else -> out.add(LazyMarkdownItem.Block(block))
             }
-            else -> out.add(LazyMarkdownItem.Block(block))
         }
+        return out
     }
-    return out
+    return flatten(blocks)
 }
 
 @Composable
@@ -169,6 +179,7 @@ fun LazyMarkdownItemView(
     modifier: Modifier = Modifier,
     textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
     textColor: Color = MaterialTheme.colorScheme.onSurface,
+    tableScrollStateFor: ((Int) -> ScrollState)? = null,
 ) {
     when (item) {
         is LazyMarkdownItem.Block -> {
@@ -217,6 +228,7 @@ fun LazyMarkdownItemView(
             }
         }
         is LazyMarkdownItem.TableHeader -> {
+            val scrollState = tableScrollStateFor?.invoke(item.tableId) ?: rememberScrollState()
             Column(
                 modifier = modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -224,7 +236,7 @@ fun LazyMarkdownItemView(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                        .horizontalScroll(scrollState),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     for (cell in item.cells) {
@@ -247,10 +259,11 @@ fun LazyMarkdownItemView(
             }
         }
         is LazyMarkdownItem.TableRow -> {
+            val scrollState = tableScrollStateFor?.invoke(item.tableId) ?: rememberScrollState()
             Row(
                 modifier = modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                    .horizontalScroll(scrollState),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 for (cell in item.cells) {
@@ -288,6 +301,7 @@ fun LazyMarkdownItemView(
                         item = item.inner,
                         textStyle = textStyle,
                         textColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tableScrollStateFor = tableScrollStateFor,
                     )
                 }
             }

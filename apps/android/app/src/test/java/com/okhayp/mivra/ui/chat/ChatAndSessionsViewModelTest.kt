@@ -678,6 +678,61 @@ class ChatAndSessionsViewModelTest {
     }
 
     @Test
+    fun stopStreamingBeforeContinuationOpenedRetainsPendingStopAndCancelsOnOpen() = runTest(testDispatcher) {
+        val ungradedMc = MultipleChoiceArtifactView(
+            id = "mc-early-stop-1",
+            createdAt = "2026-12-16T00:00:00.000Z",
+            spec = MultipleChoicePublic(
+                concept = "chain rule",
+                question = "Derivative of sin(x^2)?",
+                options = listOf(PublicChoiceOption("cos(x^2)"), PublicChoiceOption("2x cos(x^2)")),
+            ),
+        )
+        val liveCont = MutableSharedFlow<ChatStreamEvent>(replay = 0)
+        val fakeClient = FakeMivraChatClient()
+        fakeClient.storedMessages.add(
+            UiMessage(
+                id = "asst-1",
+                role = UiMessageRole.Assistant,
+                parts = listOf(UiMessagePart.DataArtifact(id = "mc-early-stop-1", data = ungradedMc)),
+            ),
+        )
+        fakeClient.gradedAttemptHandler = { _, _ ->
+            ApiResult.Success(
+                ungradedMc.copy(
+                    latestAttempt = MultipleChoiceAttempt(
+                        answer = MultipleChoiceAnswer(1),
+                        grade = MultipleChoiceGrade(true, 1, "Correct"),
+                        createdAt = "2026-12-16T00:01:00.000Z",
+                    ),
+                ),
+            )
+        }
+        fakeClient.customContinuationFlow = liveCont
+
+        val vm = ChatViewModel(fakeClient)
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+
+        vm.submitMultipleChoice("mc-early-stop-1", 1)
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(vm.uiState.value.isStreaming)
+
+        // Tap Stop BEFORE ContinuationOpened delivers the server stop ID.
+        vm.stopStreaming()
+        testDispatcher.scheduler.runCurrent()
+        assertNull(fakeClient.lastStopped)
+        assertTrue(vm.uiState.value.isStreaming)
+
+        // Once ContinuationOpened arrives, /stop is immediately sent and the stream cancels.
+        liveCont.emit(ChatStreamEvent.ContinuationOpened(stopId = "cont-stop-early-7"))
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isStreaming)
+        assertEquals(sampleSession.id to "cont-stop-early-7", fakeClient.lastStopped)
+    }
+
+    @Test
     fun clean204ContinuationStillReconcilesCompletedTutorReply() = runTest(testDispatcher) {
         val ungradedMc = MultipleChoiceArtifactView(
             id = "mc-fast-1",
