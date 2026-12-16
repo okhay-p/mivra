@@ -245,6 +245,36 @@ class ShareAndNotificationsTest {
         assertTrue(shouldNotifyForDueReviews(enabled = true, dueCount = 2, lastNotifiedEpochMs = 1000L, nowEpochMs = 1000L + twelveHoursMs, minIntervalMs = twelveHoursMs))
     }
 
+    @Test
+    fun `bounded share executor rejects excess work when stalled providers occupy pool`(): Unit = runBlocking {
+        val singleSlotPool = createShareIoExecutor(maxThreads = 1)
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        try {
+            val stalledTask = singleSlotPool.submit {
+                entered.countDown()
+                try {
+                    release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
+            assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+
+            val rejected = readStreamBytesBounded(
+                openStream = { ByteArrayInputStream("hello".toByteArray()) },
+                timeoutMs = 500L,
+                executor = singleSlotPool,
+            )
+            assertTrue(rejected is BoundedReadResult.Error)
+            assertTrue((rejected as BoundedReadResult.Error).message.contains("Too many"))
+            stalledTask.cancel(true)
+        } finally {
+            release.countDown()
+            singleSlotPool.shutdownNow()
+        }
+    }
+
     private class StubNotificationAndShareClient(
         private val conceptDue: Int = 0,
         private val flashcardDue: Int = 0,

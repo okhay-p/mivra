@@ -32,9 +32,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -71,7 +74,13 @@ fun FlashcardDeckArtifact(
 
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { cards.size })
     val flippedByCardId = remember(artifact.id) { mutableStateMapOf<String, Boolean>() }
+    val latestCards by rememberUpdatedState(cards)
     val coroutineScope = rememberCoroutineScope()
+
+    LaunchedEffect(cards) {
+        val validIds = cards.mapTo(HashSet(cards.size)) { it.id }
+        flippedByCardId.keys.retainAll(validIds)
+    }
 
     val currentIndex = pagerState.currentPage.coerceIn(0, cards.lastIndex)
     val currentCard = cards[currentIndex]
@@ -95,6 +104,7 @@ fun FlashcardDeckArtifact(
 
         HorizontalPager(
             state = pagerState,
+            key = { page -> cards[page].id },
             pageSpacing = 12.dp,
             modifier = Modifier.fillMaxWidth(),
         ) { page ->
@@ -174,11 +184,17 @@ fun FlashcardDeckArtifact(
                     for (rating in FLASHCARD_RATINGS) {
                         val isMiddle = rating == "good"
                         val onClickRating = {
-                            val targetNextPage = currentIndex + 1
-                            onRateCard(currentCard.id, rating) {
-                                if (targetNextPage <= cards.lastIndex && pagerState.currentPage == currentIndex) {
+                            val ratedCardId = currentCard.id
+                            onRateCard(ratedCardId, rating) {
+                                flippedByCardId.remove(ratedCardId)
+                                val latestIndex = latestCards.indexOfFirst { it.id == ratedCardId }
+                                if (
+                                    latestIndex >= 0 &&
+                                    latestIndex < latestCards.lastIndex &&
+                                    pagerState.currentPage == latestIndex
+                                ) {
                                     coroutineScope.launch {
-                                        pagerState.animateScrollToPage(targetNextPage)
+                                        pagerState.animateScrollToPage(latestIndex + 1)
                                     }
                                 }
                             }

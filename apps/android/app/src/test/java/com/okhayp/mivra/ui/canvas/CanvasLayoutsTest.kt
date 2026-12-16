@@ -366,4 +366,37 @@ class CanvasLayoutsTest {
             extractUniqueMathExpressions(listOf("\$\\alpha\$", "In \$A \\cap B\$", "plain")),
         )
     }
+
+    @Test
+    fun mathFitScaleFallsBackToMarkerWhenDenseSlotWouldOverflow() {
+        // 160-unit formula in a 53-unit Venn intersection slot requires scale 0.331 < 0.35.
+        val denseWithFallback = computeMathFitScale(
+            totalW = 160f,
+            totalH = 18f,
+            maxWidth = 53f,
+            maxHeight = 24f,
+            hasOverflowFallback = true,
+        )
+        assertNull(denseWithFallback)
+
+        // Without an overflow fallback, scale shrinks below 0.35 so drawn width never overflows maxWidth.
+        val denseNoFallback = computeMathFitScale(
+            totalW = 160f,
+            totalH = 18f,
+            maxWidth = 53f,
+            maxHeight = 24f,
+            hasOverflowFallback = false,
+        )
+        assertTrue(denseNoFallback != null && denseNoFallback * 160f <= 53.01f)
+
+        // Moderate formula fitting above 0.35 keeps its computed scale.
+        val moderate = computeMathFitScale(
+            totalW = 80f,
+            totalH = 18f,
+            maxWidth = 53f,
+            maxHeight = 24f,
+            hasOverflowFallback = true,
+        )
+        assertTrue(moderate != null && moderate >= MIN_READABLE_MATH_SCALE && moderate * 80f <= 53.01f)
+    }
 }

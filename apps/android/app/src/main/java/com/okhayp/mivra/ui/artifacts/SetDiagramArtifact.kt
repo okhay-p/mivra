@@ -280,6 +280,7 @@ fun SetDiagramArtifact(
                             bitmaps = mathBitmaps,
                             bgColor = pillBg,
                             maxLinesIfPlain = slot.rows.coerceAtLeast(1),
+                            overflowFallbackText = "n = ${region.count ?: region.elements.size}",
                         )
                     }
                 }

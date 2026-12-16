@@ -177,18 +177,30 @@ class ReviewViewModel(
             when (val result = apiClient.rateFlashcard(conn, artifactId, cardId, rating)) {
                 is ApiResult.Success -> {
                     if (expectedGen != connectionGeneration) return@launch
+                    // Refresh aggregate due flashcards BEFORE deciding whether to advance the pager:
+                    // if the rated card left the due list (e.g. rated "good" or "easy"), staying at the
+                    // current pager index naturally reveals the next due card without skipping it.
+                    val refreshed = apiClient.getDueFlashcards(conn)
+                    if (expectedGen != connectionGeneration) return@launch
+                    val updatedDue = if (refreshed is ApiResult.Success) {
+                        refreshed.data
+                    } else {
+                        _uiState.value.dueFlashcards
+                    }
+                    val cardStillDue = updatedDue.decks
+                        .firstOrNull { it.artifactId == artifactId }
+                        ?.cards
+                        ?.any { it.id == cardId } == true
                     _uiState.update { state ->
                         val deckMap = state.flashcardSchedules[artifactId].orEmpty() + (cardId to result.data)
                         state.copy(
                             ratingInFlightCardKeys = state.ratingInFlightCardKeys - cardKey,
                             flashcardSchedules = state.flashcardSchedules + (artifactId to deckMap),
+                            dueFlashcards = updatedDue,
                         )
                     }
-                    onSuccess()
-                    // Refresh aggregate due flashcards count so completed cards clear promptly.
-                    val refreshed = apiClient.getDueFlashcards(conn)
-                    if (expectedGen == connectionGeneration && refreshed is ApiResult.Success) {
-                        _uiState.update { it.copy(dueFlashcards = refreshed.data) }
+                    if (cardStillDue) {
+                        onSuccess()
                     }
                 }
                 is ApiResult.Failure -> {

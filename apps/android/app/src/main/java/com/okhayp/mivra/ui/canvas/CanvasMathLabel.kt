@@ -175,15 +175,16 @@ fun DrawScope.drawMathAwareLabel(
     bgPadX: Float = 3f,
     bgPadY: Float = 1.5f,
     maxLinesIfPlain: Int = 1,
+    overflowFallbackText: String? = null,
 ) {
     val segments = parseCanvasLabelSegments(text)
     val hasMath = segments.any { it is CanvasLabelSegment.Math }
 
-    if (!hasMath) {
+    fun drawPlainConstrained(plainText: String, maxLines: Int) {
         val measured = textMeasurer.measure(
-            text = text,
+            text = plainText,
             style = style,
-            maxLines = maxLinesIfPlain.coerceAtLeast(1),
+            maxLines = maxLines.coerceAtLeast(1),
             overflow = TextOverflow.Ellipsis,
             constraints = Constraints(
                 maxWidth = maxWidth.roundToInt().coerceAtLeast(16),
@@ -207,6 +208,10 @@ fun DrawScope.drawMathAwareLabel(
                 y = centerY - measured.size.height / 2f,
             ),
         )
+    }
+
+    if (!hasMath) {
+        drawPlainConstrained(text, maxLinesIfPlain)
         return
     }
 
@@ -245,10 +250,21 @@ fun DrawScope.drawMathAwareLabel(
 
     val totalW = measuredSegments.sumOf { it.width.toDouble() }.toFloat().coerceAtLeast(1f)
     val totalH = measuredSegments.maxOfOrNull { it.height }?.coerceAtLeast(1f) ?: 1f
-    val fitScale = min(1f, min(maxWidth / totalW, maxHeight / totalH)).coerceAtLeast(0.35f)
+    val fitScale = computeMathFitScale(
+        totalW = totalW,
+        totalH = totalH,
+        maxWidth = maxWidth,
+        maxHeight = maxHeight,
+        hasOverflowFallback = !overflowFallbackText.isNullOrBlank(),
+    )
+    if (fitScale == null && !overflowFallbackText.isNullOrBlank()) {
+        drawPlainConstrained(overflowFallbackText, maxLines = 1)
+        return
+    }
+    val resolvedScale = fitScale ?: MIN_READABLE_MATH_SCALE
 
-    val drawnW = totalW * fitScale
-    val drawnH = totalH * fitScale
+    val drawnW = totalW * resolvedScale
+    val drawnH = totalH * resolvedScale
 
     if (bgColor != null) {
         drawRoundRect(
@@ -261,8 +277,8 @@ fun DrawScope.drawMathAwareLabel(
 
     var cursorX = centerX - drawnW / 2f
     for (seg in measuredSegments) {
-        val segW = seg.width * fitScale
-        val segH = seg.height * fitScale
+        val segW = seg.width * resolvedScale
+        val segH = seg.height * resolvedScale
         when (seg) {
             is MeasuredSegment.Bitmap -> {
                 drawImage(
@@ -278,12 +294,12 @@ fun DrawScope.drawMathAwareLabel(
                 )
             }
             is MeasuredSegment.Text -> {
-                val scaledStyle = if (fitScale < 0.99f) {
-                    style.copy(fontSize = style.fontSize * fitScale)
+                val scaledStyle = if (resolvedScale < 0.99f) {
+                    style.copy(fontSize = style.fontSize * resolvedScale)
                 } else {
                     style
                 }
-                val layout = if (fitScale < 0.99f) {
+                val layout = if (resolvedScale < 0.99f) {
                     textMeasurer.measure(
                         text = seg.layout.layoutInput.text,
                         style = scaledStyle,
@@ -305,4 +321,26 @@ fun DrawScope.drawMathAwareLabel(
         }
         cursorX += segW
     }
+}
+
+internal const val MIN_READABLE_MATH_SCALE: Float = 0.35f
+
+/**
+ * Computes the uniform scale needed to fit a math-bearing label inside `[maxWidth] x [maxHeight]`.
+ * Returns `null` when [hasOverflowFallback] is true and fitting would shrink below
+ * [MIN_READABLE_MATH_SCALE], signalling the caller to render its compact marker fallback instead
+ * of overflowing the slot.
+ */
+internal fun computeMathFitScale(
+    totalW: Float,
+    totalH: Float,
+    maxWidth: Float,
+    maxHeight: Float,
+    hasOverflowFallback: Boolean,
+): Float? {
+    val rawScale = min(1f, min(maxWidth / totalW.coerceAtLeast(1f), maxHeight / totalH.coerceAtLeast(1f)))
+    if (hasOverflowFallback && rawScale < MIN_READABLE_MATH_SCALE) {
+        return null
+    }
+    return rawScale.coerceAtLeast(0.1f)
 }

@@ -9,7 +9,11 @@ import androidx.core.content.IntentCompat
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.URI
-import java.util.concurrent.Executors
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -22,15 +26,25 @@ const val MAX_SHARE_FILE_BYTES: Int = 25 * 1024 * 1024
 const val SHARE_METADATA_TIMEOUT_MS: Long = 3_000L
 const val SHARE_READ_TIMEOUT_MS: Long = 30_000L
 private const val MAX_TITLE_CHARS: Int = 120
+private const val MAX_SHARE_IO_THREADS: Int = 4
 
 /**
- * Dedicated daemon thread pool for untrusted share-provider I/O so a provider that stalls
+ * Bounded daemon thread pool for untrusted share-provider I/O so a provider that stalls
  * inside `openAssetFileDescriptor` / `query` / `read` can never pin structured-concurrency
- * callers or block app shutdown.
+ * callers, block app shutdown, or accumulate unbounded worker threads across repeated retries.
  */
-private val shareIoExecutor = Executors.newCachedThreadPool { runnable ->
-    Thread(runnable, "mivra-share-io").apply { isDaemon = true }
-}
+internal fun createShareIoExecutor(maxThreads: Int = MAX_SHARE_IO_THREADS): ExecutorService =
+    ThreadPoolExecutor(
+        0,
+        maxThreads.coerceAtLeast(1),
+        30L,
+        TimeUnit.SECONDS,
+        SynchronousQueue(),
+        { runnable -> Thread(runnable, "mivra-share-io").apply { isDaemon = true } },
+        ThreadPoolExecutor.AbortPolicy(),
+    )
+
+private val shareIoExecutor: ExecutorService = createShareIoExecutor()
 
 sealed interface IncomingShare {
     data class TextShare(
@@ -171,30 +185,35 @@ suspend fun resolveDisplayNameCancellable(
     contentResolver: ContentResolver,
     uri: Uri,
     timeoutMs: Long = SHARE_METADATA_TIMEOUT_MS,
+    executor: ExecutorService = shareIoExecutor,
 ): String? {
     val signal = CancellationSignal()
     val deferred = CompletableDeferred<String?>()
-    val future = shareIoExecutor.submit {
-        val name = try {
-            contentResolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME),
-                null,
-                null,
-                null,
-                signal,
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) cursor.getString(idx)?.takeIf { it.isNotBlank() } else null
-                } else {
-                    null
+    val future = try {
+        executor.submit {
+            val name = try {
+                contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                    signal,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) cursor.getString(idx)?.takeIf { it.isNotBlank() } else null
+                    } else {
+                        null
+                    }
                 }
+            } catch (_: Exception) {
+                null
             }
-        } catch (_: Exception) {
-            null
+            deferred.complete(name)
         }
-        deferred.complete(name)
+    } catch (_: RejectedExecutionException) {
+        return null
     }
     return try {
         withTimeoutOrNull(timeoutMs) { deferred.await() }
@@ -216,49 +235,54 @@ suspend fun readStreamBytesBounded(
     maxBytes: Int = MAX_SHARE_FILE_BYTES,
     timeoutMs: Long = SHARE_READ_TIMEOUT_MS,
     onCancel: () -> Unit = {},
+    executor: ExecutorService = shareIoExecutor,
 ): BoundedReadResult {
     val streamRef = AtomicReference<InputStream?>(null)
     val deferred = CompletableDeferred<BoundedReadResult>()
-    val future = shareIoExecutor.submit {
-        val result = try {
-            val stream = openStream()
-            if (stream == null) {
-                BoundedReadResult.Error("Could not open the shared file.")
-            } else {
-                streamRef.set(stream)
-                stream.use { input ->
-                    val out = ByteArrayOutputStream()
-                    val buf = ByteArray(16 * 1024)
-                    var total = 0
-                    while (!Thread.currentThread().isInterrupted && !deferred.isCompleted) {
-                        val read = input.read(buf)
-                        if (read == -1) break
-                        total += read
-                        if (total > maxBytes) {
-                            return@use BoundedReadResult.TooLarge
+    val future = try {
+        executor.submit {
+            val result = try {
+                val stream = openStream()
+                if (stream == null) {
+                    BoundedReadResult.Error("Could not open the shared file.")
+                } else {
+                    streamRef.set(stream)
+                    stream.use { input ->
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0
+                        while (!Thread.currentThread().isInterrupted && !deferred.isCompleted) {
+                            val read = input.read(buf)
+                            if (read == -1) break
+                            total += read
+                            if (total > maxBytes) {
+                                return@use BoundedReadResult.TooLarge
+                            }
+                            out.write(buf, 0, read)
                         }
-                        out.write(buf, 0, read)
-                    }
-                    when {
-                        Thread.currentThread().isInterrupted || deferred.isCompleted ->
-                            BoundedReadResult.Error("Upload cancelled.")
-                        total == 0 ->
-                            BoundedReadResult.Error("The shared file is empty.")
-                        else ->
-                            BoundedReadResult.Success(out.toByteArray())
+                        when {
+                            Thread.currentThread().isInterrupted || deferred.isCompleted ->
+                                BoundedReadResult.Error("Upload cancelled.")
+                            total == 0 ->
+                                BoundedReadResult.Error("The shared file is empty.")
+                            else ->
+                                BoundedReadResult.Success(out.toByteArray())
+                        }
                     }
                 }
+            } catch (e: Exception) {
+                if (Thread.currentThread().isInterrupted || deferred.isCompleted) {
+                    BoundedReadResult.Error("Upload cancelled.")
+                } else {
+                    BoundedReadResult.Error(e.message?.takeIf { it.isNotBlank() } ?: "Could not read the shared file.")
+                }
+            } finally {
+                streamRef.set(null)
             }
-        } catch (e: Exception) {
-            if (Thread.currentThread().isInterrupted || deferred.isCompleted) {
-                BoundedReadResult.Error("Upload cancelled.")
-            } else {
-                BoundedReadResult.Error(e.message?.takeIf { it.isNotBlank() } ?: "Could not read the shared file.")
-            }
-        } finally {
-            streamRef.set(null)
+            deferred.complete(result)
         }
-        deferred.complete(result)
+    } catch (_: RejectedExecutionException) {
+        return BoundedReadResult.Error("Too many shared files are being processed. Try again.")
     }
 
     fun abortProviderIo() {
