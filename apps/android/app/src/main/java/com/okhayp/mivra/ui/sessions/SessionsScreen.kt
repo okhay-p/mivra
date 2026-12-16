@@ -55,6 +55,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.okhayp.mivra.data.SessionSummary
+import com.okhayp.mivra.data.cache.ReachabilityState
+import com.okhayp.mivra.ui.common.OfflineStatusBanner
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -64,8 +66,11 @@ fun SessionsScreen(
     onOpenSession: (SessionSummary) -> Unit,
     onOpenServerSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    reachability: ReachabilityState = ReachabilityState(),
+    onRetryReachability: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val isOffline = reachability.isOffline
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     Scaffold(
@@ -96,78 +101,92 @@ fun SessionsScreen(
             )
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = {
-                    viewModel.createSession(onCreated = onOpenSession)
-                },
-                icon = {
-                    Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = null,
-                    )
-                },
-                text = { Text(if (state.isCreating) "Creating…" else "New chat") },
-            )
+            if (!isOffline) {
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        viewModel.createSession(onCreated = onOpenSession)
+                    },
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = null,
+                        )
+                    },
+                    text = { Text(if (state.isCreating) "Creating…" else "New chat") },
+                )
+            }
         },
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            when {
-                state.isLoading -> {
-                    Column(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        LoadingIndicator()
-                        Text(
-                            text = "Loading sessions…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 8.dp,
-                            bottom = 96.dp,
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        state.errorMessage?.let { message ->
-                            item(key = "error-banner") {
-                                SessionsErrorBanner(
-                                    message = message,
-                                    onRetry = viewModel::refresh,
-                                    onDismiss = viewModel::clearError,
-                                )
-                            }
+            OfflineStatusBanner(
+                reachability = reachability,
+                onRetry = onRetryReachability,
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                when {
+                    state.isLoading -> {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            LoadingIndicator()
+                            Text(
+                                text = "Loading sessions…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
-
-                        if (state.sessions.isEmpty() && state.errorMessage == null) {
-                            item(key = "empty-state") {
-                                EmptySessionsCard(
-                                    onNewChat = { viewModel.createSession(onCreated = onOpenSession) },
-                                )
+                    }
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 8.dp,
+                                bottom = 96.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            state.errorMessage?.let { message ->
+                                item(key = "error-banner") {
+                                    SessionsErrorBanner(
+                                        message = message,
+                                        onRetry = viewModel::refresh,
+                                        onDismiss = viewModel::clearError,
+                                    )
+                                }
                             }
-                        } else {
-                            items(
-                                items = state.sessions,
-                                key = { it.id },
-                            ) { session ->
-                                SessionRowCard(
-                                    session = session,
-                                    onClick = { onOpenSession(session) },
-                                    onRename = { viewModel.requestRename(session) },
-                                    onDelete = { viewModel.requestDelete(session) },
-                                )
+
+                            if (state.sessions.isEmpty() && state.errorMessage == null) {
+                                item(key = "empty-state") {
+                                    EmptySessionsCard(
+                                        isOffline = isOffline,
+                                        onNewChat = { viewModel.createSession(onCreated = onOpenSession) },
+                                    )
+                                }
+                            } else {
+                                items(
+                                    items = state.sessions,
+                                    key = { it.id },
+                                ) { session ->
+                                    SessionRowCard(
+                                        session = session,
+                                        isOffline = isOffline,
+                                        onClick = { onOpenSession(session) },
+                                        onRename = { viewModel.requestRename(session) },
+                                        onDelete = { viewModel.requestDelete(session) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -196,6 +215,7 @@ fun SessionsScreen(
 @Composable
 private fun SessionRowCard(
     session: SessionSummary,
+    isOffline: Boolean,
     onClick: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
@@ -269,16 +289,18 @@ private fun SessionRowCard(
                     onDismissRequest = { menuExpanded = false },
                 ) {
                     DropdownMenuItem(
-                        text = { Text("Rename") },
+                        text = { Text(if (isOffline) "Rename (offline)" else "Rename") },
                         leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                        enabled = !isOffline,
                         onClick = {
                             menuExpanded = false
                             onRename()
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Delete") },
+                        text = { Text(if (isOffline) "Delete (offline)" else "Delete") },
                         leadingIcon = { Icon(Icons.Outlined.Delete, contentDescription = null) },
+                        enabled = !isOffline,
                         onClick = {
                             menuExpanded = false
                             onDelete()
@@ -291,7 +313,10 @@ private fun SessionRowCard(
 }
 
 @Composable
-private fun EmptySessionsCard(onNewChat: () -> Unit) {
+private fun EmptySessionsCard(
+    isOffline: Boolean,
+    onNewChat: () -> Unit,
+) {
     ElevatedCard(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
@@ -316,12 +341,19 @@ private fun EmptySessionsCard(onNewChat: () -> Unit) {
                 style = MaterialTheme.typography.titleMedium,
             )
             Text(
-                text = "Start a new chat with your Mivra tutor to explore concepts with math, code, and interactive checks.",
+                text = if (isOffline) {
+                    "Offline — reconnect to your Mivra server to start a new chat."
+                } else {
+                    "Start a new chat with your Mivra tutor to explore concepts with math, code, and interactive checks."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(modifier = Modifier.height(4.dp))
-            TextButton(onClick = onNewChat) {
+            TextButton(
+                onClick = onNewChat,
+                enabled = !isOffline,
+            ) {
                 Text("Start a chat")
             }
         }

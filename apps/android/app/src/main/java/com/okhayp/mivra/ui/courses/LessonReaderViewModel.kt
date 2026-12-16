@@ -50,6 +50,7 @@ data class LessonReaderUiState(
 class LessonReaderViewModel(
     private val apiClient: MivraLearningClient,
     private val enableLongPoll: Boolean = true,
+    private val isOfflineProvider: () -> Boolean = { false },
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(LessonReaderUiState())
@@ -325,8 +326,8 @@ class LessonReaderViewModel(
                             consecutiveFailures = 0
                             currentRevision = result.data.revision
                             applyLessonResponse(result.data)
-                            // A finished lesson is frozen (ADR-011): stop polling immediately.
-                            if (result.data.lesson.isFrozen || !enableLongPoll) {
+                            // A finished lesson is frozen (ADR-011), and offline mode skips long-poll retries.
+                            if (result.data.lesson.isFrozen || !enableLongPoll || isOfflineProvider()) {
                                 return@launch
                             }
                         }
@@ -337,7 +338,7 @@ class LessonReaderViewModel(
                                     errorMessage = result.message,
                                 )
                             }
-                            if (!enableLongPoll || result.statusCode == 404 || result.isAuthError) {
+                            if (!enableLongPoll || isOfflineProvider() || result.statusCode == 404 || result.isAuthError) {
                                 return@launch
                             }
                             val backoffMs = (1000L * (1L shl consecutiveFailures.coerceAtMost(4))).coerceAtMost(10_000L)
@@ -444,9 +445,13 @@ class LessonReaderViewModel(
 
     class Factory(
         private val apiClient: MivraLearningClient,
+        private val isOfflineProvider: () -> Boolean = { false },
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            LessonReaderViewModel(apiClient = apiClient) as T
+            LessonReaderViewModel(
+                apiClient = apiClient,
+                isOfflineProvider = isOfflineProvider,
+            ) as T
     }
 }

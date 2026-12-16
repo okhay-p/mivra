@@ -33,6 +33,7 @@ fun InterviewContextArtifact(
     isSubmitting: Boolean,
     onSubmit: (text: String?, skipped: Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    readOnlyHint: String? = null,
 ) {
     val attempt = artifact.latestAttempt
     val answered = attempt != null
@@ -113,7 +114,7 @@ fun InterviewContextArtifact(
 
             if (readOnly) {
                 Text(
-                    text = "Answer once the reply finishes.",
+                    text = readOnlyHint ?: "Answer once the reply finishes.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

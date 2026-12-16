@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Calculate
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Create
 import androidx.compose.material.icons.outlined.Eco
@@ -74,6 +75,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.okhayp.mivra.data.CourseSummaryView
+import com.okhayp.mivra.data.cache.ReachabilityState
+import com.okhayp.mivra.ui.common.OfflineStatusBanner
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -83,6 +86,8 @@ fun CoursesScreen(
     onOpenCourse: (CourseSummaryView) -> Unit,
     onOpenServerSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    reachability: ReachabilityState = ReachabilityState(),
+    onRetryReachability: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -115,60 +120,71 @@ fun CoursesScreen(
             )
         },
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            when {
-                state.isLoading -> {
-                    Column(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        LoadingIndicator()
-                        Text(
-                            text = "Loading courses…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 8.dp,
-                            bottom = 32.dp,
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        state.errorMessage?.let { message ->
-                            item(key = "error-banner") {
-                                CoursesErrorBanner(
-                                    message = message,
-                                    onRetry = viewModel::refresh,
-                                    onDismiss = viewModel::clearError,
-                                )
-                            }
+            OfflineStatusBanner(
+                reachability = reachability,
+                onRetry = onRetryReachability,
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                when {
+                    state.isLoading -> {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            LoadingIndicator()
+                            Text(
+                                text = "Loading courses…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
-
-                        if (state.courses.isEmpty() && state.errorMessage == null) {
-                            item(key = "empty-courses") {
-                                EmptyCoursesCard()
+                    }
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 8.dp,
+                                bottom = 32.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            state.errorMessage?.let { message ->
+                                item(key = "error-banner") {
+                                    CoursesErrorBanner(
+                                        message = message,
+                                        onRetry = viewModel::refresh,
+                                        onDismiss = viewModel::clearError,
+                                    )
+                                }
                             }
-                        } else {
-                            items(
-                                items = state.courses,
-                                key = { it.id },
-                            ) { course ->
-                                CourseSummaryCard(
-                                    course = course,
-                                    onClick = { onOpenCourse(course) },
-                                )
+
+                            if (state.courses.isEmpty() && state.errorMessage == null) {
+                                item(key = "empty-courses") {
+                                    EmptyCoursesCard()
+                                }
+                            } else {
+                                items(
+                                    items = state.courses,
+                                    key = { it.id },
+                                ) { course ->
+                                    CourseSummaryCard(
+                                        course = course,
+                                        isDownloadedOffline = course.id in state.downloadedCourses,
+                                        onClick = { onOpenCourse(course) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -181,6 +197,7 @@ fun CoursesScreen(
 @Composable
 private fun CourseSummaryCard(
     course: CourseSummaryView,
+    isDownloadedOffline: Boolean,
     onClick: () -> Unit,
 ) {
     val semantics = LocalMivraSemanticColors.current
@@ -283,6 +300,29 @@ private fun CourseSummaryCard(
                                     style = MaterialTheme.typography.labelSmall,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                 )
+                            }
+                        }
+                        if (isDownloadedOffline) {
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CloudDone,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = "Offline ready",
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
                             }
                         }
                     }

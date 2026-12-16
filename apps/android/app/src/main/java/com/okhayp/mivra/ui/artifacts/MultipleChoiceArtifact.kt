@@ -35,6 +35,7 @@ fun MultipleChoiceArtifact(
     isSubmitting: Boolean,
     onSubmit: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    readOnlyHint: String? = null,
 ) {
     val semantics = LocalMivraSemanticColors.current
     val attempt = artifact.latestAttempt
@@ -147,7 +148,7 @@ fun MultipleChoiceArtifact(
             }
         } else if (readOnly) {
             Text(
-                text = "Answer once the reply finishes.",
+                text = readOnlyHint ?: "Answer once the reply finishes.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

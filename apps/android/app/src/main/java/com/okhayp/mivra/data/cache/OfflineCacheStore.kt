@@ -1,0 +1,564 @@
+package com.okhayp.mivra.data.cache
+
+import com.okhayp.mivra.data.CourseLessonsView
+import com.okhayp.mivra.data.CourseSummaryView
+import com.okhayp.mivra.data.CourseView
+import com.okhayp.mivra.data.DueReviewQueue
+import com.okhayp.mivra.data.FlashcardDeckSchedule
+import com.okhayp.mivra.data.FlashcardSchedule
+import com.okhayp.mivra.data.LessonArtifactSection
+import com.okhayp.mivra.data.LessonResponse
+import com.okhayp.mivra.data.MasteryRecord
+import com.okhayp.mivra.data.MemoryView
+import com.okhayp.mivra.data.ModelPickerState
+import com.okhayp.mivra.data.NoteGraph
+import com.okhayp.mivra.data.NoteSummary
+import com.okhayp.mivra.data.NoteView
+import com.okhayp.mivra.data.SessionSummary
+import com.okhayp.mivra.data.VaultImportView
+import com.okhayp.mivra.protocol.ArtifactView
+import com.okhayp.mivra.protocol.MivraJson
+import com.okhayp.mivra.protocol.UiMessage
+import com.okhayp.mivra.protocol.UiMessagePart
+import java.security.MessageDigest
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.builtins.ListSerializer
+
+data class CourseDownloadRecord(
+    val courseId: String,
+    val downloadedAtMs: Long,
+    val lessonCount: Int,
+    val flashcardDeckCount: Int,
+    val noteCount: Int,
+)
+
+data class CachedLessonRecord(
+    val response: LessonResponse,
+    val isFrozen: Boolean,
+    val cachedAtMs: Long,
+)
+
+/**
+ * Stable per-server cache namespace derived from the normalized server URL.
+ * Keeps cached courses across token rotations while isolating different Mivra servers.
+ */
+fun serverCacheKey(serverUrl: String): String {
+    val normalized = serverUrl.trim().trimEnd('/').lowercase()
+    val digest = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }
+}
+
+/**
+ * Read-through cache storage abstraction backed by Room SQLite (ADR-020).
+ */
+interface OfflineCacheStore {
+    suspend fun getCourses(serverKey: String): List<CourseSummaryView>?
+    suspend fun saveCourses(serverKey: String, courses: List<CourseSummaryView>)
+
+    suspend fun getCourse(serverKey: String, courseId: String): CourseView?
+    suspend fun saveCourse(serverKey: String, course: CourseView)
+
+    suspend fun getCourseLessons(serverKey: String, courseId: String): CourseLessonsView?
+    suspend fun saveCourseLessons(serverKey: String, courseId: String, lessons: CourseLessonsView)
+
+    suspend fun getCourseMastery(serverKey: String, courseId: String): MasteryRecord?
+    suspend fun saveCourseMastery(serverKey: String, courseId: String, mastery: MasteryRecord)
+
+    suspend fun getLesson(serverKey: String, lessonId: String): CachedLessonRecord?
+    suspend fun saveLesson(serverKey: String, response: LessonResponse)
+
+    suspend fun getSessions(serverKey: String): List<SessionSummary>?
+    suspend fun saveSessions(serverKey: String, sessions: List<SessionSummary>)
+    suspend fun upsertSession(serverKey: String, session: SessionSummary)
+    suspend fun deleteSession(serverKey: String, sessionId: String)
+
+    suspend fun getMessages(serverKey: String, sessionId: String): List<UiMessage>?
+    suspend fun saveMessages(serverKey: String, sessionId: String, messages: List<UiMessage>)
+
+    suspend fun getArtifact(serverKey: String, artifactId: String): ArtifactView?
+    suspend fun saveArtifact(serverKey: String, artifact: ArtifactView, sourceType: String, sourceId: String)
+
+    suspend fun getFlashcardSchedule(serverKey: String, artifactId: String): FlashcardDeckSchedule?
+    suspend fun saveFlashcardSchedule(serverKey: String, schedule: FlashcardDeckSchedule)
+    suspend fun upsertFlashcardRating(serverKey: String, artifactId: String, rating: FlashcardSchedule)
+
+    suspend fun getDueReviews(serverKey: String): DueReviewQueue?
+    suspend fun saveDueReviews(serverKey: String, queue: DueReviewQueue)
+
+    suspend fun getMemories(serverKey: String): List<MemoryView>?
+    suspend fun saveMemories(serverKey: String, memories: List<MemoryView>)
+
+    suspend fun getGlobalMastery(serverKey: String): MasteryRecord?
+    suspend fun saveGlobalMastery(serverKey: String, mastery: MasteryRecord)
+
+    suspend fun getImports(serverKey: String): List<VaultImportView>?
+    suspend fun saveImports(serverKey: String, imports: List<VaultImportView>)
+
+    suspend fun getImportGraph(serverKey: String, importId: String): NoteGraph?
+    suspend fun saveImportGraph(serverKey: String, importId: String, graph: NoteGraph)
+
+    suspend fun getNote(serverKey: String, noteId: String): NoteView?
+    suspend fun saveNote(serverKey: String, note: NoteView)
+    suspend fun searchCachedNotes(serverKey: String, importId: String, query: String): List<NoteSummary>?
+
+    suspend fun getModels(serverKey: String): ModelPickerState?
+    suspend fun saveModels(serverKey: String, models: ModelPickerState)
+
+    fun observeCourseDownloads(serverKey: String): Flow<Map<String, CourseDownloadRecord>>
+    suspend fun getCourseDownload(serverKey: String, courseId: String): CourseDownloadRecord?
+    suspend fun saveCourseDownload(serverKey: String, record: CourseDownloadRecord)
+}
+
+class RoomOfflineCacheStore(
+    private val dao: MivraCacheDao,
+    private val clock: () -> Long = System::currentTimeMillis,
+) : OfflineCacheStore {
+
+    override suspend fun getCourses(serverKey: String): List<CourseSummaryView>? {
+        val snap = dao.getSnapshot(serverKey, SNAPSHOT_COURSES) ?: return null
+        return decodeOrNull {
+            MivraJson.decodeFromString(ListSerializer(CourseSummaryView.serializer()), snap.payloadJson)
+        }
+    }
+
+    override suspend fun saveCourses(serverKey: String, courses: List<CourseSummaryView>) {
+        val json = MivraJson.encodeToString(ListSerializer(CourseSummaryView.serializer()), courses)
+        dao.upsertSnapshot(CachedSnapshotEntity(serverKey, SNAPSHOT_COURSES, json, clock()))
+    }
+
+    override suspend fun getCourse(serverKey: String, courseId: String): CourseView? {
+        val raw = dao.getCourse(serverKey, courseId)?.courseJson ?: return null
+        return decodeOrNull { MivraJson.decodeFromString(CourseView.serializer(), raw) }
+    }
+
+    override suspend fun saveCourse(serverKey: String, course: CourseView) {
+        val existing = dao.getCourse(serverKey, course.id)
+        val json = MivraJson.encodeToString(CourseView.serializer(), course)
+        dao.upsertCourse(
+            CachedCourseEntity(
+                serverKey = serverKey,
+                courseId = course.id,
+                courseJson = json,
+                lessonsIndexJson = existing?.lessonsIndexJson,
+                masteryJson = existing?.masteryJson,
+                cachedAtMs = clock(),
+            ),
+        )
+    }
+
+    override suspend fun getCourseLessons(serverKey: String, courseId: String): CourseLessonsView? {
+        val raw = dao.getCourse(serverKey, courseId)?.lessonsIndexJson ?: return null
+        return decodeOrNull { MivraJson.decodeFromString(CourseLessonsView.serializer(), raw) }
+    }
+
+    override suspend fun saveCourseLessons(serverKey: String, courseId: String, lessons: CourseLessonsView) {
+        val existing = dao.getCourse(serverKey, courseId)
+        val json = MivraJson.encodeToString(CourseLessonsView.serializer(), lessons)
+        dao.upsertCourse(
+            CachedCourseEntity(
+                serverKey = serverKey,
+                courseId = courseId,
+                courseJson = existing?.courseJson,
+                lessonsIndexJson = json,
+                masteryJson = existing?.masteryJson,
+                cachedAtMs = clock(),
+            ),
+        )
+    }
+
+    override suspend fun getCourseMastery(serverKey: String, courseId: String): MasteryRecord? {
+        val raw = dao.getCourse(serverKey, courseId)?.masteryJson ?: return null
+        return decodeOrNull { MivraJson.decodeFromString(MasteryRecord.serializer(), raw) }
+    }
+
+    override suspend fun saveCourseMastery(serverKey: String, courseId: String, mastery: MasteryRecord) {
+        val existing = dao.getCourse(serverKey, courseId)
+        val json = MivraJson.encodeToString(MasteryRecord.serializer(), mastery)
+        dao.upsertCourse(
+            CachedCourseEntity(
+                serverKey = serverKey,
+                courseId = courseId,
+                courseJson = existing?.courseJson,
+                lessonsIndexJson = existing?.lessonsIndexJson,
+                masteryJson = json,
+                cachedAtMs = clock(),
+            ),
+        )
+    }
+
+    override suspend fun getLesson(serverKey: String, lessonId: String): CachedLessonRecord? {
+        val entity = dao.getLesson(serverKey, lessonId) ?: return null
+        val decoded = decodeOrNull {
+            MivraJson.decodeFromString(LessonResponse.serializer(), entity.payloadJson)
+        } ?: return null
+        return CachedLessonRecord(
+            response = decoded,
+            isFrozen = entity.isFrozen || decoded.lesson.isFrozen,
+            cachedAtMs = entity.cachedAtMs,
+        )
+    }
+
+    override suspend fun saveLesson(serverKey: String, response: LessonResponse) {
+        val now = clock()
+        val json = MivraJson.encodeToString(LessonResponse.serializer(), response)
+        dao.upsertLesson(
+            CachedLessonEntity(
+                serverKey = serverKey,
+                lessonId = response.lesson.id,
+                courseId = response.lesson.courseId,
+                revision = response.revision,
+                isFrozen = response.lesson.isFrozen,
+                payloadJson = json,
+                cachedAtMs = now,
+            ),
+        )
+        val artifacts = response.lesson.sections
+            .filterIsInstance<LessonArtifactSection>()
+            .map { section ->
+                CachedArtifactEntity(
+                    serverKey = serverKey,
+                    artifactId = section.artifact.id,
+                    kind = section.artifact.kind,
+                    sourceType = SOURCE_LESSON,
+                    sourceId = response.lesson.id,
+                    payloadJson = MivraJson.encodeToString(ArtifactView.serializer(), section.artifact),
+                    cachedAtMs = now,
+                )
+            }
+        if (artifacts.isNotEmpty()) {
+            dao.upsertArtifacts(artifacts)
+        }
+    }
+
+    override suspend fun getSessions(serverKey: String): List<SessionSummary>? {
+        val snap = dao.getSnapshot(serverKey, SNAPSHOT_SESSIONS)
+        val rows = dao.listSessions(serverKey)
+        if (rows.isEmpty() && snap == null) return null
+        return rows.mapNotNull { row ->
+            decodeOrNull { MivraJson.decodeFromString(SessionSummary.serializer(), row.payloadJson) }
+        }
+    }
+
+    override suspend fun saveSessions(serverKey: String, sessions: List<SessionSummary>) {
+        val now = clock()
+        val entities = sessions.map { session ->
+            CachedSessionEntity(
+                serverKey = serverKey,
+                sessionId = session.id,
+                updatedAt = session.updatedAt,
+                payloadJson = MivraJson.encodeToString(SessionSummary.serializer(), session),
+                cachedAtMs = now,
+            )
+        }
+        dao.replaceSessions(serverKey, entities)
+        dao.upsertSnapshot(CachedSnapshotEntity(serverKey, SNAPSHOT_SESSIONS, "cached", now))
+    }
+
+    override suspend fun upsertSession(serverKey: String, session: SessionSummary) {
+        val now = clock()
+        dao.upsertSession(
+            CachedSessionEntity(
+                serverKey = serverKey,
+                sessionId = session.id,
+                updatedAt = session.updatedAt,
+                payloadJson = MivraJson.encodeToString(SessionSummary.serializer(), session),
+                cachedAtMs = now,
+            ),
+        )
+    }
+
+    override suspend fun deleteSession(serverKey: String, sessionId: String) {
+        dao.deleteSession(serverKey, sessionId)
+        dao.deleteMessagesForSession(serverKey, sessionId)
+    }
+
+    override suspend fun getMessages(serverKey: String, sessionId: String): List<UiMessage>? {
+        val marker = dao.getSnapshot(serverKey, sessionMessagesMarkerKey(sessionId))
+        val rows = dao.listMessages(serverKey, sessionId)
+        if (rows.isEmpty() && marker == null) return null
+        return rows.mapNotNull { row ->
+            decodeOrNull { MivraJson.decodeFromString(UiMessage.serializer(), row.payloadJson) }
+        }
+    }
+
+    override suspend fun saveMessages(serverKey: String, sessionId: String, messages: List<UiMessage>) {
+        val now = clock()
+        val entities = messages.mapIndexed { index, msg ->
+            CachedMessageEntity(
+                serverKey = serverKey,
+                sessionId = sessionId,
+                messageId = msg.id,
+                position = index,
+                payloadJson = MivraJson.encodeToString(UiMessage.serializer(), msg),
+                cachedAtMs = now,
+            )
+        }
+        dao.replaceMessages(serverKey, sessionId, entities)
+        dao.upsertSnapshot(
+            CachedSnapshotEntity(serverKey, sessionMessagesMarkerKey(sessionId), "cached", now),
+        )
+        val artifacts = messages
+            .asSequence()
+            .flatMap { it.parts.asSequence() }
+            .filterIsInstance<UiMessagePart.DataArtifact>()
+            .map { part ->
+                CachedArtifactEntity(
+                    serverKey = serverKey,
+                    artifactId = part.data.id,
+                    kind = part.data.kind,
+                    sourceType = SOURCE_SESSION,
+                    sourceId = sessionId,
+                    payloadJson = MivraJson.encodeToString(ArtifactView.serializer(), part.data),
+                    cachedAtMs = now,
+                )
+            }
+            .toList()
+        if (artifacts.isNotEmpty()) {
+            dao.upsertArtifacts(artifacts)
+        }
+    }
+
+    override suspend fun getArtifact(serverKey: String, artifactId: String): ArtifactView? {
+        val entity = dao.getArtifact(serverKey, artifactId) ?: return null
+        return decodeOrNull { MivraJson.decodeFromString(ArtifactView.serializer(), entity.payloadJson) }
+    }
+
+    override suspend fun saveArtifact(
+        serverKey: String,
+        artifact: ArtifactView,
+        sourceType: String,
+        sourceId: String,
+    ) {
+        val now = clock()
+        dao.upsertArtifact(
+            CachedArtifactEntity(
+                serverKey = serverKey,
+                artifactId = artifact.id,
+                kind = artifact.kind,
+                sourceType = sourceType,
+                sourceId = sourceId,
+                payloadJson = MivraJson.encodeToString(ArtifactView.serializer(), artifact),
+                cachedAtMs = now,
+            ),
+        )
+    }
+
+    override suspend fun getFlashcardSchedule(serverKey: String, artifactId: String): FlashcardDeckSchedule? {
+        val entity = dao.getFlashcardSchedule(serverKey, artifactId) ?: return null
+        return decodeOrNull {
+            MivraJson.decodeFromString(FlashcardDeckSchedule.serializer(), entity.payloadJson)
+        }
+    }
+
+    override suspend fun saveFlashcardSchedule(serverKey: String, schedule: FlashcardDeckSchedule) {
+        val json = MivraJson.encodeToString(FlashcardDeckSchedule.serializer(), schedule)
+        dao.upsertFlashcardSchedule(
+            CachedFlashcardScheduleEntity(
+                serverKey = serverKey,
+                artifactId = schedule.artifactId,
+                payloadJson = json,
+                cachedAtMs = clock(),
+            ),
+        )
+    }
+
+    override suspend fun upsertFlashcardRating(
+        serverKey: String,
+        artifactId: String,
+        rating: FlashcardSchedule,
+    ) {
+        val existing = getFlashcardSchedule(serverKey, artifactId)
+        val mergedCards = existing?.cards
+            ?.filterNot { it.cardId == rating.cardId }
+            .orEmpty() + rating
+        saveFlashcardSchedule(
+            serverKey = serverKey,
+            schedule = FlashcardDeckSchedule(artifactId = artifactId, cards = mergedCards),
+        )
+    }
+
+    override suspend fun getDueReviews(serverKey: String): DueReviewQueue? {
+        val snap = dao.getSnapshot(serverKey, SNAPSHOT_DUE_REVIEWS) ?: return null
+        return decodeOrNull { MivraJson.decodeFromString(DueReviewQueue.serializer(), snap.payloadJson) }
+    }
+
+    override suspend fun saveDueReviews(serverKey: String, queue: DueReviewQueue) {
+        val json = MivraJson.encodeToString(DueReviewQueue.serializer(), queue)
+        dao.upsertSnapshot(CachedSnapshotEntity(serverKey, SNAPSHOT_DUE_REVIEWS, json, clock()))
+    }
+
+    override suspend fun getMemories(serverKey: String): List<MemoryView>? {
+        val snap = dao.getSnapshot(serverKey, SNAPSHOT_MEMORIES) ?: return null
+        return decodeOrNull {
+            MivraJson.decodeFromString(ListSerializer(MemoryView.serializer()), snap.payloadJson)
+        }
+    }
+
+    override suspend fun saveMemories(serverKey: String, memories: List<MemoryView>) {
+        val json = MivraJson.encodeToString(ListSerializer(MemoryView.serializer()), memories)
+        dao.upsertSnapshot(CachedSnapshotEntity(serverKey, SNAPSHOT_MEMORIES, json, clock()))
+    }
+
+    override suspend fun getGlobalMastery(serverKey: String): MasteryRecord? {
+        val snap = dao.getSnapshot(serverKey, SNAPSHOT_GLOBAL_MASTERY) ?: return null
+        return decodeOrNull { MivraJson.decodeFromString(MasteryRecord.serializer(), snap.payloadJson) }
+    }
+
+    override suspend fun saveGlobalMastery(serverKey: String, mastery: MasteryRecord) {
+        val json = MivraJson.encodeToString(MasteryRecord.serializer(), mastery)
+        dao.upsertSnapshot(CachedSnapshotEntity(serverKey, SNAPSHOT_GLOBAL_MASTERY, json, clock()))
+    }
+
+    override suspend fun getImports(serverKey: String): List<VaultImportView>? {
+        val snap = dao.getSnapshot(serverKey, SNAPSHOT_IMPORTS) ?: return null
+        return decodeOrNull {
+            MivraJson.decodeFromString(ListSerializer(VaultImportView.serializer()), snap.payloadJson)
+        }
+    }
+
+    override suspend fun saveImports(serverKey: String, imports: List<VaultImportView>) {
+        val json = MivraJson.encodeToString(ListSerializer(VaultImportView.serializer()), imports)
+        dao.upsertSnapshot(CachedSnapshotEntity(serverKey, SNAPSHOT_IMPORTS, json, clock()))
+    }
+
+    override suspend fun getImportGraph(serverKey: String, importId: String): NoteGraph? {
+        val entity = dao.getImportGraph(serverKey, importId) ?: return null
+        return decodeOrNull { MivraJson.decodeFromString(NoteGraph.serializer(), entity.payloadJson) }
+    }
+
+    override suspend fun saveImportGraph(serverKey: String, importId: String, graph: NoteGraph) {
+        val json = MivraJson.encodeToString(NoteGraph.serializer(), graph)
+        dao.upsertImportGraph(
+            CachedImportGraphEntity(
+                serverKey = serverKey,
+                importId = importId,
+                payloadJson = json,
+                cachedAtMs = clock(),
+            ),
+        )
+    }
+
+    override suspend fun getNote(serverKey: String, noteId: String): NoteView? {
+        val entity = dao.getNote(serverKey, noteId) ?: return null
+        return decodeOrNull { MivraJson.decodeFromString(NoteView.serializer(), entity.payloadJson) }
+    }
+
+    override suspend fun saveNote(serverKey: String, note: NoteView) {
+        val json = MivraJson.encodeToString(NoteView.serializer(), note)
+        dao.upsertNote(
+            CachedNoteEntity(
+                serverKey = serverKey,
+                noteId = note.id,
+                importId = note.importId,
+                title = note.title,
+                path = note.path,
+                payloadJson = json,
+                cachedAtMs = clock(),
+            ),
+        )
+    }
+
+    override suspend fun searchCachedNotes(
+        serverKey: String,
+        importId: String,
+        query: String,
+    ): List<NoteSummary>? {
+        val graph = getImportGraph(serverKey, importId)
+        val cachedNotes = dao.listNotesForImport(serverKey, importId).mapNotNull { entity ->
+            decodeOrNull { MivraJson.decodeFromString(NoteView.serializer(), entity.payloadJson) }
+        }
+        if (graph == null && cachedNotes.isEmpty()) return null
+
+        val needle = query.trim().lowercase()
+        val matchedById = linkedMapOf<String, NoteSummary>()
+
+        for (note in cachedNotes) {
+            if (note.title.lowercase().contains(needle) ||
+                note.path.lowercase().contains(needle) ||
+                note.body.lowercase().contains(needle) ||
+                note.tags.any { it.lowercase().contains(needle) }
+            ) {
+                matchedById[note.id] = NoteSummary(id = note.id, title = note.title, path = note.path)
+            }
+        }
+        graph?.notes?.forEach { node ->
+            if (node.id !in matchedById && (
+                    node.title.lowercase().contains(needle) ||
+                        node.path.lowercase().contains(needle) ||
+                        node.tags.any { it.lowercase().contains(needle) }
+                )
+            ) {
+                matchedById[node.id] = NoteSummary(id = node.id, title = node.title, path = node.path)
+            }
+        }
+        return matchedById.values.toList()
+    }
+
+    override suspend fun getModels(serverKey: String): ModelPickerState? {
+        val snap = dao.getSnapshot(serverKey, SNAPSHOT_MODELS) ?: return null
+        return decodeOrNull { MivraJson.decodeFromString(ModelPickerState.serializer(), snap.payloadJson) }
+    }
+
+    override suspend fun saveModels(serverKey: String, models: ModelPickerState) {
+        val json = MivraJson.encodeToString(ModelPickerState.serializer(), models)
+        dao.upsertSnapshot(CachedSnapshotEntity(serverKey, SNAPSHOT_MODELS, json, clock()))
+    }
+
+    override fun observeCourseDownloads(serverKey: String): Flow<Map<String, CourseDownloadRecord>> =
+        dao.observeCourseDownloads(serverKey).map { rows ->
+            rows.associate { row ->
+                row.courseId to CourseDownloadRecord(
+                    courseId = row.courseId,
+                    downloadedAtMs = row.downloadedAtMs,
+                    lessonCount = row.lessonCount,
+                    flashcardDeckCount = row.flashcardDeckCount,
+                    noteCount = row.noteCount,
+                )
+            }
+        }
+
+    override suspend fun getCourseDownload(serverKey: String, courseId: String): CourseDownloadRecord? {
+        val row = dao.getCourseDownload(serverKey, courseId) ?: return null
+        return CourseDownloadRecord(
+            courseId = row.courseId,
+            downloadedAtMs = row.downloadedAtMs,
+            lessonCount = row.lessonCount,
+            flashcardDeckCount = row.flashcardDeckCount,
+            noteCount = row.noteCount,
+        )
+    }
+
+    override suspend fun saveCourseDownload(serverKey: String, record: CourseDownloadRecord) {
+        dao.upsertCourseDownload(
+            CachedCourseDownloadEntity(
+                serverKey = serverKey,
+                courseId = record.courseId,
+                downloadedAtMs = record.downloadedAtMs,
+                lessonCount = record.lessonCount,
+                flashcardDeckCount = record.flashcardDeckCount,
+                noteCount = record.noteCount,
+            ),
+        )
+    }
+
+    private inline fun <T> decodeOrNull(block: () -> T): T? = try {
+        block()
+    } catch (_: Exception) {
+        null
+    }
+
+    companion object {
+        private const val SNAPSHOT_COURSES = "courses_list"
+        private const val SNAPSHOT_SESSIONS = "sessions_list"
+        private const val SNAPSHOT_DUE_REVIEWS = "due_reviews"
+        private const val SNAPSHOT_MEMORIES = "memories_list"
+        private const val SNAPSHOT_GLOBAL_MASTERY = "global_mastery"
+        private const val SNAPSHOT_IMPORTS = "imports_list"
+        private const val SNAPSHOT_MODELS = "models"
+        private const val SOURCE_LESSON = "lesson"
+        private const val SOURCE_SESSION = "session"
+
+        private fun sessionMessagesMarkerKey(sessionId: String): String = "messages:$sessionId"
+    }
+}

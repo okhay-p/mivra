@@ -55,6 +55,8 @@ import com.okhayp.mivra.data.ConceptMastery
 import com.okhayp.mivra.data.MasteryRecord
 import com.okhayp.mivra.data.MemoryView
 import com.okhayp.mivra.data.VaultImportView
+import com.okhayp.mivra.data.cache.ReachabilityState
+import com.okhayp.mivra.ui.common.OfflineStatusBanner
 import com.okhayp.mivra.ui.courses.CoursesErrorBanner
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
 
@@ -65,6 +67,8 @@ fun NotesMemoryScreen(
     onOpenNote: (noteId: String, title: String) -> Unit,
     onOpenServerSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    reachability: ReachabilityState = ReachabilityState(),
+    onRetryReachability: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -97,12 +101,21 @@ fun NotesMemoryScreen(
             )
         },
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            when {
+            OfflineStatusBanner(
+                reachability = reachability,
+                onRetry = onRetryReachability,
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                when {
                 state.isLoading -> {
                     Column(
                         modifier = Modifier.align(Alignment.Center),
@@ -359,6 +372,7 @@ fun NotesMemoryScreen(
                     }
                 }
             }
+        }
         }
     }
 }

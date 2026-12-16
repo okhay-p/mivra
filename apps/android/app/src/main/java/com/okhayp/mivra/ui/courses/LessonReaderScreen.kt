@@ -59,8 +59,10 @@ import com.okhayp.mivra.data.LessonRevisitLink
 import com.okhayp.mivra.data.LessonSection
 import com.okhayp.mivra.data.LessonView
 import com.okhayp.mivra.data.UnknownLessonSection
+import com.okhayp.mivra.data.cache.ReachabilityState
 import com.okhayp.mivra.ui.artifacts.ArtifactViewCard
 import com.okhayp.mivra.ui.artifacts.PlacementChoice
+import com.okhayp.mivra.ui.common.OfflineStatusBanner
 import com.okhayp.mivra.ui.markdown.MarkdownText
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
 
@@ -71,12 +73,16 @@ internal data class LessonArtifactInteractionMode(
 
 /**
  * Finished lessons freeze graded checks (ADR-011), while flashcard ratings only schedule
- * personal spaced-repetition reviews and remain enabled on frozen lessons.
+ * personal spaced-repetition reviews and remain enabled on frozen lessons when online.
+ * When offline (ADR-020), all write actions (checks and flashcard ratings) are disabled.
  */
-internal fun lessonArtifactInteractionMode(isFrozenLesson: Boolean): LessonArtifactInteractionMode =
+internal fun lessonArtifactInteractionMode(
+    isFrozenLesson: Boolean,
+    isOffline: Boolean = false,
+): LessonArtifactInteractionMode =
     LessonArtifactInteractionMode(
-        checksReadOnly = isFrozenLesson,
-        flashcardsReadOnly = false,
+        checksReadOnly = isFrozenLesson || isOffline,
+        flashcardsReadOnly = isOffline,
     )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -86,14 +92,23 @@ fun LessonReaderScreen(
     onNavigateBack: () -> Unit,
     onOpenLesson: (lessonId: String, focusSectionId: String?) -> Unit,
     modifier: Modifier = Modifier,
+    reachability: ReachabilityState = ReachabilityState(),
+    onRetryReachability: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val isOffline = reachability.isOffline
     val listState = key(state.lessonId) { rememberLazyListState() }
 
     DisposableEffect(state.lessonId) {
         viewModel.ensureFollowing()
         onDispose {
             viewModel.stopFollowing()
+        }
+    }
+
+    LaunchedEffect(isOffline) {
+        if (!isOffline) {
+            viewModel.ensureFollowing()
         }
     }
 
@@ -154,12 +169,21 @@ fun LessonReaderScreen(
             )
         },
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            when {
+            OfflineStatusBanner(
+                reachability = reachability,
+                onRetry = onRetryReachability,
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                when {
                 state.isLoading && lesson == null -> {
                     Column(
                         modifier = Modifier.align(Alignment.Center),
@@ -267,6 +291,7 @@ fun LessonReaderScreen(
                             LessonSectionCard(
                                 section = section,
                                 isFrozenLesson = lesson.isFrozen,
+                                isOffline = isOffline,
                                 isHighlighted = isHighlighted,
                                 submittingArtifactIds = state.submittingArtifactIds,
                                 flashcardSchedules = state.flashcardSchedules,
@@ -319,6 +344,7 @@ fun LessonReaderScreen(
                                 FailedLessonCard(
                                     error = lesson.error ?: "Lesson generation stopped before finishing.",
                                     isRetrying = state.isRetrying,
+                                    isOffline = isOffline,
                                     onRetry = viewModel::retryLesson,
                                 )
                             }
@@ -329,6 +355,7 @@ fun LessonReaderScreen(
                                 lesson = lesson,
                                 isFinishing = state.isFinishing,
                                 isStartingNext = state.isStartingNext,
+                                isOffline = isOffline,
                                 nextTopicTitle = nextTopicRow?.title,
                                 nextLessonId = nextTopicRow?.lesson?.id,
                                 nextTopicId = if (nextTopicRow?.lesson == null) state.courseLessons?.nextTopicId else null,
@@ -344,6 +371,7 @@ fun LessonReaderScreen(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -447,6 +475,7 @@ private fun LessonStatusHeaderCard(lesson: LessonView) {
 private fun LessonSectionCard(
     section: LessonSection,
     isFrozenLesson: Boolean,
+    isOffline: Boolean,
     isHighlighted: Boolean,
     submittingArtifactIds: Set<String>,
     flashcardSchedules: Map<String, Map<String, FlashcardSchedule>>,
@@ -512,11 +541,25 @@ private fun LessonSectionCard(
                 }
 
                 is LessonArtifactSection -> {
-                    val interaction = lessonArtifactInteractionMode(isFrozenLesson)
+                    val interaction = lessonArtifactInteractionMode(
+                        isFrozenLesson = isFrozenLesson,
+                        isOffline = isOffline,
+                    )
                     ArtifactViewCard(
                         artifact = section.artifact,
                         readOnly = interaction.checksReadOnly,
+                        readOnlyHint = when {
+                            isOffline -> "Offline — reconnect to submit answers."
+                            isFrozenLesson -> "This lesson is frozen."
+                            else -> null
+                        },
                         flashcardsReadOnly = interaction.flashcardsReadOnly,
+                        flashcardsReadOnlyHint = if (isOffline) {
+                            "Offline — reconnect to save flashcard ratings."
+                        } else {
+                            null
+                        },
+                        isOffline = isOffline,
                         isSubmitting = section.artifact.id in submittingArtifactIds,
                         flashcardSchedules = flashcardSchedules[section.artifact.id].orEmpty(),
                         ratingInFlightCardIds = ratingFlashcardKeys
@@ -554,6 +597,7 @@ private fun LessonSectionCard(
 private fun FailedLessonCard(
     error: String,
     isRetrying: Boolean,
+    isOffline: Boolean,
     onRetry: () -> Unit,
 ) {
     val semantics = LocalMivraSemanticColors.current
@@ -583,9 +627,15 @@ private fun FailedLessonCard(
             )
             OutlinedButton(
                 onClick = onRetry,
-                enabled = !isRetrying,
+                enabled = !isRetrying && !isOffline,
             ) {
                 Text(if (isRetrying) "Retrying…" else "Retry generation")
+            }
+            if (isOffline) {
+                Text(
+                    text = "Offline — reconnect to retry lesson generation.",
+                    style = MaterialTheme.typography.labelSmall,
+                )
             }
         }
     }
@@ -596,6 +646,7 @@ private fun LessonFooterCard(
     lesson: LessonView,
     isFinishing: Boolean,
     isStartingNext: Boolean,
+    isOffline: Boolean,
     nextTopicTitle: String?,
     nextLessonId: String?,
     nextTopicId: String?,
@@ -647,7 +698,7 @@ private fun LessonFooterCard(
                     } else if (nextTopicId != null) {
                         Button(
                             onClick = { onStartNextLesson(nextTopicId) },
-                            enabled = !isStartingNext,
+                            enabled = !isStartingNext && !isOffline,
                         ) {
                             Text(
                                 if (isStartingNext) {
@@ -657,22 +708,29 @@ private fun LessonFooterCard(
                                 },
                             )
                         }
+                        if (isOffline) {
+                            Text(
+                                text = "Offline — reconnect to generate the next lesson.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 "ready" -> {
                     val remaining = (lesson.checks.total - lesson.checks.answered).coerceAtLeast(0)
                     Text(
-                        text = if (lesson.canFinish) {
-                            "Every check is answered. Finishing freezes this lesson and unlocks the next topic."
-                        } else {
-                            "Answer $remaining remaining check${if (remaining == 1) "" else "s"} above to finish this lesson."
+                        text = when {
+                            isOffline -> "Offline — reconnect to finish and freeze this lesson."
+                            lesson.canFinish -> "Every check is answered. Finishing freezes this lesson and unlocks the next topic."
+                            else -> "Answer $remaining remaining check${if (remaining == 1) "" else "s"} above to finish this lesson."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Button(
                         onClick = onFinishLesson,
-                        enabled = lesson.canFinish && !isFinishing,
+                        enabled = lesson.canFinish && !isFinishing && !isOffline,
                     ) {
                         Text(if (isFinishing) "Finishing…" else "Finish lesson")
                     }
