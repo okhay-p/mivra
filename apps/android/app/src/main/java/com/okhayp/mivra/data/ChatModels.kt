@@ -110,4 +110,16 @@ interface MivraChatClient {
         connection: ServerConnection,
         sessionId: String,
     ): Flow<ChatStreamEvent> = flowOf(ChatStreamEvent.Closed)
+
+    suspend fun getFlashcardSchedule(
+        connection: ServerConnection,
+        artifactId: String,
+    ): ApiResult<FlashcardDeckSchedule> = ApiResult.Failure("Flashcard schedules are not supported.")
+
+    suspend fun rateFlashcard(
+        connection: ServerConnection,
+        artifactId: String,
+        cardId: String,
+        rating: String,
+    ): ApiResult<FlashcardSchedule> = ApiResult.Failure("Flashcard rating is not supported.")
 }

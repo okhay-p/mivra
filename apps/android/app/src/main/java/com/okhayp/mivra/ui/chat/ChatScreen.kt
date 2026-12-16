@@ -30,7 +30,6 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.AssistChip
@@ -63,25 +62,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.okhayp.mivra.protocol.AlgorithmTraceArtifactView
-import com.okhayp.mivra.protocol.ArtifactView
-import com.okhayp.mivra.protocol.CodeExerciseArtifactView
-import com.okhayp.mivra.protocol.CodeWalkthroughArtifactView
-import com.okhayp.mivra.protocol.CompositionArtifactView
-import com.okhayp.mivra.protocol.FlashcardDeckArtifactView
-import com.okhayp.mivra.protocol.GraphArtifactView
-import com.okhayp.mivra.protocol.InterviewContextArtifactView
-import com.okhayp.mivra.protocol.MultipleChoiceArtifactView
-import com.okhayp.mivra.protocol.PlacementQuestionArtifactView
-import com.okhayp.mivra.protocol.ProjectMilestoneArtifactView
-import com.okhayp.mivra.protocol.SetDiagramArtifactView
-import com.okhayp.mivra.protocol.TableArtifactView
+import com.okhayp.mivra.data.FlashcardSchedule
 import com.okhayp.mivra.protocol.UiMessage
 import com.okhayp.mivra.protocol.UiMessagePart
 import com.okhayp.mivra.protocol.UiMessageRole
-import com.okhayp.mivra.protocol.UnknownArtifactView
-import com.okhayp.mivra.protocol.WorkedStepsArtifactView
-import com.okhayp.mivra.ui.courses.MultipleChoiceCard
+import com.okhayp.mivra.ui.artifacts.ArtifactViewCard
+import com.okhayp.mivra.ui.artifacts.PlacementChoice
 import com.okhayp.mivra.ui.markdown.MarkdownText
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
 
@@ -264,8 +250,14 @@ fun ChatScreen(
                             MessageItem(
                                 message = message,
                                 isStreaming = isActiveStreaming,
+                                isReplyInProgress = state.isStreaming,
                                 submittingArtifactIds = state.submittingArtifactIds,
+                                flashcardSchedules = state.flashcardSchedules,
+                                ratingFlashcardKeys = state.ratingFlashcardKeys,
                                 onSubmitMultipleChoice = viewModel::submitMultipleChoice,
+                                onSubmitPlacement = viewModel::submitPlacementQuestion,
+                                onSubmitInterviewContext = viewModel::submitInterviewContext,
+                                onRateFlashcard = viewModel::rateFlashcard,
                             )
                         }
                         item(key = "chat-bottom-sentinel") {
@@ -293,8 +285,14 @@ fun ChatScreen(
 private fun MessageItem(
     message: UiMessage,
     isStreaming: Boolean,
+    isReplyInProgress: Boolean = isStreaming,
     submittingArtifactIds: Set<String> = emptySet(),
+    flashcardSchedules: Map<String, Map<String, FlashcardSchedule>> = emptyMap(),
+    ratingFlashcardKeys: Set<String> = emptySet(),
     onSubmitMultipleChoice: (artifactId: String, optionIndex: Int) -> Unit = { _, _ -> },
+    onSubmitPlacement: (artifactId: String, choice: PlacementChoice) -> Unit = { _, _ -> },
+    onSubmitInterviewContext: (artifactId: String, text: String?, skipped: Boolean) -> Unit = { _, _, _ -> },
+    onRateFlashcard: (artifactId: String, cardId: String, rating: String, onSuccess: () -> Unit) -> Unit = { _, _, _, _ -> },
 ) {
     when (message.role) {
         UiMessageRole.User -> {
@@ -351,17 +349,26 @@ private fun MessageItem(
                             }
                         }
                         is UiMessagePart.DataArtifact -> {
-                            when (val artifact = part.data) {
-                                is MultipleChoiceArtifactView -> {
-                                    MultipleChoiceCard(
-                                        artifact = artifact,
-                                        readOnly = isStreaming,
-                                        isSubmitting = artifact.id in submittingArtifactIds,
-                                        onSubmit = { idx -> onSubmitMultipleChoice(artifact.id, idx) },
-                                    )
-                                }
-                                else -> ArtifactPlaceholderCard(view = artifact)
-                            }
+                            val artifact = part.data
+                            ArtifactViewCard(
+                                artifact = artifact,
+                                readOnly = isReplyInProgress,
+                                flashcardsReadOnly = isReplyInProgress,
+                                isSubmitting = artifact.id in submittingArtifactIds,
+                                flashcardSchedules = flashcardSchedules[artifact.id].orEmpty(),
+                                ratingInFlightCardIds = ratingFlashcardKeys
+                                    .filter { it.startsWith("${artifact.id}:") }
+                                    .map { it.substringAfter(':') }
+                                    .toSet(),
+                                onSubmitMultipleChoice = { idx -> onSubmitMultipleChoice(artifact.id, idx) },
+                                onSubmitPlacement = { choice -> onSubmitPlacement(artifact.id, choice) },
+                                onSubmitInterviewContext = { text, skipped ->
+                                    onSubmitInterviewContext(artifact.id, text, skipped)
+                                },
+                                onRateFlashcard = { cardId, rating, onSuccess ->
+                                    onRateFlashcard(artifact.id, cardId, rating, onSuccess)
+                                },
+                            )
                         }
                         is UiMessagePart.StepStart, is UiMessagePart.Unknown -> Unit
                     }
@@ -435,63 +442,6 @@ private fun ReasoningCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ArtifactPlaceholderCard(view: ArtifactView) {
-    val (title, subtitle) = when (view) {
-        is UnknownArtifactView -> "Unsupported card (${view.kind})" to "Not supported in this Android version — open on web"
-        is CodeExerciseArtifactView -> view.spec.title to "Solve on desktop — interactive code exercise"
-        is MultipleChoiceArtifactView -> "Check: ${view.spec.concept}" to view.spec.question
-        is PlacementQuestionArtifactView -> "Placement: ${view.spec.concept}" to view.spec.question
-        is FlashcardDeckArtifactView -> view.spec.title to "${view.spec.cards.size} flashcards"
-        is WorkedStepsArtifactView -> view.spec.title to "${view.spec.steps.size} worked steps"
-        is TableArtifactView -> view.spec.title to "${view.spec.columns.size} columns · ${view.spec.rows.size} rows"
-        is AlgorithmTraceArtifactView -> view.spec.title to "${view.spec.steps.size} trace steps"
-        is CodeWalkthroughArtifactView -> view.spec.title to "${view.spec.steps.size} walkthrough steps"
-        is GraphArtifactView -> view.spec.title to "Graph diagram"
-        is SetDiagramArtifactView -> view.spec.title to "Set diagram"
-        is CompositionArtifactView -> view.spec.title to "Composition diagram"
-        is InterviewContextArtifactView -> "Interview context" to view.spec.question
-        is ProjectMilestoneArtifactView -> view.spec.title to "Project milestone"
-    }
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Extension,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

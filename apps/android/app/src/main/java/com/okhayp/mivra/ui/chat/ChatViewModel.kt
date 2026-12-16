@@ -5,18 +5,24 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.okhayp.mivra.data.ApiResult
 import com.okhayp.mivra.data.ChatStreamEvent
+import com.okhayp.mivra.data.FlashcardDeckSchedule
+import com.okhayp.mivra.data.FlashcardSchedule
 import com.okhayp.mivra.data.MivraChatClient
 import com.okhayp.mivra.data.ModelPickerState
 import com.okhayp.mivra.data.ModelSelection
 import com.okhayp.mivra.data.ServerConnection
 import com.okhayp.mivra.data.SessionSummary
 import com.okhayp.mivra.protocol.ArtifactView
+import com.okhayp.mivra.protocol.FlashcardDeckArtifactView
 import com.okhayp.mivra.protocol.StreamingMessageAccumulator
 import com.okhayp.mivra.protocol.UiMessage
 import com.okhayp.mivra.protocol.UiMessageMetadata
 import com.okhayp.mivra.protocol.UiMessagePart
 import com.okhayp.mivra.protocol.UiMessageRole
 import com.okhayp.mivra.protocol.UiMessageStreamChunk
+import com.okhayp.mivra.ui.artifacts.PlacementChoice
+import com.okhayp.mivra.ui.artifacts.buildInterviewContextAnswer
+import com.okhayp.mivra.ui.artifacts.buildPlacementAnswer
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -25,6 +31,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 
@@ -42,6 +49,8 @@ data class ChatUiState(
     val isUpdatingModel: Boolean = false,
     val isModelPickerOpen: Boolean = false,
     val submittingArtifactIds: Set<String> = emptySet(),
+    val flashcardSchedules: Map<String, Map<String, FlashcardSchedule>> = emptyMap(),
+    val ratingFlashcardKeys: Set<String> = emptySet(),
 )
 
 class ChatViewModel(
@@ -65,6 +74,7 @@ class ChatViewModel(
     private var sessionGeneration: Long = 0L
     private var streamGeneration: Long = 0L
     private var modelSelectionGeneration: Long = 0L
+    private val loadedFlashcardDecks = mutableSetOf<String>()
 
     /**
      * Synchronizes connection changes without disrupting an active session or stream when
@@ -123,6 +133,7 @@ class ChatViewModel(
         isFollowingContinuation = false
         pendingContinuationStop = false
         pendingContinuationCheck = false
+        loadedFlashcardDecks.clear()
 
         val trimmedInitial = initialMessage?.trim().orEmpty()
         _uiState.update { state ->
@@ -139,6 +150,8 @@ class ChatViewModel(
                 isUpdatingModel = if (connectionChanged) false else state.isUpdatingModel,
                 isModelPickerOpen = false,
                 submittingArtifactIds = emptySet(),
+                flashcardSchedules = emptyMap(),
+                ratingFlashcardKeys = emptySet(),
             )
         }
         loadModels()
@@ -166,6 +179,7 @@ class ChatViewModel(
         isFollowingContinuation = false
         pendingContinuationStop = false
         pendingContinuationCheck = false
+        loadedFlashcardDecks.clear()
         connection = null
         _uiState.value = ChatUiState()
     }
@@ -296,6 +310,19 @@ class ChatViewModel(
     }
 
     fun submitMultipleChoice(artifactId: String, optionIndex: Int) {
+        val answer = buildJsonObject { put("optionIndex", JsonPrimitive(optionIndex)) }
+        submitArtifactAttempt(artifactId, answer)
+    }
+
+    fun submitPlacementQuestion(artifactId: String, choice: PlacementChoice) {
+        submitArtifactAttempt(artifactId, buildPlacementAnswer(choice))
+    }
+
+    fun submitInterviewContext(artifactId: String, text: String?, skipped: Boolean) {
+        submitArtifactAttempt(artifactId, buildInterviewContextAnswer(text, skipped))
+    }
+
+    private fun submitArtifactAttempt(artifactId: String, answer: JsonElement) {
         val conn = connection ?: return
         val sessionId = _uiState.value.sessionId
         if (sessionId.isEmpty() || artifactId in _uiState.value.submittingArtifactIds) return
@@ -308,7 +335,6 @@ class ChatViewModel(
                     errorMessage = null,
                 )
             }
-            val answer = buildJsonObject { put("optionIndex", JsonPrimitive(optionIndex)) }
             when (val result = apiClient.submitArtifactAttempt(conn, artifactId, answer)) {
                 is ApiResult.Success -> {
                     if (expectedSessionGen != sessionGeneration) return@launch
@@ -337,6 +363,85 @@ class ChatViewModel(
                     }
                 }
             }
+        }
+    }
+
+    fun rateFlashcard(
+        artifactId: String,
+        cardId: String,
+        rating: String,
+        onSuccess: () -> Unit = {},
+    ) {
+        val conn = connection ?: return
+        val key = "$artifactId:$cardId"
+        if (key in _uiState.value.ratingFlashcardKeys) return
+        val expectedSessionGen = sessionGeneration
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    ratingFlashcardKeys = it.ratingFlashcardKeys + key,
+                    errorMessage = null,
+                )
+            }
+            when (val result = apiClient.rateFlashcard(conn, artifactId, cardId, rating)) {
+                is ApiResult.Success -> {
+                    if (expectedSessionGen != sessionGeneration) return@launch
+                    _uiState.update { state ->
+                        val deckMap = state.flashcardSchedules[artifactId].orEmpty() + (cardId to result.data)
+                        state.copy(
+                            ratingFlashcardKeys = state.ratingFlashcardKeys - key,
+                            flashcardSchedules = state.flashcardSchedules + (artifactId to deckMap),
+                        )
+                    }
+                    onSuccess()
+                }
+                is ApiResult.Failure -> {
+                    if (expectedSessionGen != sessionGeneration) return@launch
+                    _uiState.update {
+                        it.copy(
+                            ratingFlashcardKeys = it.ratingFlashcardKeys - key,
+                            errorMessage = result.message,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun loadFlashcardSchedulesIfNeeded(messages: List<UiMessage>) {
+        val conn = connection ?: return
+        val expectedSessionGen = sessionGeneration
+        val deckIds = messages
+            .asSequence()
+            .flatMap { it.parts.asSequence() }
+            .filterIsInstance<UiMessagePart.DataArtifact>()
+            .mapNotNull { (it.data as? FlashcardDeckArtifactView)?.id }
+            .filter { loadedFlashcardDecks.add(it) }
+            .toList()
+
+        for (deckId in deckIds) {
+            viewModelScope.launch {
+                when (val result = apiClient.getFlashcardSchedule(conn, deckId)) {
+                    is ApiResult.Success -> {
+                        if (expectedSessionGen != sessionGeneration) return@launch
+                        applyDeckSchedule(result.data)
+                    }
+                    is ApiResult.Failure -> {
+                        loadedFlashcardDecks.remove(deckId)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyDeckSchedule(schedule: FlashcardDeckSchedule) {
+        val byCard = schedule.cards.associateBy { it.cardId }
+        _uiState.update { state ->
+            // Preserve any local rating made while the initial snapshot was in flight.
+            val merged = byCard + state.flashcardSchedules[schedule.artifactId].orEmpty()
+            state.copy(
+                flashcardSchedules = state.flashcardSchedules + (schedule.artifactId to merged),
+            )
         }
     }
 
@@ -598,6 +703,7 @@ class ChatViewModel(
                             errorMessage = null,
                         )
                     }
+                    loadFlashcardSchedulesIfNeeded(result.data)
                     if (checkContinuationAfter &&
                         !_uiState.value.isStreaming &&
                         !isFollowingContinuation
@@ -640,6 +746,7 @@ class ChatViewModel(
                     !_uiState.value.isStreaming
                 ) {
                     _uiState.update { it.copy(messages = result.data) }
+                    loadFlashcardSchedulesIfNeeded(result.data)
                 }
             }
             is ApiResult.Failure -> Unit

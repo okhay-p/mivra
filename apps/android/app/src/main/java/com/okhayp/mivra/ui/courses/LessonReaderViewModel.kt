@@ -14,6 +14,9 @@ import com.okhayp.mivra.data.MivraLearningClient
 import com.okhayp.mivra.data.ServerConnection
 import com.okhayp.mivra.protocol.ArtifactView
 import com.okhayp.mivra.protocol.FlashcardDeckArtifactView
+import com.okhayp.mivra.ui.artifacts.PlacementChoice
+import com.okhayp.mivra.ui.artifacts.buildInterviewContextAnswer
+import com.okhayp.mivra.ui.artifacts.buildPlacementAnswer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -22,6 +25,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 
@@ -135,6 +139,19 @@ class LessonReaderViewModel(
     }
 
     fun submitMultipleChoice(artifactId: String, optionIndex: Int) {
+        val answer = buildJsonObject { put("optionIndex", JsonPrimitive(optionIndex)) }
+        submitArtifactAttempt(artifactId, answer)
+    }
+
+    fun submitPlacementQuestion(artifactId: String, choice: PlacementChoice) {
+        submitArtifactAttempt(artifactId, buildPlacementAnswer(choice))
+    }
+
+    fun submitInterviewContext(artifactId: String, text: String?, skipped: Boolean) {
+        submitArtifactAttempt(artifactId, buildInterviewContextAnswer(text, skipped))
+    }
+
+    private fun submitArtifactAttempt(artifactId: String, answer: JsonElement) {
         val conn = connection ?: return
         if (artifactId in _uiState.value.submittingArtifactIds) return
         val expectedGen = generation
@@ -145,7 +162,6 @@ class LessonReaderViewModel(
                     errorMessage = null,
                 )
             }
-            val answer = buildJsonObject { put("optionIndex", JsonPrimitive(optionIndex)) }
             when (val result = apiClient.submitArtifactAttempt(conn, artifactId, answer)) {
                 is ApiResult.Success -> {
                     if (expectedGen != generation) return@launch
@@ -167,7 +183,12 @@ class LessonReaderViewModel(
         }
     }
 
-    fun rateFlashcard(artifactId: String, cardId: String, rating: String) {
+    fun rateFlashcard(
+        artifactId: String,
+        cardId: String,
+        rating: String,
+        onSuccess: () -> Unit = {},
+    ) {
         val conn = connection ?: return
         val key = "$artifactId:$cardId"
         if (key in _uiState.value.ratingFlashcardKeys) return
@@ -189,6 +210,7 @@ class LessonReaderViewModel(
                             flashcardSchedules = state.flashcardSchedules + (artifactId to deckMap),
                         )
                     }
+                    onSuccess()
                 }
                 is ApiResult.Failure -> {
                     if (expectedGen != generation) return@launch

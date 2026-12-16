@@ -5,23 +5,39 @@ import com.okhayp.mivra.data.CatalogModel
 import com.okhayp.mivra.data.CatalogModelReasoning
 import com.okhayp.mivra.data.ChatStreamEvent
 import com.okhayp.mivra.data.CustomProviderName
+import com.okhayp.mivra.data.FlashcardDeckSchedule
+import com.okhayp.mivra.data.FlashcardSchedule
 import com.okhayp.mivra.data.MivraChatClient
 import com.okhayp.mivra.data.ModelPickerState
 import com.okhayp.mivra.data.ModelSelection
 import com.okhayp.mivra.data.ServerConnection
 import com.okhayp.mivra.data.SessionSummary
 import com.okhayp.mivra.protocol.ArtifactView
+import com.okhayp.mivra.protocol.Flashcard
+import com.okhayp.mivra.protocol.FlashcardDeckArtifactView
+import com.okhayp.mivra.protocol.FlashcardDeckSpec
+import com.okhayp.mivra.protocol.InterviewContextAnswer
+import com.okhayp.mivra.protocol.InterviewContextArtifactView
+import com.okhayp.mivra.protocol.InterviewContextAttempt
+import com.okhayp.mivra.protocol.InterviewContextGrade
+import com.okhayp.mivra.protocol.InterviewContextSpec
 import com.okhayp.mivra.protocol.MultipleChoiceAnswer
 import com.okhayp.mivra.protocol.MultipleChoiceArtifactView
 import com.okhayp.mivra.protocol.MultipleChoiceAttempt
 import com.okhayp.mivra.protocol.MultipleChoiceGrade
 import com.okhayp.mivra.protocol.MultipleChoicePublic
+import com.okhayp.mivra.protocol.PlacementAnswer
+import com.okhayp.mivra.protocol.PlacementAttempt
+import com.okhayp.mivra.protocol.PlacementGrade
+import com.okhayp.mivra.protocol.PlacementQuestionArtifactView
+import com.okhayp.mivra.protocol.PlacementQuestionPublic
 import com.okhayp.mivra.protocol.PublicChoiceOption
 import com.okhayp.mivra.protocol.UiMessage
 import com.okhayp.mivra.protocol.UiMessageMetadata
 import com.okhayp.mivra.protocol.UiMessagePart
 import com.okhayp.mivra.protocol.UiMessageRole
 import com.okhayp.mivra.protocol.UiMessageStreamChunk
+import com.okhayp.mivra.ui.artifacts.PlacementChoice
 import com.okhayp.mivra.ui.sessions.SessionsViewModel
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -500,6 +516,8 @@ class ChatAndSessionsViewModelTest {
         var customContinuationFlow: Flow<ChatStreamEvent>? = null
         var continuationFlowProvider: (() -> Flow<ChatStreamEvent>)? = null
         var gradedAttemptHandler: ((String, JsonElement) -> ApiResult<ArtifactView>)? = null
+        var flashcardScheduleHandler: (suspend (String) -> ApiResult<FlashcardDeckSchedule>)? = null
+        var rateFlashcardHandler: (suspend (String, String, String) -> ApiResult<FlashcardSchedule>)? = null
 
         override suspend fun submitArtifactAttempt(
             connection: ServerConnection,
@@ -508,6 +526,24 @@ class ChatAndSessionsViewModelTest {
         ): ApiResult<ArtifactView> {
             return gradedAttemptHandler?.invoke(artifactId, answer)
                 ?: ApiResult.Failure("No handler")
+        }
+
+        override suspend fun getFlashcardSchedule(
+            connection: ServerConnection,
+            artifactId: String,
+        ): ApiResult<FlashcardDeckSchedule> {
+            return flashcardScheduleHandler?.invoke(artifactId)
+                ?: ApiResult.Success(FlashcardDeckSchedule(artifactId = artifactId, cards = emptyList()))
+        }
+
+        override suspend fun rateFlashcard(
+            connection: ServerConnection,
+            artifactId: String,
+            cardId: String,
+            rating: String,
+        ): ApiResult<FlashcardSchedule> {
+            return rateFlashcardHandler?.invoke(artifactId, cardId, rating)
+                ?: ApiResult.Failure("No flashcard rating handler")
         }
 
         override fun streamContinuation(
@@ -984,5 +1020,152 @@ class ChatAndSessionsViewModelTest {
                     .any { it.text.contains("Completed just before 204.") }
             },
         )
+    }
+
+    @Test
+    fun chatSubmitsPlacementQuestionAndInterviewContextWithContinuation() = runTest(testDispatcher) {
+        val placement = PlacementQuestionArtifactView(
+            id = "pq-1",
+            createdAt = "2026-12-16T00:00:00.000Z",
+            spec = PlacementQuestionPublic(
+                concept = "recursion",
+                question = "Does recursion need a base case?",
+                options = listOf(PublicChoiceOption("Yes"), PublicChoiceOption("No")),
+            ),
+        )
+        val contextCard = InterviewContextArtifactView(
+            id = "ic-1",
+            createdAt = "2026-12-16T00:00:00.000Z",
+            spec = InterviewContextSpec(question = "Anything else to focus on?"),
+        )
+        val fakeClient = FakeMivraChatClient()
+        fakeClient.storedMessages.add(
+            UiMessage(
+                id = "asst-placement",
+                role = UiMessageRole.Assistant,
+                parts = listOf(
+                    UiMessagePart.DataArtifact(id = placement.id, data = placement),
+                    UiMessagePart.DataArtifact(id = contextCard.id, data = contextCard),
+                ),
+            ),
+        )
+        val submittedPayloads = mutableMapOf<String, JsonElement>()
+        fakeClient.gradedAttemptHandler = { artifactId, answer ->
+            submittedPayloads[artifactId] = answer
+            when (artifactId) {
+                placement.id -> {
+                    val updated = placement.copy(
+                        latestAttempt = PlacementAttempt(
+                            answer = PlacementAnswer(unsure = true),
+                            grade = PlacementGrade(
+                                result = "unsure",
+                                correctOptionIndex = 0,
+                                explanation = "A base case stops recursion.",
+                            ),
+                            createdAt = "2026-12-16T00:01:00.000Z",
+                        ),
+                    )
+                    ApiResult.Success(updated)
+                }
+                contextCard.id -> {
+                    val text = answer.jsonObject["text"]!!.jsonPrimitive.content
+                    val updated = contextCard.copy(
+                        latestAttempt = InterviewContextAttempt(
+                            answer = InterviewContextAnswer(text = text),
+                            grade = InterviewContextGrade(result = "answered"),
+                            createdAt = "2026-12-16T00:01:00.000Z",
+                        ),
+                    )
+                    ApiResult.Success(updated)
+                }
+                else -> ApiResult.Failure("Unexpected artifact $artifactId")
+            }
+        }
+
+        val vm = ChatViewModel(fakeClient)
+        vm.openSession(connection, sampleSession)
+        advanceUntilIdle()
+
+        vm.submitPlacementQuestion(placement.id, PlacementChoice.Unsure)
+        advanceUntilIdle()
+        assertEquals("true", submittedPayloads[placement.id]?.jsonObject?.get("unsure")?.jsonPrimitive?.content)
+
+        vm.submitInterviewContext(contextCard.id, "  Focus on proofs  ", skipped = false)
+        advanceUntilIdle()
+        assertEquals("Focus on proofs", submittedPayloads[contextCard.id]?.jsonObject?.get("text")?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun chatLoadsFlashcardSchedulesAndPreservesNewerLocalRating() = runTest(testDispatcher) {
+        val deck = FlashcardDeckArtifactView(
+            id = "deck-chat-1",
+            createdAt = "2026-12-16T00:00:00.000Z",
+            spec = FlashcardDeckSpec(
+                title = "HTTP codes",
+                cards = listOf(Flashcard(id = "c1", front = "401?", back = "Unauthorized")),
+            ),
+        )
+        val scheduleGate = CompletableDeferred<Unit>()
+        val fakeClient = FakeMivraChatClient()
+        fakeClient.storedMessages.add(
+            UiMessage(
+                id = "asst-deck",
+                role = UiMessageRole.Assistant,
+                parts = listOf(UiMessagePart.DataArtifact(id = deck.id, data = deck)),
+            ),
+        )
+        fakeClient.flashcardScheduleHandler = { artifactId ->
+            scheduleGate.await()
+            ApiResult.Success(
+                FlashcardDeckSchedule(
+                    artifactId = artifactId,
+                    cards = listOf(
+                        FlashcardSchedule(
+                            cardId = "c1",
+                            rating = "again",
+                            intervalDays = 0,
+                            dueAt = "2026-12-16T00:00:00.000Z",
+                            ratedAt = "2026-12-16T00:00:00.000Z",
+                        ),
+                    ),
+                ),
+            )
+        }
+        fakeClient.rateFlashcardHandler = { _, cardId, rating ->
+            ApiResult.Success(
+                FlashcardSchedule(
+                    cardId = cardId,
+                    rating = rating,
+                    intervalDays = 4,
+                    dueAt = "2026-12-20T00:00:00.000Z",
+                    ratedAt = "2026-12-16T00:05:00.000Z",
+                ),
+            )
+        }
+
+        val vm = ChatViewModel(fakeClient)
+        vm.openSession(connection, sampleSession)
+        testDispatcher.scheduler.runCurrent()
+
+        // Rate locally while initial schedule fetch is still in flight.
+        var ratingConfirmed = false
+        vm.rateFlashcard(deck.id, "c1", "easy") { ratingConfirmed = true }
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(ratingConfirmed)
+        assertEquals("easy", vm.uiState.value.flashcardSchedules[deck.id]?.get("c1")?.rating)
+
+        // Release stale schedule snapshot -> newer local rating must win.
+        scheduleGate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("easy", vm.uiState.value.flashcardSchedules[deck.id]?.get("c1")?.rating)
+        assertEquals(4, vm.uiState.value.flashcardSchedules[deck.id]?.get("c1")?.intervalDays)
+
+        // Failed rating must NOT invoke onSuccess callback.
+        fakeClient.rateFlashcardHandler = { _, _, _ -> ApiResult.Failure("Network error") }
+        var failedConfirmed = false
+        vm.rateFlashcard(deck.id, "c1", "again") { failedConfirmed = true }
+        advanceUntilIdle()
+        assertFalse(failedConfirmed)
+        assertEquals("Network error", vm.uiState.value.errorMessage)
     }
 }

@@ -1,7 +1,6 @@
 package com.okhayp.mivra.ui.courses
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,18 +14,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Lock
@@ -37,8 +32,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
@@ -54,13 +47,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -71,19 +59,25 @@ import com.okhayp.mivra.data.LessonRevisitLink
 import com.okhayp.mivra.data.LessonSection
 import com.okhayp.mivra.data.LessonView
 import com.okhayp.mivra.data.UnknownLessonSection
-import com.okhayp.mivra.protocol.AlgorithmTraceArtifactView
-import com.okhayp.mivra.protocol.ArtifactView
-import com.okhayp.mivra.protocol.CodeExerciseArtifactView
-import com.okhayp.mivra.protocol.CodeWalkthroughArtifactView
-import com.okhayp.mivra.protocol.FlashcardDeckArtifactView
-import com.okhayp.mivra.protocol.MultipleChoiceArtifactView
-import com.okhayp.mivra.protocol.ProjectMilestoneArtifactView
-import com.okhayp.mivra.protocol.TableArtifactView
-import com.okhayp.mivra.protocol.UnknownArtifactView
-import com.okhayp.mivra.protocol.WorkedStepsArtifactView
+import com.okhayp.mivra.ui.artifacts.ArtifactViewCard
+import com.okhayp.mivra.ui.artifacts.PlacementChoice
 import com.okhayp.mivra.ui.markdown.MarkdownText
 import com.okhayp.mivra.ui.theme.LocalMivraSemanticColors
-import kotlinx.serialization.json.contentOrNull
+
+internal data class LessonArtifactInteractionMode(
+    val checksReadOnly: Boolean,
+    val flashcardsReadOnly: Boolean,
+)
+
+/**
+ * Finished lessons freeze graded checks (ADR-011), while flashcard ratings only schedule
+ * personal spaced-repetition reviews and remain enabled on frozen lessons.
+ */
+internal fun lessonArtifactInteractionMode(isFrozenLesson: Boolean): LessonArtifactInteractionMode =
+    LessonArtifactInteractionMode(
+        checksReadOnly = isFrozenLesson,
+        flashcardsReadOnly = false,
+    )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -278,6 +272,8 @@ fun LessonReaderScreen(
                                 flashcardSchedules = state.flashcardSchedules,
                                 ratingFlashcardKeys = state.ratingFlashcardKeys,
                                 onSubmitMultipleChoice = viewModel::submitMultipleChoice,
+                                onSubmitPlacement = viewModel::submitPlacementQuestion,
+                                onSubmitInterviewContext = viewModel::submitInterviewContext,
                                 onRateFlashcard = viewModel::rateFlashcard,
                                 onOpenRevisit = { link ->
                                     onOpenLesson(link.lessonId, link.sectionId)
@@ -456,7 +452,9 @@ private fun LessonSectionCard(
     flashcardSchedules: Map<String, Map<String, FlashcardSchedule>>,
     ratingFlashcardKeys: Set<String>,
     onSubmitMultipleChoice: (artifactId: String, optionIndex: Int) -> Unit,
-    onRateFlashcard: (artifactId: String, cardId: String, rating: String) -> Unit,
+    onSubmitPlacement: (artifactId: String, choice: PlacementChoice) -> Unit,
+    onSubmitInterviewContext: (artifactId: String, text: String?, skipped: Boolean) -> Unit,
+    onRateFlashcard: (artifactId: String, cardId: String, rating: String, onSuccess: () -> Unit) -> Unit,
     onOpenRevisit: (LessonRevisitLink) -> Unit,
 ) {
     val border = if (isHighlighted) {
@@ -514,9 +512,11 @@ private fun LessonSectionCard(
                 }
 
                 is LessonArtifactSection -> {
-                    LessonArtifactContent(
+                    val interaction = lessonArtifactInteractionMode(isFrozenLesson)
+                    ArtifactViewCard(
                         artifact = section.artifact,
-                        isFrozenLesson = isFrozenLesson,
+                        readOnly = interaction.checksReadOnly,
+                        flashcardsReadOnly = interaction.flashcardsReadOnly,
                         isSubmitting = section.artifact.id in submittingArtifactIds,
                         flashcardSchedules = flashcardSchedules[section.artifact.id].orEmpty(),
                         ratingInFlightCardIds = ratingFlashcardKeys
@@ -526,8 +526,14 @@ private fun LessonSectionCard(
                         onSubmitMultipleChoice = { idx ->
                             onSubmitMultipleChoice(section.artifact.id, idx)
                         },
-                        onRateFlashcard = { cardId, rating ->
-                            onRateFlashcard(section.artifact.id, cardId, rating)
+                        onSubmitPlacement = { choice ->
+                            onSubmitPlacement(section.artifact.id, choice)
+                        },
+                        onSubmitInterviewContext = { text, skipped ->
+                            onSubmitInterviewContext(section.artifact.id, text, skipped)
+                        },
+                        onRateFlashcard = { cardId, rating, onSuccess ->
+                            onRateFlashcard(section.artifact.id, cardId, rating, onSuccess)
                         },
                     )
                 }
@@ -541,329 +547,6 @@ private fun LessonSectionCard(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun LessonArtifactContent(
-    artifact: ArtifactView,
-    isFrozenLesson: Boolean,
-    isSubmitting: Boolean,
-    flashcardSchedules: Map<String, FlashcardSchedule>,
-    ratingInFlightCardIds: Set<String>,
-    onSubmitMultipleChoice: (Int) -> Unit,
-    onRateFlashcard: (String, String) -> Unit,
-) {
-    when (artifact) {
-        is MultipleChoiceArtifactView -> {
-            MultipleChoiceCard(
-                artifact = artifact,
-                readOnly = isFrozenLesson,
-                isSubmitting = isSubmitting,
-                onSubmit = onSubmitMultipleChoice,
-            )
-        }
-        is FlashcardDeckArtifactView -> {
-            FlashcardDeckCard(
-                artifact = artifact,
-                schedules = flashcardSchedules,
-                ratingInFlightCardIds = ratingInFlightCardIds,
-                onRateCard = onRateFlashcard,
-            )
-        }
-        is WorkedStepsArtifactView -> {
-            WorkedStepsLessonCard(artifact = artifact)
-        }
-        is TableArtifactView -> {
-            TableLessonCard(artifact = artifact)
-        }
-        is CodeExerciseArtifactView -> {
-            DesktopOnlyCodeExerciseCard(artifact = artifact)
-        }
-        is ProjectMilestoneArtifactView -> {
-            ProjectMilestoneSummaryCard(artifact = artifact)
-        }
-        is AlgorithmTraceArtifactView -> {
-            SteppedPreviewCard(
-                title = artifact.spec.title,
-                kindLabel = "Algorithm trace",
-                stepExplanations = artifact.spec.steps.map { it.explanation },
-            )
-        }
-        is CodeWalkthroughArtifactView -> {
-            SteppedPreviewCard(
-                title = artifact.spec.title,
-                kindLabel = "Code walkthrough (${artifact.spec.code.language})",
-                stepExplanations = artifact.spec.steps.map { it.explanation },
-            )
-        }
-        is UnknownArtifactView -> {
-            UnsupportedArtifactCard(kind = artifact.kind)
-        }
-        else -> {
-            UnsupportedArtifactCard(kind = artifact.kind)
-        }
-    }
-}
-
-@Composable
-private fun WorkedStepsLessonCard(artifact: WorkedStepsArtifactView) {
-    var revealedCount by remember(artifact.id) { mutableIntStateOf(1) }
-    val steps = artifact.spec.steps
-    val shown = steps.take(revealedCount.coerceIn(1, steps.size.coerceAtLeast(1)))
-
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-            text = artifact.spec.title,
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        artifact.spec.goal?.takeIf { it.isNotBlank() }?.let { goal ->
-            MarkdownText(
-                markdown = goal,
-                textStyle = MaterialTheme.typography.bodyMedium,
-                textColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        shown.forEachIndexed { idx, step ->
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = step.label ?: "Step ${idx + 1}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    MarkdownText(markdown = step.statement)
-                    MarkdownText(
-                        markdown = step.justification,
-                        textStyle = MaterialTheme.typography.bodySmall,
-                        textColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-        if (revealedCount < steps.size) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick = { revealedCount += 1 }) {
-                    Text("Next step (${revealedCount}/${steps.size})")
-                }
-                OutlinedButton(onClick = { revealedCount = steps.size }) {
-                    Text("Show all")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TableLessonCard(artifact: TableArtifactView) {
-    val spec = artifact.spec
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = spec.title,
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (!spec.rowHeaders.isNullOrEmpty()) {
-                    Spacer(modifier = Modifier.width(88.dp))
-                }
-                for (col in spec.columns) {
-                    Text(
-                        text = col,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.width(104.dp),
-                    )
-                }
-            }
-            HorizontalDivider()
-            spec.rows.forEachIndexed { rowIdx, row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    spec.rowHeaders?.getOrNull(rowIdx)?.let { header ->
-                        Text(
-                            text = header,
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.width(88.dp),
-                        )
-                    }
-                    for (cell in row) {
-                        Text(
-                            text = cell.contentOrNull ?: cell.toString(),
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.width(104.dp),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DesktopOnlyCodeExerciseCard(artifact: CodeExerciseArtifactView) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Code,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-            )
-            Text(
-                text = artifact.spec.title,
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.weight(1f),
-            )
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.DesktopWindows,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = "Solve on desktop",
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
-            }
-        }
-        MarkdownText(markdown = artifact.spec.instructions)
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        ) {
-            Text(
-                text = artifact.spec.starterCode,
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                modifier = Modifier
-                    .horizontalScroll(rememberScrollState())
-                    .padding(12.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun ProjectMilestoneSummaryCard(artifact: ProjectMilestoneArtifactView) {
-    val semantics = LocalMivraSemanticColors.current
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = artifact.spec.title,
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.weight(1f),
-            )
-            val passed = artifact.passed
-            if (passed != null) {
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = if (passed) semantics.successContainer else semantics.destructiveContainer,
-                    contentColor = if (passed) semantics.onSuccessContainer else semantics.onDestructiveContainer,
-                ) {
-                    Text(
-                        text = if (passed) "Passed" else "Needs work",
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                }
-            }
-        }
-        MarkdownText(markdown = artifact.spec.spec)
-        Text(
-            text = "Run `mivra check` in your repository on desktop to submit this milestone.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun SteppedPreviewCard(
-    title: String,
-    kindLabel: String,
-    stepExplanations: List<String>,
-) {
-    var stepIndex by remember(title) { mutableIntStateOf(0) }
-    val safeIndex = stepIndex.coerceIn(0, (stepExplanations.size - 1).coerceAtLeast(0))
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = "$kindLabel · $title",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        if (stepExplanations.isNotEmpty()) {
-            MarkdownText(markdown = stepExplanations[safeIndex])
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedButton(
-                    onClick = { if (safeIndex > 0) stepIndex = safeIndex - 1 },
-                    enabled = safeIndex > 0,
-                ) {
-                    Text("Previous")
-                }
-                Text(
-                    text = "Step ${safeIndex + 1} / ${stepExplanations.size}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                FilledTonalButton(
-                    onClick = { if (safeIndex < stepExplanations.lastIndex) stepIndex = safeIndex + 1 },
-                    enabled = safeIndex < stepExplanations.lastIndex,
-                ) {
-                    Text("Next")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun UnsupportedArtifactCard(kind: String) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-    ) {
-        Text(
-            text = "Not supported in this Android version ($kind) — open on web.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(12.dp),
-        )
     }
 }
 
