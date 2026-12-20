@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createProviderCatalog, reasoningEfforts, type ReasoningEffort } from "@mivra/server/eval-runtime";
 import { allCases, selectCases } from "./cases/index.js";
-import { liveKeys } from "./keys.js";
+import { chatGptTokenFor, liveKeys, sharedChatGptSession } from "./keys.js";
 import { defaultJudgeModel, judgeProvenance, rejudgeTrials, unpinnedReason, type JudgeOptions } from "./judge.js";
 import { buildMatrixReport, formatDiff, formatMatrix, rubricMisses } from "./report.js";
 import { renderHtmlScorecard } from "./scorecard-html.js";
@@ -16,17 +16,21 @@ import type { MatrixReport, TrialResult } from "./types.js";
  * `pnpm eval:bench`: runs the Tier 1 cases (one turn each) or the Tier 2 simulated-learner cases against each model
  * and prints them side by side (issues #168, #170).
  * Live models are called with the keys in the environment (OPENROUTER_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY,
- * GEMINI_API_KEY), else those saved with `mivra auth set` (keys.ts), and cost money; `mock:reference` and `mock:silent`
- * are scripted and free, as are the `mock:scripted` and `mock:sim-echo` learner simulators.
+ * GEMINI_API_KEY), else those saved with `mivra auth set` (keys.ts), and cost money; `chatgpt:<model-id>` models use
+ * Mivra's ChatGPT sign-in (`mivra auth login chatgpt`, ADR-015) and are covered by the plan ($0 API spend);
+ * `mock:reference` and `mock:silent` are scripted and free, as are the `mock:scripted` and `mock:sim-echo` learner
+ * simulators.
  */
 
 const USAGE = `Usage: pnpm eval:bench --models <id,id,...> [options]
        pnpm eval:bench --rejudge <run.json> [--judge-model <id>] [options]
        pnpm eval:bench --from <run.json> --html <scorecard.html> [--diff <baseline.json>]
 
-  --models <ids>          Models as "<provider>:<model-id>" (e.g. openrouter:anthropic/claude-sonnet-5.5 or
-                          google:gemini-4-neon), comma-separated. Keys come from the environment, else from
-                          ${"`"}mivra auth set${"`"}. mock:reference and mock:silent are scripted models that need no key.
+  --models <ids>          Models as "<provider>:<model-id>" (e.g. openrouter:anthropic/claude-sonnet-5.5,
+                          google:gemini-4-neon, or chatgpt:gpt-6.3-astra), comma-separated. API keys come from the
+                          environment, else from ${"`"}mivra auth set${"`"}; chatgpt: models use Mivra's ChatGPT sign-in
+                          (${"`"}mivra auth login chatgpt${"`"}, billed to your ChatGPT plan as $0 API spend).
+                          mock:reference and mock:silent are scripted models that need no key.
   --tier <1|2|all>        Case tier to run (default 1). Tier 2 runs multi-turn simulated-learner scenarios.
   --effort <level>        Reasoning effort for every model: ${reasoningEfforts.join(", ")} or default (default).
   --trials <k>            Independent runs of each case per model (default 1). The table reports pass^1 and pass^k.
@@ -260,9 +264,12 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
   return trials.some((t) => t.status === "failed" || t.status === "invalid" || t.judge?.status === "failed") ? 1 : 0;
 }
 
-/** Published prices come from the providers' model lists, as in the app, for the providers with a key. */
-export function liveCatalog(keys = liveKeys()) {
-  return createProviderCatalog({ keys });
+/** Published prices come from the providers' model lists, as in the app, for the providers with a key or ChatGPT sign-in. */
+export function liveCatalog(keys = liveKeys(), chatgpt = sharedChatGptSession()) {
+  return createProviderCatalog({
+    keys,
+    ...(chatgpt.signature() ? { chatgpt: { token: chatGptTokenFor(chatgpt) } } : {}),
+  });
 }
 
 function readReport(cwd: string, path: string): MatrixReport {
