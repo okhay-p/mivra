@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { billingOf, callOptionsFor, callTokens, estimateCost, providerOf, reportedCost, resolveModel as resolveProviderModel, type ModelCatalog } from "@mivra/server/eval-runtime";
+import { billingOf, callOptionsFor, callTokens, chatGptErrorText, estimateCost, providerOf, reportedCost, resolveModel as resolveProviderModel, type ModelCatalog } from "@mivra/server/eval-runtime";
 import { NoObjectGeneratedError, Output, generateText, streamText, type LanguageModel, type LanguageModelUsage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { z } from "zod";
@@ -316,7 +316,7 @@ export async function judgeTrial(rubric: RubricCriterion[], transcript: TrialTra
     const parsed = parseVerdicts(rubric, output);
     return "error" in parsed ? { ...common, status: "failed", error: parsed.error, verdicts: [] } : { ...common, status: "judged", verdicts: parsed.verdicts };
   } catch (e) {
-    const error = deadline.aborted ? `The judge didn't answer within ${timeoutMs} ms` : e instanceof Error ? e.message : String(e);
+    const error = deadline.aborted ? `The judge didn't answer within ${timeoutMs} ms` : chatGptErrorText(e) ?? (e instanceof Error ? e.message : String(e));
     const free = options.model.startsWith("mock:") || billingOf(options.model) === "subscription";
     // An answer that didn't fit the schema still reports its usage. Any other failed or timed-out call may still have
     // been billed, and what it cost is unknown (unless it's scripted or covered by a ChatGPT plan).

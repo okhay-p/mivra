@@ -11,6 +11,7 @@ export { createRegistry, resolveModel, callOptionsFor, reasoningEfforts, type Mo
 export { createProviderCatalog, type ModelCatalog } from "../models/catalog.js";
 export { createCredentialStore, type ProviderKeys } from "../credentials.js";
 export { ChatGptError, type OAuthClient } from "../chatgpt/oauth.js";
+export { chatGptErrorText } from "../runtime/errors.js";
 export {
   CHATGPT_FILE,
   chatGptFileStore,

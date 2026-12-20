@@ -1,16 +1,19 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CHATGPT_USAGE_LIMIT_ERROR } from "@mivra/protocol";
 import {
   CHATGPT_FILE,
   ChatGptError,
   callOptionsFor,
+  chatGptFileStore,
+  createChatGptSession,
   type ChatGptFile,
   type ModelCatalog,
   type OAuthClient,
   type RunCases,
 } from "@mivra/server/eval-runtime";
-import { simulateReadableStream, streamText } from "ai";
+import { APICallError, simulateReadableStream, streamText } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { Budget } from "../src/budget.js";
@@ -202,6 +205,61 @@ describe("liveChatGptToken", () => {
     expect(saved.tokens?.accessToken).toBe("access-token-refreshed");
     expect(saved.tokens?.refreshToken).toBe("refresh-token-rotated");
   });
+
+  it("coordinates refreshes across two independent sessions sharing the same file store without clearing or revoking rotated tokens", async () => {
+    const dir = mkdtempSync(join(tmpRoot, "cross-proc-"));
+    const now = 1_000_000;
+    writeFileSync(
+      join(dir, CHATGPT_FILE),
+      JSON.stringify(chatGptSessionFile({ tokens: { ...chatGptSessionFile().tokens!, expiresAt: now + 60_000 } })),
+    );
+    const refresh = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      return {
+        accessToken: "access-token-shared-refresh",
+        refreshToken: "refresh-token-shared-rotated",
+        expiresAt: now + 3_600_000,
+        scopes: ["openid", "profile", "email", "offline_access", "chatgpt.tokens.use.direct"],
+        idToken: "id-token-initial",
+      };
+    });
+    const revoke = vi.fn(async () => true);
+    const oauth = { refresh, revoke } as unknown as OAuthClient;
+    const sessionA = createChatGptSession({ store: chatGptFileStore(dir), clock: () => now, oauth });
+    const sessionB = createChatGptSession({ store: chatGptFileStore(dir), clock: () => now, oauth });
+
+    const [tokenA, tokenB] = await Promise.all([sessionA.accessToken(), sessionB.accessToken()]);
+    expect(tokenA).toBe("access-token-shared-refresh");
+    expect(tokenB).toBe("access-token-shared-refresh");
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(revoke).not.toHaveBeenCalled();
+
+    const saved = JSON.parse(readFileSync(join(dir, CHATGPT_FILE), "utf8")) as ChatGptFile;
+    expect(saved.tokens?.accessToken).toBe("access-token-shared-refresh");
+    expect(saved.tokens?.refreshToken).toBe("refresh-token-shared-rotated");
+    expect(existsSync(join(dir, `${CHATGPT_FILE}.refresh.lock`))).toBe(false);
+  });
+
+  it("recovers from a stale refresh lock left by a dead process", async () => {
+    const dir = mkdtempSync(join(tmpRoot, "stale-lock-"));
+    const now = 1_000_000;
+    writeFileSync(
+      join(dir, CHATGPT_FILE),
+      JSON.stringify(chatGptSessionFile({ tokens: { ...chatGptSessionFile().tokens!, expiresAt: now + 60_000 } })),
+    );
+    writeFileSync(join(dir, `${CHATGPT_FILE}.refresh.lock`), JSON.stringify({ pid: 999_999_999, token: "dead-owner" }));
+    const refresh = vi.fn(async () => ({
+      accessToken: "access-token-after-stale",
+      refreshToken: "refresh-token-after-stale",
+      expiresAt: now + 3_600_000,
+      scopes: ["openid", "profile", "email", "offline_access", "chatgpt.tokens.use.direct"],
+      idToken: "id-token-initial",
+    }));
+    const token = liveChatGptToken({ MIVRA_DATA_DIR: dir }, { clock: () => now, oauth: { refresh } as unknown as OAuthClient });
+    expect(await token()).toBe("access-token-after-stale");
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(existsSync(join(dir, `${CHATGPT_FILE}.refresh.lock`))).toBe(false);
+  });
 });
 
 describe("chatgpt: plan-covered $0 cost accounting and runner integration", () => {
@@ -327,5 +385,59 @@ describe("chatgpt: plan-covered $0 cost accounting and runner integration", () =
     expect(simTrial.simulator?.usage).toMatchObject({ calls: 1, costUsd: 0, unknownCostCalls: 0 });
     expect(budget.stopReason).toBeUndefined();
     expect(budget.spent).toBe(0);
+  });
+
+  it("preserves ADR-015 usage-limit guidance in judgeTrial and runSimulatedTrial", async () => {
+    const usageLimitError = new APICallError({
+      message: "Raw 429 from OpenAI",
+      url: "https://api.openai.com/v1/responses",
+      requestBodyValues: {},
+      statusCode: 429,
+      responseBody: JSON.stringify({ error: { code: "subscription_sharing_usage_limit_exceeded", message: "Raw provider message" } }),
+    });
+    const failingModel = new MockLanguageModelV4({
+      provider: "chatgpt",
+      modelId: "gpt-6.3-astra",
+      doStream: async () => {
+        throw usageLimitError;
+      },
+    });
+
+    const rubric: RubricCriterion[] = [{ id: "clear", weight: "must", focus: "accuracy", criterion: "Clear?" }];
+    const judgeResult = await judgeTrial(
+      rubric,
+      { learnerMessage: "Hi", history: [], memories: [], documents: [], steps: [{ text: "Hello", toolCalls: [] }], reply: "Hello" },
+      { model: "chatgpt:gpt-6.3-astra", resolveModel: () => failingModel },
+    );
+    expect(judgeResult.status).toBe("failed");
+    expect(judgeResult.error).toBe(CHATGPT_USAGE_LIMIT_ERROR);
+    expect(judgeResult.usage.unknownCostCalls).toBe(0);
+
+    const simCase: SimulatedCase = {
+      id: "contract/chatgpt-sim-limit",
+      tier: 2,
+      pillar: "contract",
+      title: "ChatGPT usage-limit test",
+      seed: {},
+      input: {
+        mode: "simulated-learner",
+        persona: { name: "Alex", goal: "Learn loops", hiddenMisconception: "None", answers: [] },
+        script: [{ do: "say", text: "Can you explain for loops?" }],
+        maxTurns: 3,
+      },
+      checks: [],
+      reference: [() => [{ text: "Sure!" }]],
+    };
+    const simTrial = await runSimulatedTrial(simCase, { model: "chatgpt:gpt-6.3-astra", effort: null, trial: 1 }, {
+      simModel: "chatgpt:gpt-6.3-astra",
+      resolveSimulatedModel: () => scriptedModel([{ text: "Sure!" }]),
+      resolveSimModel: () => failingModel,
+      runCases,
+      tmpRoot,
+    });
+    expect(simTrial.status).toBe("invalid");
+    expect(simTrial.error).toContain(CHATGPT_USAGE_LIMIT_ERROR);
+    expect(simTrial.simulator?.protocolErrors[0]).toContain(CHATGPT_USAGE_LIMIT_ERROR);
+    expect(simTrial.simulator?.usage.unknownCostCalls).toBe(0);
   });
 });

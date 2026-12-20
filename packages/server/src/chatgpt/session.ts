@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -13,7 +13,21 @@ export const CALLBACK_PORT = 1455;
 const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000;
 /** Access tokens last an hour; one with less than this left is renewed before it's used. */
 const REFRESH_MARGIN_MS = 5 * 60 * 1000;
+/** How long a cross-process refresh lock may sit before another process treats it as stale. */
+const REFRESH_LOCK_STALE_MS = 30_000;
+/** How long a process waits for another process's refresh lock before failing retryably. */
+const REFRESH_LOCK_WAIT_MS = 20_000;
 const SIGNED_OUT = "Sign in with ChatGPT under Model providers first.";
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
 
 const TokensSchema = z.object({
   accessToken: z.string().min(1),
@@ -40,11 +54,14 @@ export type ChatGptFile = z.infer<typeof FileSchema>;
 export interface ChatGptFileStore {
   load(): ChatGptFile | undefined;
   save(file: ChatGptFile): void;
+  /** Serializes token refreshes across processes sharing the same credential file. */
+  withRefreshLock?<T>(fn: () => Promise<T>): Promise<T>;
 }
 
 /** `chatgpt.json` in the data dir: mode 0600, written atomically, read fresh on every use (ADR-015). */
 export function chatGptFileStore(dataDir: string): ChatGptFileStore {
   const path = join(dataDir, CHATGPT_FILE);
+  const lockPath = `${path}.refresh.lock`;
   let warned = false;
   return {
     load() {
@@ -76,6 +93,53 @@ export function chatGptFileStore(dataDir: string): ChatGptFileStore {
       } catch (error) {
         rmSync(temp, { force: true });
         throw error;
+      }
+    },
+    async withRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
+      mkdirSync(dataDir, { recursive: true });
+      const owner = JSON.stringify({ pid: process.pid, token: randomBytes(8).toString("hex") });
+      const deadline = Date.now() + REFRESH_LOCK_WAIT_MS;
+      for (;;) {
+        try {
+          const fd = openSync(lockPath, "wx", 0o600);
+          try {
+            writeSync(fd, `${owner}\n`);
+          } finally {
+            closeSync(fd);
+          }
+          break;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          let stale = false;
+          try {
+            const stat = statSync(lockPath);
+            if (Date.now() - stat.mtimeMs > REFRESH_LOCK_STALE_MS) {
+              stale = true;
+            } else {
+              const parsed = JSON.parse(readFileSync(lockPath, "utf8")) as { pid?: unknown };
+              if (typeof parsed.pid === "number" && !isProcessAlive(parsed.pid)) stale = true;
+            }
+          } catch {
+            // Lock vanished or is still being written by its owner; retry shortly.
+          }
+          if (stale) {
+            rmSync(lockPath, { force: true });
+            continue;
+          }
+          if (Date.now() >= deadline) {
+            throw new ChatGptError("refresh_locked", "Another Mivra process is refreshing the ChatGPT sign-in. Try again shortly.", true);
+          }
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+      }
+      try {
+        return await fn();
+      } finally {
+        try {
+          if (readFileSync(lockPath, "utf8").trim() === owner) rmSync(lockPath, { force: true });
+        } catch {
+          // Already removed or replaced.
+        }
       }
     },
   };
@@ -169,39 +233,43 @@ export function createChatGptSession({ store, oauth = createOAuthClient(), clock
   }
 
   async function refresh(): Promise<string> {
-    // Read again: the CLI may have signed in or out since this refresh was asked for.
-    const file = load();
-    if (!file.tokens || !file.registration) throw new ChatGptError("signed_out", SIGNED_OUT);
-    if (file.tokens.expiresAt - clock() > REFRESH_MARGIN_MS) return file.tokens.accessToken;
-    const { clientId, subject } = file.registration;
-    const spent = file.tokens.refreshToken;
-    let tokens: Tokens;
-    try {
-      tokens = await oauth.refresh(clientId, file.tokens);
-    } catch (error) {
-      if (error instanceof ChatGptError && (TERMINAL_REFRESH_ERRORS.has(error.code) || error.code === "scope_not_granted")) endSession(clientId, spent, error.message);
-      throw error;
-    }
-    // The learner signed out (or in to another account) while this refresh was out: don't bring the old session
-    // back. End the renewed one at OpenAI too, since revoking the old token didn't cover it.
-    if (!stillCurrent(clientId, spent)) {
-      void oauth.revoke(clientId, tokens.refreshToken);
-      throw new ChatGptError("signed_out", SIGNED_OUT);
-    }
-    // The old refresh token is spent: save the new one before anything else can fail.
-    save({ ...load(), tokens, notice: null });
-    if (tokens.idToken !== file.tokens.idToken) {
+    const run = async (): Promise<string> => {
+      // Read again after acquiring the cross-process lock: another process or the CLI may have refreshed,
+      // signed in, or signed out while this refresh waited.
+      const file = load();
+      if (!file.tokens || !file.registration) throw new ChatGptError("signed_out", SIGNED_OUT);
+      if (file.tokens.expiresAt - clock() > REFRESH_MARGIN_MS) return file.tokens.accessToken;
+      const { clientId, subject } = file.registration;
+      const spent = file.tokens.refreshToken;
+      let tokens: Tokens;
       try {
-        const identity = await oauth.verifyIdToken(tokens.idToken, clientId);
-        if (identity.subject !== subject) throw new ChatGptError("account_mismatch", "ChatGPT renewed the sign-in for a different account.");
+        tokens = await oauth.refresh(clientId, file.tokens);
       } catch (error) {
-        // An unreachable key service doesn't make the tokens wrong; a bad or foreign identity does.
-        if (!(error instanceof ChatGptError) || error.retryable) return tokens.accessToken;
-        endSession(clientId, tokens.refreshToken, "ChatGPT's renewed sign-in couldn't be verified. Sign in again under Model providers.");
+        if (error instanceof ChatGptError && (TERMINAL_REFRESH_ERRORS.has(error.code) || error.code === "scope_not_granted")) endSession(clientId, spent, error.message);
         throw error;
       }
-    }
-    return tokens.accessToken;
+      // The learner signed out (or in to another account) while this refresh was out: don't bring the old session
+      // back. End the renewed one at OpenAI too, since revoking the old token didn't cover it.
+      if (!stillCurrent(clientId, spent)) {
+        void oauth.revoke(clientId, tokens.refreshToken);
+        throw new ChatGptError("signed_out", SIGNED_OUT);
+      }
+      // The old refresh token is spent: save the new one before anything else can fail.
+      save({ ...load(), tokens, notice: null });
+      if (tokens.idToken !== file.tokens.idToken) {
+        try {
+          const identity = await oauth.verifyIdToken(tokens.idToken, clientId);
+          if (identity.subject !== subject) throw new ChatGptError("account_mismatch", "ChatGPT renewed the sign-in for a different account.");
+        } catch (error) {
+          // An unreachable key service doesn't make the tokens wrong; a bad or foreign identity does.
+          if (!(error instanceof ChatGptError) || error.retryable) return tokens.accessToken;
+          endSession(clientId, tokens.refreshToken, "ChatGPT's renewed sign-in couldn't be verified. Sign in again under Model providers.");
+          throw error;
+        }
+      }
+      return tokens.accessToken;
+    };
+    return store.withRefreshLock ? store.withRefreshLock(run) : run();
   }
 
   /** Finishes the pending sign-in from a validated callback. Never throws: failures land in the view. */

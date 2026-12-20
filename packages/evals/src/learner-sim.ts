@@ -6,6 +6,7 @@ import { AdaptSyllabusInput, LessonOutlineInput, LessonTextInput, citationRefsIn
 import {
   billingOf,
   callOptionsFor,
+  chatGptErrorText,
   createCapabilityRegistry,
   createKnowledgeStore,
   createLessonStore,
@@ -653,7 +654,7 @@ async function simulate(db: Db, kase: SimulatedCase, spec: TrialSpec, options: S
         const unknown: TrialUsage = { ...emptyUsage(), calls: 1, unknownCostCalls: free ? 0 : 1 };
         sim.usage = addUsage(sim.usage, unknown);
         budget.charge(unknown, `The learner simulator ${simModelId}`);
-        const reason = signal.aborted ? `the simulator didn't answer within ${options.simTimeoutMs ?? 60_000} ms` : `the simulator call failed: ${e instanceof Error ? e.message : String(e)}`;
+        const reason = signal.aborted ? `the simulator didn't answer within ${options.simTimeoutMs ?? 60_000} ms` : `the simulator call failed: ${chatGptErrorText(e) ?? (e instanceof Error ? e.message : String(e))}`;
         sim.protocolErrors.push(reason);
         throw new SimulatorError(reason);
       }
