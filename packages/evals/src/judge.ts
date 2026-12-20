@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { callTokens, estimateCost, providerOf, reportedCost, resolveModel as resolveProviderModel, type ModelCatalog } from "@mivra/server/eval-runtime";
-import { NoObjectGeneratedError, Output, generateText, type LanguageModel, type LanguageModelUsage } from "ai";
+import { billingOf, callOptionsFor, callTokens, chatGptErrorText, estimateCost, providerOf, reportedCost, resolveModel as resolveProviderModel, type ModelCatalog } from "@mivra/server/eval-runtime";
+import { NoObjectGeneratedError, Output, generateText, streamText, type LanguageModel, type LanguageModelUsage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { z } from "zod";
 import { Budget } from "./budget.js";
@@ -207,14 +207,15 @@ async function priceOf(options: Pricing) {
 
 /**
  * What one harness call (the judge's or the learner simulator's) cost: the provider's reported cost, else its tokens
- * at the model's price, else unknown. Scripted `mock:` models are free.
+ * at the model's price, else unknown. Scripted `mock:` models and ChatGPT plan calls (ADR-015) are $0 API spend.
  */
 export async function pricedUsage(options: Pricing, usage: LanguageModelUsage, metadata: unknown): Promise<TrialUsage> {
   const tokens = callTokens({
     inputTokens: { total: usage.inputTokens, noCache: usage.inputTokenDetails?.noCacheTokens, cacheRead: usage.inputTokenDetails?.cacheReadTokens, cacheWrite: usage.inputTokenDetails?.cacheWriteTokens },
     outputTokens: { total: usage.outputTokens, text: usage.outputTokenDetails?.textTokens, reasoning: usage.outputTokenDetails?.reasoningTokens },
   });
-  const cost = reportedCost(providerOf(options.model), metadata as Record<string, unknown> | undefined) ?? (options.model.startsWith("mock:") ? 0 : estimateCost(tokens, await priceOf(options)));
+  const free = options.model.startsWith("mock:") || billingOf(options.model) === "subscription";
+  const cost = free ? 0 : (reportedCost(providerOf(options.model), metadata as Record<string, unknown> | undefined) ?? estimateCost(tokens, await priceOf(options)));
   return { calls: 1, inputTokens: tokens.input ?? 0, outputTokens: tokens.output ?? 0, costUsd: cost ?? 0, unknownCostCalls: cost === null ? 1 : 0 };
 }
 
@@ -251,36 +252,75 @@ export async function judgeTrial(rubric: RubricCriterion[], transcript: TrialTra
     return { ...base, status: "failed", error: e instanceof Error ? e.message : String(e), verdicts: [], latencyMs: 0, usage: emptyUsage() };
   }
   try {
-    const result = await Promise.race([
-      // Structured output: `generateText` with `Output.object`, the AI SDK's replacement for the deprecated
-      // `generateObject`, which validates the answer against the schema the same way.
-      generateText({
+    let usageRaw: LanguageModelUsage;
+    let providerMetadata: unknown;
+    let version: string | undefined;
+    let readOutput: () => Promise<JudgeOutput>;
+    if (billingOf(options.model) === "subscription") {
+      // ADR-015: ChatGPT plan calls must stream with store: false, developer-role instructions, and no temperature.
+      let streamError: unknown;
+      const stream = streamText({
         model,
         output: Output.object({ schema: JudgeOutput, name: "rubric_verdicts" }),
         system: SYSTEM,
         prompt: judgePrompt(rubric, transcript),
-        temperature: 0,
-        maxRetries: 1,
+        ...callOptionsFor({ model: options.model, effort: null }),
         abortSignal: deadline,
-      }),
-      whenAborted(deadline),
-    ]);
-    const usage = await pricedUsage(options, result.usage, result.finalStep.providerMetadata);
-    const version = result.response?.modelId;
+        onError: ({ error }) => {
+          streamError ??= error;
+        },
+      });
+      const finalStep = Promise.resolve(stream.finalStep);
+      finalStep.catch(() => {});
+      const outputPromise = Promise.resolve(stream.output);
+      outputPromise.catch(() => {});
+      let step: Awaited<typeof finalStep>;
+      try {
+        step = await Promise.race([finalStep, whenAborted(deadline)]);
+      } catch (error) {
+        throw streamError ?? error;
+      }
+      if (streamError) throw streamError;
+      usageRaw = step.usage;
+      providerMetadata = step.providerMetadata;
+      version = step.response?.modelId;
+      readOutput = () => Promise.race([outputPromise, whenAborted(deadline)]);
+    } else {
+      const result = await Promise.race([
+        // Structured output: `generateText` with `Output.object`, the AI SDK's replacement for the deprecated
+        // `generateObject`, which validates the answer against the schema the same way.
+        generateText({
+          model,
+          output: Output.object({ schema: JudgeOutput, name: "rubric_verdicts" }),
+          system: SYSTEM,
+          prompt: judgePrompt(rubric, transcript),
+          temperature: 0,
+          maxRetries: 1,
+          abortSignal: deadline,
+        }),
+        whenAborted(deadline),
+      ]);
+      usageRaw = result.usage;
+      providerMetadata = result.finalStep.providerMetadata;
+      version = result.response?.modelId;
+      readOutput = async () => result.output;
+    }
+    const usage = await pricedUsage(options, usageRaw, providerMetadata);
     const common = { ...base, ...(version ? { judgeModelVersion: version } : {}), latencyMs: latency(), usage };
     let output: JudgeOutput;
     try {
-      output = result.output;
+      output = await readOutput();
     } catch (e) {
       return { ...common, status: "failed", error: e instanceof Error ? e.message : String(e), verdicts: [] };
     }
     const parsed = parseVerdicts(rubric, output);
     return "error" in parsed ? { ...common, status: "failed", error: parsed.error, verdicts: [] } : { ...common, status: "judged", verdicts: parsed.verdicts };
   } catch (e) {
-    const error = deadline.aborted ? `The judge didn't answer within ${timeoutMs} ms` : e instanceof Error ? e.message : String(e);
+    const error = deadline.aborted ? `The judge didn't answer within ${timeoutMs} ms` : chatGptErrorText(e) ?? (e instanceof Error ? e.message : String(e));
+    const free = options.model.startsWith("mock:") || billingOf(options.model) === "subscription";
     // An answer that didn't fit the schema still reports its usage. Any other failed or timed-out call may still have
-    // been billed, and what it cost is unknown.
-    const usage = !deadline.aborted && NoObjectGeneratedError.isInstance(e) && e.usage ? await pricedUsage(options, e.usage, undefined) : { ...emptyUsage(), calls: 1, unknownCostCalls: options.model.startsWith("mock:") ? 0 : 1 };
+    // been billed, and what it cost is unknown (unless it's scripted or covered by a ChatGPT plan).
+    const usage = !deadline.aborted && NoObjectGeneratedError.isInstance(e) && e.usage ? await pricedUsage(options, e.usage, undefined) : { ...emptyUsage(), calls: 1, unknownCostCalls: free ? 0 : 1 };
     const version = NoObjectGeneratedError.isInstance(e) ? e.response?.modelId : undefined;
     return { ...base, ...(version ? { judgeModelVersion: version } : {}), status: "failed", error, verdicts: [], latencyMs: latency(), usage };
   }

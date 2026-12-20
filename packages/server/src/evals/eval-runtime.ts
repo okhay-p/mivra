@@ -7,9 +7,21 @@
 export { createApp, type AppDeps } from "../app.js";
 export { openDb, type Db } from "../db/client.js";
 export * as schema from "../db/schema.js";
-export { createRegistry, resolveModel, callOptionsFor, reasoningEfforts, type ModelSelection, type ReasoningEffort } from "../model.js";
+export { createRegistry, resolveModel, callOptionsFor, reasoningEfforts, type ModelSelection, type ReasoningEffort, type RegistryOptions } from "../model.js";
 export { createProviderCatalog, type ModelCatalog } from "../models/catalog.js";
 export { createCredentialStore, type ProviderKeys } from "../credentials.js";
+export { ChatGptError, type OAuthClient } from "../chatgpt/oauth.js";
+export { chatGptErrorText } from "../runtime/errors.js";
+export {
+  CHATGPT_FILE,
+  chatGptFileStore,
+  createChatGptSession,
+  memoryChatGptStore,
+  type ChatGptFile,
+  type ChatGptFileStore,
+  type ChatGptSession,
+  type ChatGptSessionOptions,
+} from "../chatgpt/session.js";
 export {
   INSTRUCTIONS,
   assembleTurnContext,

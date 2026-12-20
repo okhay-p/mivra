@@ -67,9 +67,10 @@ Floating aliases such as `…-latest` or `openrouter/auto` are refused: a judge 
 
 Judge calls count toward `--max-budget-usd` together with tutor trials. A judge is priced like a tutor:
 
-1. the provider's reported cost (OpenRouter);
-2. otherwise its tokens at the catalog price, or at `--price <judge id>=<in>/<out>`;
-3. otherwise the cost is unknown, never zero.
+1. `chatgpt:<model-id>` models use Mivra's ChatGPT sign-in (`mivra auth login chatgpt`, stored in `MIVRA_DATA_DIR/chatgpt.json`, ADR-015) and are covered by the user's ChatGPT plan (`$0` API spend, never counted as unpriced calls or tripping `--max-budget-usd`, while paid API judge/simulator calls still count);
+2. the provider's reported cost (OpenRouter);
+3. otherwise its tokens at the catalog price, or at `--price <judge id>=<in>/<out>`;
+4. otherwise the cost is unknown, never zero.
 
 Once the budget is spent, later judge calls are `skipped`. A call with an unknown cost stops the run, as a tutor call does. That includes a call that timed out, since it may still have been billed.
 

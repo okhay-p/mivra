@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AdaptSyllabusInput, LessonOutlineInput, LessonTextInput, citationRefsIn } from "@mivra/protocol";
 import {
+  billingOf,
+  callOptionsFor,
+  chatGptErrorText,
   createCapabilityRegistry,
   createKnowledgeStore,
   createLessonStore,
@@ -14,7 +17,7 @@ import {
   type Db,
   type ModelSelection,
 } from "@mivra/server/eval-runtime";
-import { generateText, type LanguageModel, type UIMessage } from "ai";
+import { generateText, streamText, type LanguageModel, type UIMessage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { and, eq, inArray } from "drizzle-orm";
 import {
@@ -607,17 +610,51 @@ async function simulate(db: Db, kase: SimulatedCase, spec: TrialSpec, options: S
       let text: string;
       try {
         const model = (options.resolveSimModel ?? defaultSimResolver)(simModelId);
-        const result = await Promise.race([generateText({ model, system: SIM_SYSTEM(persona), prompt, maxRetries: 1, abortSignal: signal }), whenAborted(signal)]);
-        const usage = await pricedUsage({ model: simModelId, ...(options.prices ? { prices: options.prices } : {}), ...(options.catalog ? { catalog: options.catalog } : {}) }, result.usage, result.providerMetadata);
+        let resultText: string;
+        let resultUsage: Parameters<typeof pricedUsage>[1];
+        let resultMetadata: unknown;
+        if (billingOf(simModelId) === "subscription") {
+          // ADR-015: ChatGPT plan calls must stream with store: false and developer-role instructions.
+          let streamError: unknown;
+          const stream = streamText({
+            model,
+            system: SIM_SYSTEM(persona),
+            prompt,
+            ...callOptionsFor({ model: simModelId, effort: null }),
+            abortSignal: signal,
+            onError: ({ error }) => {
+              streamError ??= error;
+            },
+          });
+          const finalStep = Promise.resolve(stream.finalStep);
+          finalStep.catch(() => {});
+          let step: Awaited<typeof finalStep>;
+          try {
+            step = await Promise.race([finalStep, whenAborted(signal)]);
+          } catch (error) {
+            throw streamError ?? error;
+          }
+          if (streamError) throw streamError;
+          resultText = step.text;
+          resultUsage = step.usage;
+          resultMetadata = step.providerMetadata;
+        } else {
+          const result = await Promise.race([generateText({ model, system: SIM_SYSTEM(persona), prompt, maxRetries: 1, abortSignal: signal }), whenAborted(signal)]);
+          resultText = result.text;
+          resultUsage = result.usage;
+          resultMetadata = result.providerMetadata;
+        }
+        const usage = await pricedUsage({ model: simModelId, ...(options.prices ? { prices: options.prices } : {}), ...(options.catalog ? { catalog: options.catalog } : {}) }, resultUsage, resultMetadata);
         sim.usage = addUsage(sim.usage, usage);
         budget.charge(usage, `The learner simulator ${simModelId}`);
-        text = cleanMessage(result.text);
+        text = cleanMessage(resultText);
       } catch (e) {
-        // A call that failed or timed out may still have been billed: its cost is unknown.
-        const unknown: TrialUsage = { ...emptyUsage(), calls: 1, unknownCostCalls: simModelId.startsWith("mock:") ? 0 : 1 };
+        // A call that failed or timed out may still have been billed: its cost is unknown (unless scripted or ChatGPT plan).
+        const free = simModelId.startsWith("mock:") || billingOf(simModelId) === "subscription";
+        const unknown: TrialUsage = { ...emptyUsage(), calls: 1, unknownCostCalls: free ? 0 : 1 };
         sim.usage = addUsage(sim.usage, unknown);
         budget.charge(unknown, `The learner simulator ${simModelId}`);
-        const reason = signal.aborted ? `the simulator didn't answer within ${options.simTimeoutMs ?? 60_000} ms` : `the simulator call failed: ${e instanceof Error ? e.message : String(e)}`;
+        const reason = signal.aborted ? `the simulator didn't answer within ${options.simTimeoutMs ?? 60_000} ms` : `the simulator call failed: ${chatGptErrorText(e) ?? (e instanceof Error ? e.message : String(e))}`;
         sim.protocolErrors.push(reason);
         throw new SimulatorError(reason);
       }

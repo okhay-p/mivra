@@ -190,10 +190,10 @@ export const addUsage = (a: TrialUsage, b: TrialUsage): TrialUsage => ({
   unknownCostCalls: a.unknownCostCalls + b.unknownCostCalls,
 });
 
-/** Sums usage records: reported cost first, else the estimate; a record with neither is an unknown-cost call. */
+/** Sums usage records: subscription calls (ChatGPT plan) are $0 API charge; otherwise reported cost first, else the estimate, and a record with neither is an unknown-cost call. */
 export function usageOfRecords(rows: Array<typeof schema.usageRecords.$inferSelect>): TrialUsage {
   return rows.reduce<TrialUsage>((u, r) => {
-    const cost = r.reportedCost ?? r.estimatedCost;
+    const cost = r.billing === "subscription" ? 0 : (r.reportedCost ?? r.estimatedCost);
     return {
       calls: u.calls + 1,
       inputTokens: u.inputTokens + (r.inputTokens ?? 0),
@@ -299,6 +299,6 @@ export function scriptedModel(steps: ScriptStep[], usage = { input: 1200, output
 }
 
 /** A live model through Mivra's own provider registry, with keys from the environment or `mivra auth` (keys.ts). */
-export function liveModel(modelId: string): LanguageModel {
-  return resolveProviderModel(modelId, liveRegistry());
+export function liveModel(modelId: string, registry = liveRegistry()): LanguageModel {
+  return resolveProviderModel(modelId, registry);
 }

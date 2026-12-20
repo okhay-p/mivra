@@ -54,6 +54,14 @@ function openAiErrorCode(error: unknown): string | undefined {
   return undefined;
 }
 
+/** Mivra's ADR-015 guidance for ChatGPT sign-in and plan errors, or undefined for other errors. */
+export function chatGptErrorText(error: unknown): string | undefined {
+  if (RetryError.isInstance(error)) return chatGptErrorText(error.lastError);
+  if (error instanceof ChatGptError) return error.message;
+  const code = openAiErrorCode(error);
+  return code && code in CHATGPT_ERRORS ? CHATGPT_ERRORS[code] : undefined;
+}
+
 /**
  * An error message safe to show a client. Error text from providers can echo request content,
  * including private tool inputs such as a check's answer key, and an error's class doesn't
@@ -63,14 +71,13 @@ function openAiErrorCode(error: unknown): string | undefined {
 export function publicErrorText(error: unknown): string {
   // After retries, the SDK wraps the last failure.
   if (RetryError.isInstance(error)) return publicErrorText(error.lastError);
-  // ChatGPT sign-in errors carry messages Mivra wrote (ADR-015).
-  if (error instanceof ChatGptError) return error.message;
+  // ChatGPT sign-in and plan errors carry messages Mivra wrote (ADR-015).
+  const chatGpt = chatGptErrorText(error);
+  if (chatGpt) return chatGpt;
   // So do custom providers' configuration errors, such as a removed provider (issue #69).
   if (error instanceof CustomProviderError) return error.message;
   // So do task model overrides that can't run (ADR-012, option D).
   if (error instanceof TaskModelError) return error.message;
-  const code = openAiErrorCode(error);
-  if (code && code in CHATGPT_ERRORS) return CHATGPT_ERRORS[code]!;
   // Configuration problems the learner can fix.
   if (LoadAPIKeyError.isInstance(error)) {
     return "The model provider's API key is missing. Set it in .env (see .env.example) and restart the server.";
