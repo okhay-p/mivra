@@ -165,9 +165,22 @@ describe("direct authoring API (ADR-021)", () => {
     expect(lessonsRes.status).toBe(200);
     const plan = (await lessonsRes.json()) as { nextTopicId: string | null };
     expect(plan.nextTopicId).toBe(course.syllabus!.topics[0]!.id);
+
+    const startLessonRes = await app.request(`/api/courses/${course.id}/lessons`, {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ topicId: plan.nextTopicId }),
+    });
+    expect(startLessonRes.status).toBe(201);
+    const startedLesson = (await startLessonRes.json()) as { lesson: { id: string; courseId: string; topicId: string; position: number } };
+    expect(startedLesson.lesson).toMatchObject({
+      courseId: course.id,
+      topicId: plan.nextTopicId,
+      position: 0,
+    });
   });
 
-  it("rejects empty and invalid direct course payloads with readable errors", async () => {
+  it("rejects empty, placement-test-attributed, and invalid direct course payloads with readable errors", async () => {
     const { app } = setup();
     const emptyRes = await app.request("/api/courses/direct", {
       method: "POST",
@@ -176,6 +189,19 @@ describe("direct authoring API (ADR-021)", () => {
     });
     expect(emptyRes.status).toBe(400);
     expect(((await emptyRes.json()) as { error: string }).error).toContain("goal");
+
+    // Direct courses skip placement, so `known[].source: "test"` must be rejected.
+    const testSourceCourse = sampleCourse();
+    (testSourceCourse.syllabus.known as { concept: string; source: string; note: string }[]) = [
+      { concept: "ownership", source: "test", note: "Claimed from a test that didn't happen." },
+    ];
+    const testSourceRes = await app.request("/api/courses/direct", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify(testSourceCourse),
+    });
+    expect(testSourceRes.status).toBe(400);
+    expect(((await testSourceRes.json()) as { error: string }).error).toContain("syllabus.known.0.source");
 
     const dupTopics = sampleCourse();
     dupTopics.syllabus.topics[1]!.title = dupTopics.syllabus.topics[0]!.title;

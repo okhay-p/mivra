@@ -75,9 +75,16 @@ describe("CLI direct authoring commands (ADR-021)", () => {
     for (const target of ["course", "roadmap", "memory"] as const) {
       const cap = capture();
       expect(printSchema(target, cap.io)).toBe(0);
-      const schema = JSON.parse(cap.stdout.join("\n")) as { type: string; properties: Record<string, unknown> };
+      const schema = JSON.parse(cap.stdout.join("\n")) as {
+        type: string;
+        properties: Record<string, unknown>;
+        then?: { properties?: { syllabus?: { properties?: { topics?: { minItems?: number; maxItems?: number } } } } };
+      };
       expect(schema.type).toBe("object");
       expect(Object.keys(schema.properties).length).toBeGreaterThan(0);
+      if (target === "course") {
+        expect(schema.then?.properties?.syllabus?.properties?.topics).toEqual({ minItems: 3, maxItems: 10 });
+      }
     }
   });
 

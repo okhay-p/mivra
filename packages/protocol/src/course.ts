@@ -278,7 +278,11 @@ export const SyllabusView = z
   .strict();
 export type SyllabusView = z.infer<typeof SyllabusView>;
 
-/** Strict syllabus input for direct external authoring (ADR-021): rejects invalid title/icon instead of silently dropping them, and stays OpenAPI-serializable. */
+/** Allowed `known[].source` values for direct syllabi: placement tests don't run for direct courses (ADR-021). */
+export const DirectKnownSource = z.enum(["memory", "guess"]);
+export type DirectKnownSource = z.infer<typeof DirectKnownSource>;
+
+/** Strict syllabus input for direct external authoring (ADR-021): rejects invalid title/icon instead of silently dropping them, forbids placement-test attribution, and stays OpenAPI-serializable. */
 export const DirectSyllabusInput = z
   .object({
     title: z
@@ -289,8 +293,23 @@ export const DirectSyllabusInput = z
       .optional()
       .describe('A short name for the course, 2-5 words, shown in the sidebar, e.g. "Discrete Math: Induction".'),
     icon: CourseIcon.optional().describe("Optional subject icon (Lucide name from courseIcons)."),
-    topics: SyllabusInput.shape.topics,
-    known: SyllabusInput.shape.known,
+    topics: SyllabusInput.shape.topics.describe(
+      "The ordered topics, first to learn first (1-20 for lessons courses; 3-10 milestones when kind is project, per ADR-017). Each topic gets one lesson.",
+    ),
+    known: z
+      .array(
+        z
+          .object({
+            concept: ConceptName,
+            source: DirectKnownSource.describe(
+              "memory = from their record or memories; guess = your inference. Never attribute to a placement test when creating a course directly.",
+            ),
+            note: z.string().trim().min(1).max(200),
+          })
+          .strict(),
+      )
+      .max(20)
+      .describe("What the learner already knows or doesn't, labelled as memory or guess. Shown to the learner."),
   })
   .strict()
   .superRefine((input, ctx) => {

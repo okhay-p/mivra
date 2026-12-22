@@ -93,7 +93,12 @@ const CreatedRoadmapResponse = z.object({ roadmap: RoadmapView, session: Created
 
 /** `mivra schema <course|roadmap|memory>` — prints Draft 2020-12 JSON Schema directly from `@mivra/protocol`. */
 export function printSchema(target: SchemaTarget, io: Io): number {
-  const schema = z.toJSONSchema(SCHEMAS[target], { unrepresentable: "any" });
+  const schema = z.toJSONSchema(SCHEMAS[target], { unrepresentable: "any" }) as Record<string, unknown>;
+  if (target === "course") {
+    // Encode the ADR-017 project milestone bound (enforced at runtime via superRefine) in the exported JSON Schema too.
+    schema.if = { properties: { kind: { const: "project" } }, required: ["kind"] };
+    schema.then = { properties: { syllabus: { properties: { topics: { minItems: 3, maxItems: 10 } } } } };
+  }
   io.out(JSON.stringify(schema, null, 2));
   return 0;
 }
