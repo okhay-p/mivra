@@ -281,6 +281,8 @@ export const RoadmapView = z
     change: RoadmapChangeView.nullable(),
     nodes: z.array(RoadmapNodeView),
     edges: z.array(RoadmapEdge),
+    /** Set to "external" when version 1 was authored directly via CLI/HTTP rather than an in-app interview (ADR-021). */
+    origin: z.enum(["interview", "external"]).optional(),
     /** Optional provenance label when created directly via CLI or an external agent (ADR-021). */
     authoredBy: z.string().nullable().optional(),
     createdAt: z.string().datetime(),

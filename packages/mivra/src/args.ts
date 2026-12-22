@@ -168,6 +168,11 @@ export function parseCommand(argv: string[]): Command {
   const tooMany = (n: number) => {
     if (positionals.length > n) throw new UsageError(`Unexpected "${positionals[n]}".`);
   };
+  const noServerFlags = () => {
+    if (values.local || values.server !== undefined) {
+      throw new UsageError("Choose which Mivra to talk to with `mivra link --server <url>` or `mivra link --local`, not on this command.");
+    }
+  };
 
   switch (command) {
     case "start": {
@@ -185,9 +190,11 @@ export function parseCommand(argv: string[]): Command {
       return { name: command };
     case "state":
       tooMany(1);
+      noServerFlags();
       return { name: "state", json: values.json };
     case "courses":
     case "course": {
+      noServerFlags();
       if (sub === "list" || sub === undefined) {
         tooMany(2);
         return { name: "courses-list", json: values.json };
@@ -215,6 +222,7 @@ export function parseCommand(argv: string[]): Command {
     }
     case "roadmaps":
     case "roadmap": {
+      noServerFlags();
       if (sub === "list" || sub === undefined) {
         tooMany(2);
         return { name: "roadmaps-list", json: values.json };
@@ -241,6 +249,7 @@ export function parseCommand(argv: string[]): Command {
       throw new UsageError(`Unknown roadmaps command "${sub}". Use list, show or create.`);
     }
     case "memory": {
+      noServerFlags();
       if (sub !== "add") throw new UsageError(sub ? `Unknown memory command "${sub}". Use add.` : "Use `mivra memory add --kind <kind> --text <text>`.");
       tooMany(2);
       const parsedKind = MemoryKind.safeParse(values.kind);
@@ -268,6 +277,7 @@ export function parseCommand(argv: string[]): Command {
     }
     case "schema": {
       tooMany(2);
+      noServerFlags();
       if (sub !== "course" && sub !== "roadmap" && sub !== "memory") {
         throw new UsageError(sub ? `Unknown schema "${sub}". Use course, roadmap or memory.` : "Name a schema: `mivra schema course|roadmap|memory`.");
       }

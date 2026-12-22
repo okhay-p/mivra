@@ -227,6 +227,7 @@ describe("direct authoring API (ADR-021)", () => {
 
     expect(roadmap.status).toBe("active");
     expect(roadmap.activeVersion).toBe(1);
+    expect(roadmap.origin).toBe("external");
     expect(roadmap.authoredBy).toBe("hermes");
     expect(roadmap.title).toBe("Systems Programming");
     expect(roadmap.placementSummary?.preferredLanguage).toBe("C");

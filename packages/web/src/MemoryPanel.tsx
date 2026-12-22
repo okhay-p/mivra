@@ -52,7 +52,7 @@ const basisLabel = (memory: MemoryView) =>
         : memory.basis === "external"
           ? memory.authoredBy
             ? `From ${memory.authoredBy}`
-            : "From CLI"
+            : "External"
           : "From chat";
 const BasisIcon = ({ memory }: { memory: MemoryView }) => {
   const Icon =

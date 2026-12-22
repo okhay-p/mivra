@@ -9,23 +9,19 @@ Use the `mivra` CLI to inspect what Mivra knows about the learner and to author 
 
 ## Prerequisites
 
-Mivra must be running locally (or linked via `mivra link --server`). Check with:
+Mivra must be running locally (or linked via `mivra link --server`). Verify connectivity and read learner state in one step:
 
 ```bash
-mivra status
+mivra state --json
 ```
 
-If it isn't running, tell the user or start it in the background (`mivra start --detach --no-open`).
+If it says Mivra isn't running locally (and you aren't using a linked remote server), tell the user or start it in the background (`mivra start --detach --no-open`).
 
 ## Workflow
 
 ### 1. Read learner state before planning
 
-Always inspect what Mivra already knows so you avoid duplicating existing courses/roadmaps and reuse exact concept names from the learner's record:
-
-```bash
-mivra state --json
-```
+Always inspect `mivra state --json` before planning so you avoid duplicating existing courses/roadmaps and reuse exact concept names from the learner's record:
 
 This returns:
 - `mastery` — strengths, focus areas, practicing, and unsure concepts (derived from graded checks)

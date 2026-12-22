@@ -296,7 +296,7 @@ describe("MemoryPanel", () => {
       ]),
     );
     expect(await screen.findByText("From hermes")).toBeTruthy();
-    expect(screen.getByText("From CLI")).toBeTruthy();
+    expect(screen.getByText("External")).toBeTruthy();
   });
 });
 

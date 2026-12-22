@@ -391,6 +391,16 @@ export function createRoadmapStore(db: Db, clock: () => Date = () => new Date())
         .map((row) => ({ ...row.roadmap, title: row.title }));
     },
 
+    /** Whether version 1 of this roadmap came from direct external authoring (ADR-021). */
+    isExternalOrigin(roadmapId: string): boolean {
+      const first = db
+        .select({ source: roadmapVersions.source })
+        .from(roadmapVersions)
+        .where(and(eq(roadmapVersions.roadmapId, roadmapId), eq(roadmapVersions.version, 1)))
+        .get();
+      return first?.source === "external";
+    },
+
     findRoadmap(id: string): RoadmapRow | undefined {
       return db.select().from(roadmaps).where(eq(roadmaps.id, id)).get();
     },

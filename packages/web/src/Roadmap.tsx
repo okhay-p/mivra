@@ -293,9 +293,9 @@ function RoadmapBar({ roadmap, children }: { roadmap: RoadmapView; children?: Re
         <Badge variant="outline" className={cn(MONO_BADGE, "shrink-0")}>
           {roadmap.status === "interviewing" ? "Placement interview" : "Roadmap"}
         </Badge>
-        {roadmap.authoredBy && (
+        {(roadmap.authoredBy || roadmap.origin === "external") && (
           <Badge variant="outline" className={cn(MONO_BADGE, "text-muted-foreground shrink-0")}>
-            By {roadmap.authoredBy}
+            {roadmap.authoredBy ? `By ${roadmap.authoredBy}` : "External"}
           </Badge>
         )}
         {roadmap.status === "active" && (

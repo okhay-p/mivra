@@ -1694,6 +1694,7 @@ function toRoadmapJson(row: RoadmapRow, store: SessionStore, lessons: LessonStor
       };
     }),
     edges: edges.map((e) => ({ fromNodeKey: e.fromNodeKey, toNodeKey: e.toNodeKey })),
+    ...(roadmaps.isExternalOrigin(row.id) ? { origin: "external" as const } : {}),
     ...(row.authoredBy ? { authoredBy: row.authoredBy } : {}),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
