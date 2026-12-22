@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 22 December 2026
 ---
 
