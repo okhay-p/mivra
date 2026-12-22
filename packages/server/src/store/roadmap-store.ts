@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   ROADMAP_MAX_NODES,
   ROADMAP_MIN_NODES,
+  type CreateRoadmapDirect,
   type CreateRoadmapInput,
   type RoadmapAssertion,
   type RoadmapChangeView,
@@ -287,12 +288,107 @@ export function createRoadmapStore(db: Db, clock: () => Date = () => new Date())
           placementSummary: null,
           placementCompletedAt: null,
           activeVersion: 0,
+          authoredBy: null,
           createdAt: now,
           updatedAt: now,
         };
         tx.insert(roadmaps).values(roadmap).run();
         return { roadmap, session };
       });
+    },
+
+    /**
+     * Creates an active roadmap directly from a validated DAG, bypassing the placement interview (ADR-021).
+     */
+    createDirectRoadmap(
+      input: CreateRoadmapDirect,
+    ): { ok: true; roadmap: RoadmapRow; session: SessionRow } | { ok: false; reason: string } {
+      const validation = validateRoadmapDag(input.nodes, input.edges);
+      if (!validation.ok) return validation;
+
+      return db.transaction((tx) => {
+        const now = clock();
+        const trimmedGoal = input.goal.trim();
+        const session: SessionRow = {
+          id: randomUUID(),
+          title: input.title ?? trimmedGoal.slice(0, 60),
+          titleSetByLearner: false,
+          createdAt: now,
+          updatedAt: now,
+        };
+        tx.insert(sessions).values(session).run();
+
+        const placementSummary: RoadmapPlacementSummary = {
+          ...input.placementSummary,
+          date: now.toISOString(),
+        };
+        const roadmap: RoadmapRow = {
+          id: randomUUID(),
+          sessionId: session.id,
+          goal: trimmedGoal,
+          placementDepth: "skip",
+          placementSummary,
+          placementCompletedAt: now,
+          activeVersion: 1,
+          authoredBy: input.authoredBy ?? null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        tx.insert(roadmaps).values(roadmap).run();
+
+        tx.insert(roadmapVersions)
+          .values({
+            id: randomUUID(),
+            roadmapId: roadmap.id,
+            version: 1,
+            source: "external",
+            reason: null,
+            runId: null,
+            createdAt: now,
+          })
+          .run();
+
+        for (const node of input.nodes) {
+          tx.insert(roadmapNodes)
+            .values({
+              id: randomUUID(),
+              roadmapId: roadmap.id,
+              version: 1,
+              nodeKey: node.nodeKey.trim(),
+              title: node.title.trim(),
+              goal: node.goal.trim(),
+              suggestedKind: node.suggestedKind,
+              conceptKeys: normalizeConceptKeys(node.conceptKeys),
+              assertion: null,
+              createdAt: now,
+            })
+            .run();
+        }
+
+        for (const edge of input.edges) {
+          tx.insert(roadmapEdges)
+            .values({
+              roadmapId: roadmap.id,
+              version: 1,
+              fromNodeKey: edge.fromNodeKey.trim(),
+              toNodeKey: edge.toNodeKey.trim(),
+            })
+            .run();
+        }
+
+        return { ok: true, roadmap, session };
+      });
+    },
+
+    /** Every roadmap with its session's title, most recently updated first. */
+    listRoadmaps(): (RoadmapRow & { title: string })[] {
+      return db
+        .select({ roadmap: roadmaps, title: sessions.title })
+        .from(roadmaps)
+        .innerJoin(sessions, eq(sessions.id, roadmaps.sessionId))
+        .orderBy(desc(roadmaps.updatedAt), desc(sql`${roadmaps}.rowid`))
+        .all()
+        .map((row) => ({ ...row.roadmap, title: row.title }));
     },
 
     findRoadmap(id: string): RoadmapRow | undefined {

@@ -14,14 +14,19 @@ import {
   CourseLessonsView,
   CourseIcon,
   CourseSummaryView,
+  CreateCourseDirect,
+  CreateMemoryInput,
+  CreateRoadmapDirect,
   DistillationView,
   DueReviewItem,
   DueReviewQueue,
   FlashcardDeckSchedule,
   FlashcardSchedule,
+  LearnerStateView,
   PatchRoadmapNode,
   RateFlashcard,
   RoadmapPlacementSummary,
+  RoadmapSummaryView,
   RoadmapView,
   StartDrill,
   StartReview,
@@ -283,6 +288,23 @@ const startCourse = createRoute({
   },
 });
 
+const createDirectCourse = createRoute({
+  method: "post",
+  path: "/courses/direct",
+  description:
+    "Create an active course directly from a validated syllabus, bypassing the placement interview (ADR-021). Individual lessons still generate just-in-time inside Mivra.",
+  request: { body: { content: { "application/json": { schema: CreateCourseDirect } } } },
+  responses: {
+    201: {
+      description: "The active course and its session",
+      content: { "application/json": { schema: z.object({ course: CourseView, session: Session }) } },
+    },
+    400: errorResponse("Invalid course or syllabus"),
+    404: errorResponse("Unknown roadmap node"),
+    409: errorResponse("Roadmap node isn't in the active version or is already claimed by another course"),
+  },
+});
+
 const listCourses = createRoute({
   method: "get",
   path: "/courses",
@@ -330,6 +352,30 @@ const startRoadmap = createRoute({
       content: { "application/json": { schema: z.object({ roadmap: RoadmapView, session: Session }) } },
     },
     400: errorResponse("Invalid goal or placement depth"),
+  },
+});
+
+const listRoadmaps = createRoute({
+  method: "get",
+  path: "/roadmaps",
+  description: "Every roadmap, most recently updated first, with derived node progress counts (ADR-021).",
+  responses: {
+    200: { description: "The learner's roadmaps", content: { "application/json": { schema: z.array(RoadmapSummaryView) } } },
+  },
+});
+
+const createDirectRoadmap = createRoute({
+  method: "post",
+  path: "/roadmaps/direct",
+  description:
+    "Create an active learning roadmap directly from a validated DAG of 4-15 course-sized nodes, bypassing the placement interview (ADR-021).",
+  request: { body: { content: { "application/json": { schema: CreateRoadmapDirect } } } },
+  responses: {
+    201: {
+      description: "The active roadmap and its session",
+      content: { "application/json": { schema: z.object({ roadmap: RoadmapView, session: Session }) } },
+    },
+    400: errorResponse("Invalid roadmap or DAG"),
   },
 });
 
@@ -1150,6 +1196,31 @@ const listMemories = createRoute({
   },
 });
 
+const createMemory = createRoute({
+  method: "post",
+  path: "/memories",
+  description:
+    "Record an active memory authored outside chat (CLI or external agent, ADR-021). Ranked below graded evidence and editable/deletable in the Memory panel.",
+  request: { body: { content: { "application/json": { schema: CreateMemoryInput } } } },
+  responses: {
+    201: { description: "The created memory", content: { "application/json": { schema: MemoryView } } },
+    200: { description: "Matching active memory already existed", content: { "application/json": { schema: MemoryView } } },
+    400: errorResponse("Invalid memory"),
+    404: errorResponse("Replaced memory not found"),
+    409: errorResponse("Replaced memory is held until a check is answered"),
+  },
+});
+
+const getLearnerState = createRoute({
+  method: "get",
+  path: "/learner/state",
+  description:
+    "Compact snapshot of what Mivra knows about the learner for CLI and external agents (ADR-021): derived mastery, memories (held ones redacted), courses, roadmaps, and due reviews.",
+  responses: {
+    200: { description: "The learner's state snapshot", content: { "application/json": { schema: LearnerStateView } } },
+  },
+});
+
 const editMemory = createRoute({
   method: "patch",
   path: "/memories/{id}",
@@ -1519,6 +1590,40 @@ function toSessionJson(row: SessionRow & { courseId?: string | null; icon?: stri
   };
 }
 
+function formatValidationError(error: z.ZodError): string {
+  return error.issues
+    .slice(0, 5)
+    .map((issue) => (issue.path.length > 0 ? `${issue.path.join(".")}: ${issue.message}` : issue.message))
+    .join("; ");
+}
+
+function roadmapSummaries(roadmaps: RoadmapStore): RoadmapSummaryView[] {
+  return roadmaps.listRoadmaps().map((row) => {
+    const nodes = roadmaps.listNodes(row.id, row.activeVersion);
+    const linked = roadmaps.findLinkedCourses(nodes.map((n) => n.id));
+    let nodesDone = 0;
+    let nodesInProgress = 0;
+    for (const node of nodes) {
+      const status = deriveRoadmapNodeStatus(linked.get(node.id)?.status);
+      if (status === "done") nodesDone += 1;
+      else if (status === "in_progress") nodesInProgress += 1;
+    }
+    return {
+      id: row.id,
+      sessionId: row.sessionId,
+      title: row.title,
+      goal: row.goal,
+      status: row.activeVersion > 0 ? "active" : "interviewing",
+      nodeCount: nodes.length,
+      nodesDone,
+      nodesInProgress,
+      ...(row.authoredBy ? { authoredBy: row.authoredBy } : {}),
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+    };
+  });
+}
+
 function toRoadmapJson(row: RoadmapRow, store: SessionStore, lessons: LessonStore, roadmaps: RoadmapStore): RoadmapView {
   const session = store.findSession(row.sessionId);
   const nodes = roadmaps.listNodes(row.id, row.activeVersion);
@@ -1584,6 +1689,7 @@ function toRoadmapJson(row: RoadmapRow, store: SessionStore, lessons: LessonStor
       };
     }),
     edges: edges.map((e) => ({ fromNodeKey: e.fromNodeKey, toNodeKey: e.toNodeKey })),
+    ...(row.authoredBy ? { authoredBy: row.authoredBy } : {}),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -1630,6 +1736,7 @@ function toCourseJson(row: CourseRow, store: SessionStore, lessons: LessonStore,
     roadmap: roadmapRef,
     // Offered until the first lesson starts: a skipped placement writes the syllabus in the same reply as the suggestion.
     roadmapSuggestion: row.status !== "complete" && started.size === 0 && !row.roadmapNodeId ? (RoadmapSuggestion.safeParse(row.roadmapSuggestion).data ?? null) : null,
+    ...(row.authoredBy ? { authoredBy: row.authoredBy } : {}),
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -1646,6 +1753,7 @@ function toCourseSummaryJson(summary: CourseSummary): CourseSummaryView {
     lessonsFinished: summary.topics.filter((t) => t.finished).length,
     topicCount: summary.topics.length,
     completedAt: summary.completedAt?.toISOString() ?? null,
+    ...(summary.authoredBy ? { authoredBy: summary.authoredBy } : {}),
   };
 }
 
@@ -1659,6 +1767,7 @@ function toMemoryJson(row: MemoryRow & { held: boolean; source: MemorySource | n
     concept: row.held ? null : row.concept,
     basis: row.held ? null : row.basis,
     source: row.held ? null : row.source,
+    ...(!row.held && row.authoredBy ? { authoredBy: row.authoredBy } : {}),
     createdAt: row.createdAt.toISOString(),
     editedAt: row.editedAt?.toISOString() ?? null,
   };
@@ -1930,6 +2039,27 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
         201,
       );
     })
+    .openapi(
+      createDirectCourse,
+      (c) => {
+        const created = store.createDirectCourse(c.req.valid("json"));
+        if (!created.ok) {
+          const status = created.error.kind === "invalid" ? 400 : created.error.kind === "not_found" ? 404 : 409;
+          return c.json({ error: created.error.message }, status);
+        }
+        const { course, session, roadmapId } = created;
+        return c.json(
+          {
+            course: toCourseJson(course, store, lessons, roadmaps),
+            session: toSessionJson({ ...session, courseId: course.id, icon: course.icon, roadmapId, roadmapNodeId: course.roadmapNodeId }),
+          },
+          201,
+        );
+      },
+      (result, c) => {
+        if (!result.success) return c.json({ error: formatValidationError(result.error) }, 400);
+      },
+    )
     .openapi(listCourses, (c) => c.json(courseSummaries(store, lessons).map(toCourseSummaryJson), 200))
     .openapi(getCourse, (c) => {
       const course = store.findCourseBySession(c.req.valid("param").id);
@@ -1952,6 +2082,25 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
         201,
       );
     })
+    .openapi(listRoadmaps, (c) => c.json(roadmapSummaries(roadmaps), 200))
+    .openapi(
+      createDirectRoadmap,
+      (c) => {
+        const created = roadmaps.createDirectRoadmap(c.req.valid("json"));
+        if (!created.ok) return c.json({ error: created.reason }, 400);
+        const { roadmap, session } = created;
+        return c.json(
+          {
+            roadmap: toRoadmapJson(roadmap, store, lessons, roadmaps),
+            session: toSessionJson({ ...session, roadmapId: roadmap.id }),
+          },
+          201,
+        );
+      },
+      (result, c) => {
+        if (!result.success) return c.json({ error: formatValidationError(result.error) }, 400);
+      },
+    )
     .openapi(getRoadmapById, (c) => {
       const roadmap = roadmaps.findRoadmap(c.req.valid("param").id);
       if (!roadmap) return c.json({ error: "Roadmap not found" }, 404);
@@ -2324,6 +2473,34 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
       c.json({ allowedHosts: [...new Set(security.allowedHosts.map((h) => h.trim().toLowerCase()).filter(Boolean))] }, 200),
     )
     .openapi(listMemories, (c) => c.json(store.listMemoriesForLearner(registry.checkKinds()).map(toMemoryJson), 200))
+    .openapi(
+      createMemory,
+      (c) => {
+        const result = store.createExternalMemory(c.req.valid("json"), registry.checkKinds());
+        if (!result.ok) {
+          return c.json({ error: result.error.message }, result.error.kind === "not_found" ? 404 : 409);
+        }
+        const view = result.created
+          ? { ...result.memory, held: false, source: null }
+          : (store.listMemoriesForLearner(registry.checkKinds()).find((m) => m.id === result.memory.id) ?? { ...result.memory, held: false, source: null });
+        return c.json(toMemoryJson(view), result.created ? 201 : 200);
+      },
+      (result, c) => {
+        if (!result.success) return c.json({ error: formatValidationError(result.error) }, 400);
+      },
+    )
+    .openapi(getLearnerState, (c) =>
+      c.json(
+        {
+          mastery: globalMastery(store),
+          memories: store.listMemoriesForLearner(registry.checkKinds()).map(toMemoryJson),
+          courses: courseSummaries(store, lessons).map(toCourseSummaryJson),
+          roadmaps: roadmapSummaries(roadmaps),
+          dueReviews: dueReviewQueue({ store, lessons, knowledge }),
+        },
+        200,
+      ),
+    )
     .openapi(editMemory, (c) => {
       const { id } = c.req.valid("param");
       const result = store.editMemory(id, c.req.valid("json").text, registry.checkKinds());

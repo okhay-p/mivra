@@ -287,6 +287,17 @@ describe("MemoryPanel", () => {
     expect(String(url)).toMatch(/\/api\/memories\?basis=import$/);
     expect(init?.method).toBe("DELETE");
   });
+
+  it("labels externally authored memories with their source", async () => {
+    openPanel(
+      json([
+        memory({ id: "e1", text: "Uses Rust daily.", basis: "external", authoredBy: "hermes" }),
+        memory({ id: "e2", text: "Prefers short examples.", basis: "external", authoredBy: null }),
+      ]),
+    );
+    expect(await screen.findByText("From hermes")).toBeTruthy();
+    expect(screen.getByText("From CLI")).toBeTruthy();
+  });
 });
 
 describe("relative dates", () => {

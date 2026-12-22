@@ -1,10 +1,21 @@
 import { parseArgs } from "node:util";
+import { MemoryKind } from "@mivra/protocol";
 import { providerIds, type ProviderId } from "../../server/src/credentials.js";
+import type { SchemaTarget } from "./authoring.js";
 
 export type Command =
   | { name: "start"; port?: number; open: boolean; detach: boolean }
   | { name: "stop" }
   | { name: "status" }
+  | { name: "state"; json: boolean }
+  | { name: "courses-list"; json: boolean }
+  | { name: "courses-show"; id: string; json: boolean }
+  | { name: "courses-create"; stdin: boolean; file?: string; source?: string; json: boolean }
+  | { name: "roadmaps-list"; json: boolean }
+  | { name: "roadmaps-show"; id: string; json: boolean }
+  | { name: "roadmaps-create"; stdin: boolean; file?: string; source?: string; json: boolean }
+  | { name: "memory-add"; kind: MemoryKind; text: string; concept?: string; replaces?: string; source?: string; json: boolean }
+  | { name: "schema"; target: SchemaTarget }
   | { name: "auth-set"; provider: ProviderId; check: boolean }
   | { name: "auth-status" }
   | { name: "auth-remove"; provider: ProviderId }
@@ -27,6 +38,32 @@ Commands:
     --no-open              Don't open the browser
   stop                     Stop Mivra running in the background
   status                   Say whether Mivra is running, and where
+  state                    Show learner mastery, memories, courses, roadmaps and due reviews
+    --json                 Output raw JSON
+  courses list             List courses
+    --json                 Output raw JSON
+  courses show <id>        Show a course and its syllabus
+    --json                 Output raw JSON
+  courses create           Create an active course directly from a syllabus JSON payload
+    --stdin | --file <p>   Read the JSON payload from stdin or a file
+    --source <name>        Tag the creator shown in Mivra (default: "cli", e.g. "hermes")
+    --json                 Output raw JSON
+  roadmaps list            List learning roadmaps
+    --json                 Output raw JSON
+  roadmaps show <id>       Show a roadmap, its nodes and prerequisite edges
+    --json                 Output raw JSON
+  roadmaps create          Create an active roadmap directly from a DAG JSON payload
+    --stdin | --file <p>   Read the JSON payload from stdin or a file
+    --source <name>        Tag the creator shown in Mivra (default: "cli", e.g. "hermes")
+    --json                 Output raw JSON
+  memory add               Save a learner memory (goal, preference, misconception or known)
+    --kind <kind>          goal | preference | misconception | known
+    --text <text>          Short sentence about the learner
+    --concept <name>       Concept name (required for misconception)
+    --replaces <id>        Active memory id this entry replaces
+    --source <name>        Tag the creator shown in Mivra (default: "cli", e.g. "hermes")
+    --json                 Output raw JSON
+  schema <target>          Print the JSON Schema for: course, roadmap, memory
   auth set <provider>      Save an API key (asks for it; or pipe it in)
     --no-check             Save without asking the provider whether the key works
   auth status              Show which providers have a key
@@ -109,6 +146,14 @@ export function parseCommand(argv: string[]): Command {
         "new-account": { type: "boolean", default: false },
         "delete-data": { type: "boolean", default: false },
         "keep-data": { type: "boolean", default: false },
+        json: { type: "boolean", default: false },
+        stdin: { type: "boolean", default: false },
+        file: { type: "string" },
+        source: { type: "string" },
+        kind: { type: "string" },
+        text: { type: "string" },
+        concept: { type: "string" },
+        replaces: { type: "string" },
         help: { type: "boolean", short: "h", default: false },
         version: { type: "boolean", short: "v", default: false },
       },
@@ -138,6 +183,96 @@ export function parseCommand(argv: string[]): Command {
     case "status":
       tooMany(1);
       return { name: command };
+    case "state":
+      tooMany(1);
+      return { name: "state", json: values.json };
+    case "courses":
+    case "course": {
+      if (sub === "list" || sub === undefined) {
+        tooMany(2);
+        return { name: "courses-list", json: values.json };
+      }
+      if (sub === "show") {
+        if (!arg) throw new UsageError("Give the course's id: `mivra courses show <id>`.");
+        tooMany(3);
+        return { name: "courses-show", id: arg, json: values.json };
+      }
+      if (sub === "create") {
+        tooMany(2);
+        if (values.stdin && values.file) throw new UsageError("Use --stdin or --file, not both.");
+        if (!values.stdin && !values.file) throw new UsageError("Pass the course JSON with --stdin or --file <path>.");
+        const source = values.source?.trim();
+        if (values.source !== undefined && !source) throw new UsageError("--source can't be empty.");
+        return {
+          name: "courses-create",
+          stdin: values.stdin,
+          ...(values.file ? { file: values.file } : {}),
+          ...(source ? { source } : {}),
+          json: values.json,
+        };
+      }
+      throw new UsageError(`Unknown courses command "${sub}". Use list, show or create.`);
+    }
+    case "roadmaps":
+    case "roadmap": {
+      if (sub === "list" || sub === undefined) {
+        tooMany(2);
+        return { name: "roadmaps-list", json: values.json };
+      }
+      if (sub === "show") {
+        if (!arg) throw new UsageError("Give the roadmap's id: `mivra roadmaps show <id>`.");
+        tooMany(3);
+        return { name: "roadmaps-show", id: arg, json: values.json };
+      }
+      if (sub === "create") {
+        tooMany(2);
+        if (values.stdin && values.file) throw new UsageError("Use --stdin or --file, not both.");
+        if (!values.stdin && !values.file) throw new UsageError("Pass the roadmap JSON with --stdin or --file <path>.");
+        const source = values.source?.trim();
+        if (values.source !== undefined && !source) throw new UsageError("--source can't be empty.");
+        return {
+          name: "roadmaps-create",
+          stdin: values.stdin,
+          ...(values.file ? { file: values.file } : {}),
+          ...(source ? { source } : {}),
+          json: values.json,
+        };
+      }
+      throw new UsageError(`Unknown roadmaps command "${sub}". Use list, show or create.`);
+    }
+    case "memory": {
+      if (sub !== "add") throw new UsageError(sub ? `Unknown memory command "${sub}". Use add.` : "Use `mivra memory add --kind <kind> --text <text>`.");
+      tooMany(2);
+      const parsedKind = MemoryKind.safeParse(values.kind);
+      if (!parsedKind.success) {
+        throw new UsageError(`--kind must be one of: ${MemoryKind.options.join(", ")}.`);
+      }
+      const text = values.text?.trim();
+      if (!text) throw new UsageError('Give the memory text with --text "...".');
+      const concept = values.concept?.trim();
+      if (parsedKind.data === "misconception" && !concept) {
+        throw new UsageError("A misconception needs --concept <name>.");
+      }
+      const replaces = values.replaces?.trim();
+      const source = values.source?.trim();
+      if (values.source !== undefined && !source) throw new UsageError("--source can't be empty.");
+      return {
+        name: "memory-add",
+        kind: parsedKind.data,
+        text,
+        ...(concept ? { concept } : {}),
+        ...(replaces ? { replaces } : {}),
+        ...(source ? { source } : {}),
+        json: values.json,
+      };
+    }
+    case "schema": {
+      tooMany(2);
+      if (sub !== "course" && sub !== "roadmap" && sub !== "memory") {
+        throw new UsageError(sub ? `Unknown schema "${sub}". Use course, roadmap or memory.` : "Name a schema: `mivra schema course|roadmap|memory`.");
+      }
+      return { name: "schema", target: sub };
+    }
     case "auth":
       if (sub === "set") {
         tooMany(3);

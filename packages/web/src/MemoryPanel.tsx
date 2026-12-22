@@ -1,6 +1,6 @@
 import type { CourseSummaryView, DueReviewQueue, MasteryRecord, MemoryKind, MemoryView } from "@mivra/protocol";
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
-import { ArrowRight, Brain, CircleAlert, CircleCheck, FileText, MessageSquare, Search } from "lucide-react";
+import { ArrowRight, Brain, CircleAlert, CircleCheck, FileText, MessageSquare, Search, Terminal } from "lucide-react";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from "@/components/ui/empty";
 import { Field, FieldLabel, FieldDescription, FieldError } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
@@ -49,9 +49,22 @@ const basisLabel = (memory: MemoryView) =>
       ? "From a wrong answer"
       : memory.basis === "learner"
         ? "Marked as known"
-        : "From chat";
+        : memory.basis === "external"
+          ? memory.authoredBy
+            ? `From ${memory.authoredBy}`
+            : "From CLI"
+          : "From chat";
 const BasisIcon = ({ memory }: { memory: MemoryView }) => {
-  const Icon = memory.basis === "import" ? FileText : memory.basis === "wrong_answer" ? CircleAlert : memory.basis === "learner" ? CircleCheck : MessageSquare;
+  const Icon =
+    memory.basis === "import"
+      ? FileText
+      : memory.basis === "wrong_answer"
+        ? CircleAlert
+        : memory.basis === "learner"
+          ? CircleCheck
+          : memory.basis === "external"
+            ? Terminal
+            : MessageSquare;
   return <Icon aria-hidden="true" className="size-3.5 shrink-0" />;
 };
 

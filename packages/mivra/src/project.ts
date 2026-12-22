@@ -11,12 +11,11 @@ import {
   type MilestoneCaseResult,
 } from "@mivra/protocol";
 import { z } from "zod";
-import { CREDENTIALS_FILE, ServerToken, readRemoteServer, removeRemoteServer, saveRemoteServer } from "../../server/src/credentials.js";
-import { TOKEN_FILE } from "../../server/src/security.js";
+import { CREDENTIALS_FILE, ServerToken, removeRemoteServer, saveRemoteServer } from "../../server/src/credentials.js";
 import { approve, isApproved, shown } from "./approval.js";
+import { ApiError, connect, createApiClient, isMivra } from "./client.js";
 import { changesToSend, collectChanges, type Changes } from "./repo-files.js";
 import { CommandError, fillPlaceholders, runProgram, splitCommand, stopCurrent, type ProgramRun, type RunLimits } from "./run-command.js";
-import { running } from "./state.js";
 import { createWatchScheduler, watchDirectory, type DirectoryWatcher } from "./watch.js";
 
 /**
@@ -43,77 +42,9 @@ const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
 type Io = { out: (message: string) => void; err: (message: string) => void };
 
-class ProjectError extends Error {}
+class ProjectError extends ApiError {}
 
-/**
- * How to reach Mivra: the remote one saved with `mivra link --server` (ADR-016), else the one running from this data
- * dir, with its token, as `mivra import` finds it.
- */
-async function server(dataDir: string): Promise<{ url: string; token: string; remote: boolean }> {
-  const remote = readRemoteServer(dataDir);
-  if (remote) return { ...remote, remote: true };
-  const local = await running(dataDir);
-  if (!local) throw new ProjectError("Mivra isn't running. Start it with `mivra start --detach`, then try again.");
-  try {
-    return { url: local.url, token: readFileSync(join(dataDir, TOKEN_FILE), "utf8").trim(), remote: false };
-  } catch {
-    throw new ProjectError(`Couldn't read Mivra's API token from ${join(dataDir, TOKEN_FILE)}.`);
-  }
-}
-
-/** Calls Mivra's API. Errors name what to fix and never include the token. */
-function client({ url, token, remote }: { url: string; token: string; remote: boolean }) {
-  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
-  const relink = `Get its token from Settings → Connect a CLI, or \`mivra token\` where it runs, and run \`mivra link --server ${url}\` again.`;
-  return async (path: string, init: RequestInit = {}, timeoutMs = 30_000, abortSignal?: AbortSignal) => {
-    let res: Response;
-    const timeout = AbortSignal.timeout(timeoutMs);
-    const signal = abortSignal ? AbortSignal.any([timeout, abortSignal]) : timeout;
-    try {
-      // A redirect isn't followed: the token goes only to the address the learner gave.
-      res = await fetch(`${url}/api${path}`, { ...init, headers, redirect: "manual", signal });
-    } catch (error) {
-      if (abortSignal?.aborted) throw error;
-      throw new ProjectError(remote ? `Couldn't reach Mivra at ${url}. Check it's running and that this computer can reach it.` : `Couldn't reach Mivra at ${url}.`);
-    }
-    if (res.ok) return res.json() as Promise<unknown>;
-    if (res.status >= 300 && res.status < 400) throw redirected(url, res);
-    const message = ((await res.json().catch(() => ({}))) as { error?: unknown }).error;
-    if (remote && res.status === 401) throw new ProjectError(`Mivra at ${url} didn't accept the token. ${relink}`);
-    if (remote && res.status === 403 && message === "Host not allowed") throw hostRefused(url);
-    throw new ProjectError(typeof message === "string" ? message : `Mivra answered ${res.status}.`);
-  };
-}
-
-async function connect(dataDir: string) {
-  const found = await server(dataDir);
-  return { url: found.url, remote: found.remote, call: client(found) };
-}
-
-/** Mivra's Host guard refused the name in the address (ADR-013), which is fixed where Mivra runs. */
-const hostRefused = (url: string) =>
-  new ProjectError(`Mivra at ${url} doesn't accept requests for ${new URL(url).hostname}. Add it to MIVRA_ALLOWED_HOSTS where Mivra runs, and restart it.`);
-
-/** A redirect isn't followed with the token, so name where it goes instead. */
-const redirected = (url: string, res: Response) => {
-  const location = res.headers.get("location");
-  return new ProjectError(`${url} redirects${location ? ` to ${location}` : ""}, which Mivra doesn't follow. Use Mivra's own address: \`mivra link --server <url>\`.`);
-};
-
-/** Says whether there's a Mivra at the address, without the token, so a wrong address isn't mistaken for a wrong token. */
-async function isMivra(url: string): Promise<boolean> {
-  let res: Response;
-  try {
-    res = await fetch(`${url}/api/health`, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
-  } catch {
-    return false;
-  }
-  if (res.status >= 300 && res.status < 400) throw redirected(url, res);
-  const body = (await res.json().catch(() => ({}))) as { ok?: unknown; error?: unknown };
-  // The Host guard answers before every route, health included, so a missing MIVRA_ALLOWED_HOSTS shows up here first.
-  if (res.status === 403 && body.error === "Host not allowed") throw hostRefused(url);
-  return res.ok && body.ok === true;
-}
+const client = createApiClient;
 
 /**
  * `mivra link --server <url>`: checks the token works there, then saves both in the data dir's credentials file
@@ -151,7 +82,7 @@ function checkCommand(command: string, where: string) {
 
 /** Reports what went wrong, if it's something the learner can act on. */
 function failed(error: unknown, io: Io): number {
-  if (error instanceof ProjectError) io.err(error.message);
+  if (error instanceof ApiError) io.err(error.message);
   else if (error instanceof z.ZodError) io.err("Mivra answered with something this `mivra` doesn't understand. Update it to the same version as the running Mivra.");
   else throw error;
   return 1;

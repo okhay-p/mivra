@@ -29,6 +29,7 @@ Files use four digits (`0010-*.md`); the code cites them as `ADR-010`. The next 
 ## Proposed
 
 - [ADR-018](0018-source-library-and-notebook-workspace.md): source library (decoupled document lifecycle and pasted text/Markdown sources) first; optional notebook workspace and separate saved-notes store later
+- [ADR-021](0021-cli-direct-authoring.md): direct authoring via HTTP API and CLI for external agents (courses, roadmaps, memories, learner state, provenance; amends ADR-011 and ADR-019)
 
 ## Project scope
 

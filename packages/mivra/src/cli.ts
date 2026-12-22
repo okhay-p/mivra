@@ -9,6 +9,7 @@ import { loadConfig, type Config } from "../../server/src/config.js";
 import { ApiKey, CREDENTIALS_FILE, PROVIDER_ENV, PROVIDER_LABELS, createCredentialStore, providerEnvSource, type ProviderId } from "../../server/src/credentials.js";
 import { TOKEN_FILE, loadOrCreateToken } from "../../server/src/security.js";
 import { USAGE, UsageError, parseCommand, type Command } from "./args.js";
+import { addMemory, createCourse, createRoadmap, listCourses, listRoadmaps, printSchema, showCourse, showRoadmap, showState } from "./authoring.js";
 import { LOG_FILE, STATE_FILE, claim, clearState, isAlive, readState, running, waitForHolder, writeState } from "./state.js";
 import { canAsk, confirm, openBrowser, readSecret } from "./terminal.js";
 import { check, link } from "./project.js";
@@ -62,6 +63,24 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       out(state ? `Mivra is running at ${state.url} (process ${state.pid}).` : "Mivra isn't running.");
       return 0;
     }
+    case "state":
+      return showState(command, { dataDir: config.dataDir }, { out, err });
+    case "courses-list":
+      return listCourses(command, { dataDir: config.dataDir }, { out, err });
+    case "courses-show":
+      return showCourse(command, { dataDir: config.dataDir }, { out, err });
+    case "courses-create":
+      return createCourse(command, { dataDir: config.dataDir }, { out, err });
+    case "roadmaps-list":
+      return listRoadmaps(command, { dataDir: config.dataDir }, { out, err });
+    case "roadmaps-show":
+      return showRoadmap(command, { dataDir: config.dataDir }, { out, err });
+    case "roadmaps-create":
+      return createRoadmap(command, { dataDir: config.dataDir }, { out, err });
+    case "memory-add":
+      return addMemory(command, { dataDir: config.dataDir }, { out, err });
+    case "schema":
+      return printSchema(command.target, { out, err });
     case "auth-set":
       return authSet(command.provider, command.check, config, env);
     case "auth-status":
