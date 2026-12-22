@@ -29,7 +29,12 @@ export const RememberInput = z
 export type RememberInput = z.infer<typeof RememberInput>;
 
 /** Short provenance tag naming the external agent or CLI that authored an entry (ADR-021), e.g. "hermes" or "cli". */
-export const ExternalSource = z.string().trim().min(1).max(60);
+export const ExternalSource = z
+  .string()
+  .trim()
+  .min(1)
+  .max(60)
+  .refine((v) => !/[\p{Cc}\p{Cf}]/u.test(v), "Source label must not contain control characters");
 export type ExternalSource = z.infer<typeof ExternalSource>;
 
 /** Body of POST /memories: a memory recorded from outside chat (e.g. CLI or an external agent, ADR-021). */

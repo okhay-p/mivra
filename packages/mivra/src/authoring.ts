@@ -40,9 +40,24 @@ function formatIssues(error: z.ZodError): string {
     .join("\n");
 }
 
+const escapeControl = (char: string) => {
+  const code = char.codePointAt(0)!;
+  return code <= 0xff ? `\\x${code.toString(16).padStart(2, "0")}` : `\\u${code.toString(16).padStart(4, "0")}`;
+};
+
+/** Escapes terminal control and formatting characters in a single-line human-readable CLI field. */
+export function safeTerminalLine(text: string): string {
+  return text.replace(/[\r\n\t]+/g, " ").replace(/[\p{Cc}\p{Cf}]/gu, escapeControl);
+}
+
+/** Escapes terminal control and formatting characters in a possibly multi-line error message (preserving `\n`). */
+export function safeTerminalMessage(text: string): string {
+  return text.replace(/\r\n?/g, "\n").replace(/\t/g, " ").replace(/(?!\n)[\p{Cc}\p{Cf}]/gu, escapeControl);
+}
+
 function report(error: unknown, io: Io): number {
   if (error instanceof ApiError) {
-    io.err(error.message);
+    io.err(safeTerminalMessage(error.message));
     return 1;
   }
   throw error;
@@ -117,11 +132,11 @@ export async function showState(options: { json: boolean }, env: AuthoringEnv, i
     const visibleMemories = state.memories.filter((m) => !m.held);
     const lines = [
       `Courses: ${state.courses.length} total (${activeCourses.length} active)`,
-      ...activeCourses.slice(0, 5).map((c) => `  - ${c.title} (${c.lessonsFinished}/${c.topicCount} lessons)${c.authoredBy ? ` [by ${c.authoredBy}]` : ""}`),
+      ...activeCourses.slice(0, 5).map((c) => `  - ${safeTerminalLine(c.title)} (${c.lessonsFinished}/${c.topicCount} lessons)${c.authoredBy ? ` [by ${safeTerminalLine(c.authoredBy)}]` : ""}`),
       `Roadmaps: ${state.roadmaps.length} total (${activeRoadmaps.length} active)`,
-      ...activeRoadmaps.slice(0, 5).map((r) => `  - ${r.title} (${r.nodesDone}/${r.nodeCount} done)${r.authoredBy ? ` [by ${r.authoredBy}]` : ""}`),
+      ...activeRoadmaps.slice(0, 5).map((r) => `  - ${safeTerminalLine(r.title)} (${r.nodesDone}/${r.nodeCount} done)${r.authoredBy ? ` [by ${safeTerminalLine(r.authoredBy)}]` : ""}`),
       `Mastery: ${state.mastery.strengths.length} strengths, ${state.mastery.focus.length} focus areas, ${state.mastery.practicing.length} practicing`,
-      `Due reviews: ${state.dueReviews.items.length}`,
+      `Due reviews: ${state.dueReviews.total}`,
       `Memories: ${visibleMemories.length} active`,
     ];
     io.out(lines.join("\n"));
@@ -145,8 +160,8 @@ export async function listCourses(options: { json: boolean }, env: AuthoringEnv,
       return 0;
     }
     for (const c of courses) {
-      const by = c.authoredBy ? `  by ${c.authoredBy}` : "";
-      io.out(`${c.id}  ${c.status}  ${c.kind}  ${c.title} (${c.lessonsFinished}/${c.topicCount} lessons)${by}`);
+      const by = c.authoredBy ? `  by ${safeTerminalLine(c.authoredBy)}` : "";
+      io.out(`${safeTerminalLine(c.id)}  ${c.status}  ${c.kind}  ${safeTerminalLine(c.title)} (${c.lessonsFinished}/${c.topicCount} lessons)${by}`);
     }
     return 0;
   } catch (error) {
@@ -164,14 +179,14 @@ export async function showCourse(options: { id: string; json: boolean }, env: Au
       return 0;
     }
     const lines = [
-      `Course ${course.id} (${course.status}, ${course.kind})${course.authoredBy ? ` [by ${course.authoredBy}]` : ""}`,
-      `Goal: ${course.goal}`,
-      ...(course.preferredLanguage ? [`Language: ${course.preferredLanguage}`] : []),
+      `Course ${safeTerminalLine(course.id)} (${course.status}, ${course.kind})${course.authoredBy ? ` [by ${safeTerminalLine(course.authoredBy)}]` : ""}`,
+      `Goal: ${safeTerminalLine(course.goal)}`,
+      ...(course.preferredLanguage ? [`Language: ${safeTerminalLine(course.preferredLanguage)}`] : []),
     ];
     if (course.syllabus) {
       lines.push(`Syllabus v${course.syllabus.version} (${course.syllabus.topics.length} topics):`);
       course.syllabus.topics.forEach((topic, i) => {
-        lines.push(`  ${i + 1}. ${topic.title} — ${topic.summary}`);
+        lines.push(`  ${i + 1}. ${safeTerminalLine(topic.title)} — ${safeTerminalLine(topic.summary)}`);
       });
     } else {
       lines.push("No syllabus written yet.");
@@ -205,7 +220,7 @@ export async function createCourse(
       return 0;
     }
     const topics = created.course.syllabus?.topics.length ?? 0;
-    io.out(`Created course "${created.session.title}" (${created.course.id}) with ${topics} topic${topics === 1 ? "" : "s"}. Open ${url}`);
+    io.out(`Created course "${safeTerminalLine(created.session.title)}" (${safeTerminalLine(created.course.id)}) with ${topics} topic${topics === 1 ? "" : "s"}. Open ${safeTerminalLine(url)}`);
     return 0;
   } catch (error) {
     return report(error, io);
@@ -226,8 +241,8 @@ export async function listRoadmaps(options: { json: boolean }, env: AuthoringEnv
       return 0;
     }
     for (const r of roadmaps) {
-      const by = r.authoredBy ? `  by ${r.authoredBy}` : "";
-      io.out(`${r.id}  ${r.status}  ${r.title} (${r.nodesDone}/${r.nodeCount} done, ${r.nodesInProgress} in progress)${by}`);
+      const by = r.authoredBy ? `  by ${safeTerminalLine(r.authoredBy)}` : "";
+      io.out(`${safeTerminalLine(r.id)}  ${r.status}  ${safeTerminalLine(r.title)} (${r.nodesDone}/${r.nodeCount} done, ${r.nodesInProgress} in progress)${by}`);
     }
     return 0;
   } catch (error) {
@@ -245,14 +260,14 @@ export async function showRoadmap(options: { id: string; json: boolean }, env: A
       return 0;
     }
     const lines = [
-      `Roadmap ${roadmap.id}: ${roadmap.title} (${roadmap.status})${roadmap.authoredBy ? ` [by ${roadmap.authoredBy}]` : ""}`,
-      `Goal: ${roadmap.goal}`,
+      `Roadmap ${safeTerminalLine(roadmap.id)}: ${safeTerminalLine(roadmap.title)} (${roadmap.status})${roadmap.authoredBy ? ` [by ${safeTerminalLine(roadmap.authoredBy)}]` : ""}`,
+      `Goal: ${safeTerminalLine(roadmap.goal)}`,
       `Nodes (${roadmap.nodes.length}):`,
-      ...roadmap.nodes.map((n) => `  - [${n.status}${n.assertion ? `/${n.assertion}` : ""}] ${n.nodeKey}: ${n.title} (${n.suggestedKind})`),
+      ...roadmap.nodes.map((n) => `  - [${n.status}${n.assertion ? `/${n.assertion}` : ""}] ${safeTerminalLine(n.nodeKey)}: ${safeTerminalLine(n.title)} (${n.suggestedKind})`),
     ];
     if (roadmap.edges.length > 0) {
       lines.push("Prerequisites:");
-      for (const e of roadmap.edges) lines.push(`  - ${e.fromNodeKey} -> ${e.toNodeKey}`);
+      for (const e of roadmap.edges) lines.push(`  - ${safeTerminalLine(e.fromNodeKey)} -> ${safeTerminalLine(e.toNodeKey)}`);
     }
     io.out(lines.join("\n"));
     return 0;
@@ -282,7 +297,7 @@ export async function createRoadmap(
       io.out(JSON.stringify({ ...created, url }, null, 2));
       return 0;
     }
-    io.out(`Created roadmap "${created.session.title}" (${created.roadmap.id}) with ${created.roadmap.nodes.length} nodes. Open ${url}`);
+    io.out(`Created roadmap "${safeTerminalLine(created.session.title)}" (${safeTerminalLine(created.roadmap.id)}) with ${created.roadmap.nodes.length} nodes. Open ${safeTerminalLine(url)}`);
     return 0;
   } catch (error) {
     return report(error, io);
@@ -315,7 +330,7 @@ export async function addMemory(
       io.out(JSON.stringify(saved, null, 2));
       return 0;
     }
-    io.out(`Saved ${saved.kind} memory (${saved.id}): ${saved.text}`);
+    io.out(`Saved ${saved.kind} memory (${safeTerminalLine(saved.id)}): ${safeTerminalLine(saved.text ?? "")}`);
     return 0;
   } catch (error) {
     return report(error, io);

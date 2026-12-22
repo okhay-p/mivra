@@ -162,6 +162,7 @@ describe("roadmap protocol schemas", () => {
     expect(CreateRoadmapDirect.safeParse({}).success).toBe(false);
     expect(CreateMemoryInput.safeParse({}).success).toBe(false);
     expect(CreateMemoryInput.safeParse({ kind: "misconception", text: "Missing concept" }).success).toBe(false);
+    expect(CreateMemoryInput.safeParse({ kind: "goal", text: "Learn Rust", authoredBy: "hermes\x1b[31m" }).success).toBe(false);
     expect(CreateMemoryInput.parse({ kind: "known", text: "Uses Rust daily", concept: "ownership", authoredBy: "hermes" }).authoredBy).toBe("hermes");
   });
 });

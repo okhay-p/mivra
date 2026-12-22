@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../server/src/app.js";
 import { openDb } from "../../server/src/db/client.js";
 import { TOKEN_FILE } from "../../server/src/security.js";
-import { addMemory, createCourse, createRoadmap, listCourses, listRoadmaps, printSchema, showCourse, showRoadmap, showState } from "../src/authoring.js";
+import { addMemory, createCourse, createRoadmap, listCourses, listRoadmaps, printSchema, safeTerminalLine, safeTerminalMessage, showCourse, showRoadmap, showState } from "../src/authoring.js";
 import { STATE_FILE } from "../src/state.js";
 
 const TOKEN = "authoring-test-token";
@@ -206,5 +206,39 @@ describe("CLI direct authoring commands (ADR-021)", () => {
     const badSchemaCap = capture();
     expect(await createCourse({ stdin: true, json: false }, { dataDir, readStdin: async () => "{}" }, badSchemaCap.io)).toBe(1);
     expect(badSchemaCap.stderr.join("\n")).toContain("mivra schema course");
+  });
+
+  it("escapes terminal control sequences in human-readable CLI output and error messages", async () => {
+    expect(safeTerminalLine("Hello\x1b[31mWorld\u202e\nnext")).toBe("Hello\\x1b[31mWorld\\u202e next");
+    expect(safeTerminalMessage("line1\n\x1b]0;pwn\x07line2")).toBe("line1\n\\x1b]0;pwn\\x07line2");
+
+    const escPayload = {
+      goal: "Goal\x1b[2Jclear",
+      kind: "lessons",
+      syllabus: {
+        title: "Title\x1b[31mRed",
+        topics: [
+          {
+            title: "Topic\x1b]0;title\x07",
+            summary: "Summary\r\nwith\x1b[1mbold",
+            reason: "Reason",
+            requestedByLearner: false,
+            concepts: ["c1"],
+          },
+        ],
+        known: [],
+      },
+    };
+    const createCap = capture();
+    expect(
+      await createCourse({ stdin: true, json: false }, { dataDir, readStdin: async () => JSON.stringify(escPayload) }, createCap.io),
+    ).toBe(0);
+    expect(createCap.stdout.join("\n")).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f]/);
+    expect(createCap.stdout.join("\n")).toContain("\\x1b[31mRed");
+
+    const listCap = capture();
+    expect(await listCourses({ json: false }, { dataDir }, listCap.io)).toBe(0);
+    expect(listCap.stdout.join("\n")).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f]/);
+    expect(listCap.stdout.join("\n")).toContain("\\x1b[31mRed");
   });
 });
