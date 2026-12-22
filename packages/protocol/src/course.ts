@@ -313,7 +313,16 @@ export const CreateCourseDirect = z
     syllabus: DirectSyllabusInput,
     authoredBy: ExternalSource.optional().describe('Optional provenance label shown in Mivra, e.g. "hermes" or "cli".'),
   })
-  .strict();
+  .strict()
+  .superRefine((input, ctx) => {
+    if (input.kind === "project" && (input.syllabus.topics.length < 3 || input.syllabus.topics.length > 10)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["syllabus", "topics"],
+        message: "A project course needs 3 to 10 milestones (ADR-017).",
+      });
+    }
+  });
 export type CreateCourseDirect = z.infer<typeof CreateCourseDirect>;
 
 export const CourseStatus = z.enum(["interviewing", "active", "complete"]);

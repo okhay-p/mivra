@@ -209,6 +209,14 @@ describe("direct authoring API (ADR-021)", () => {
 
     // Spawn a direct project course attached to the allocator node; inherits preferredLanguage "C".
     const allocatorNode = roadmap.nodes.find((n) => n.nodeKey === "allocator")!;
+    const projectSyllabus = {
+      ...sampleCourse().syllabus,
+      topics: [
+        { title: "Fixed-block arena", summary: "Allocate fixed-size blocks from a static buffer.", reason: "Warm-up milestone.", requestedByLearner: true, concepts: ["heap allocation"] },
+        { title: "Free list with splitting", summary: "Track free regions and split oversized blocks.", reason: "Core allocator mechanics.", requestedByLearner: true, concepts: ["free list"] },
+        { title: "Coalescing and alignment", summary: "Merge adjacent free blocks and align to 16 bytes.", reason: "Prevents fragmentation.", requestedByLearner: true, concepts: ["memory alignment"] },
+      ],
+    };
     const courseRes = await app.request("/api/courses/direct", {
       method: "POST",
       headers: jsonHeaders,
@@ -218,6 +226,7 @@ describe("direct authoring API (ADR-021)", () => {
           kind: "project",
           roadmapNodeId: allocatorNode.id,
           preferredLanguage: undefined,
+          syllabus: projectSyllabus,
         }),
       ),
     });
@@ -226,6 +235,37 @@ describe("direct authoring API (ADR-021)", () => {
     expect(course.preferredLanguage).toBe("C");
     expect(course.roadmap?.id).toBe(roadmap.id);
     expect(course.roadmap?.nodeId).toBe(allocatorNode.id);
+
+    // Project courses outside ADR-017's 3-10 milestone range are rejected with 400.
+    const tooFewMilestones = await app.request("/api/courses/direct", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify(sampleCourse({ kind: "project" })),
+    });
+    expect(tooFewMilestones.status).toBe(400);
+    expect(((await tooFewMilestones.json()) as { error: string }).error).toContain("3 to 10 milestones");
+
+    const tooManyMilestones = await app.request("/api/courses/direct", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify(
+        sampleCourse({
+          kind: "project",
+          syllabus: {
+            ...sampleCourse().syllabus,
+            topics: Array.from({ length: 11 }, (_, i) => ({
+              title: `Milestone ${i + 1}`,
+              summary: "Step.",
+              reason: "Reason.",
+              requestedByLearner: false,
+              concepts: ["alloc"],
+            })),
+          },
+        }),
+      ),
+    });
+    expect(tooManyMilestones.status).toBe(400);
+    expect(((await tooManyMilestones.json()) as { error: string }).error).toContain("3 to 10 milestones");
 
     // Claiming the same node twice fails with 409.
     const dupClaimRes = await app.request("/api/courses/direct", {
@@ -303,7 +343,7 @@ describe("direct authoring API (ADR-021)", () => {
     expect(first.authoredBy).toBe("hermes");
     expect(first.held).toBe(false);
 
-    // Same text + kind deduplicates (200) instead of creating a duplicate.
+    // Same text + kind + concept deduplicates (200) instead of creating a duplicate.
     const dupRes = await app.request("/api/memories", {
       method: "POST",
       headers: jsonHeaders,
@@ -315,6 +355,31 @@ describe("direct authoring API (ADR-021)", () => {
     });
     expect(dupRes.status).toBe(200);
     expect(MemoryView.parse(await dupRes.json()).id).toBe(first.id);
+
+    // Identical text attached to distinct concepts creates separate memories instead of dropping the second.
+    const conceptA = await app.request("/api/memories", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ kind: "known", concept: "ownership", text: "Uses daily in production.", authoredBy: "hermes" }),
+    });
+    expect(conceptA.status).toBe(201);
+    const savedA = MemoryView.parse(await conceptA.json());
+    const conceptB = await app.request("/api/memories", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ kind: "known", concept: "borrowing", text: "Uses daily in production.", authoredBy: "hermes" }),
+    });
+    expect(conceptB.status).toBe(201);
+    const savedB = MemoryView.parse(await conceptB.json());
+    expect(savedB.id).not.toBe(savedA.id);
+
+    const conceptADup = await app.request("/api/memories", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ kind: "known", concept: " Ownership ", text: "uses daily in production.", authoredBy: "cli" }),
+    });
+    expect(conceptADup.status).toBe(200);
+    expect(MemoryView.parse(await conceptADup.json()).id).toBe(savedA.id);
 
     // Replaces supersedes the previous memory.
     const replaceRes = await app.request("/api/memories", {
@@ -415,5 +480,99 @@ describe("direct authoring API (ADR-021)", () => {
     expect(doc.paths["/roadmaps"]).toHaveProperty("get");
     expect(doc.paths["/memories"]).toHaveProperty("post");
     expect(doc.paths["/learner/state"]).toHaveProperty("get");
+  });
+
+  it("rejects omitted, malformed, and oversized bodies on all three write routes", async () => {
+    const { app } = setup();
+    const paths = ["/api/courses/direct", "/api/roadmaps/direct", "/api/memories"];
+
+    for (const path of paths) {
+      // No body and no Content-Type header -> 400 (never 500)
+      const noBody = await app.request(path, { method: "POST", headers: auth });
+      expect(noBody.status, `${path} without body`).toBe(400);
+
+      // Empty body with JSON Content-Type -> 400
+      const emptyBody = await app.request(path, { method: "POST", headers: jsonHeaders, body: "" });
+      expect(emptyBody.status, `${path} empty body`).toBe(400);
+
+      // Malformed JSON -> 400
+      const malformed = await app.request(path, { method: "POST", headers: jsonHeaders, body: "{not-json" });
+      expect(malformed.status, `${path} malformed JSON`).toBe(400);
+
+      // Oversized body (>256 KB) -> 413
+      const huge = await app.request(path, {
+        method: "POST",
+        headers: jsonHeaders,
+        body: JSON.stringify({ goal: "x".repeat(300 * 1024) }),
+      });
+      expect(huge.status, `${path} oversized`).toBe(413);
+    }
+  });
+
+  it("redacts real held memories in learner state and protects them from replacement or deduplication probing", async () => {
+    const { app, db } = setup();
+    const store = createSessionStore(db);
+
+    // Create a session with an unanswered multiple_choice check and a settled memory written during that run.
+    const session = store.createSession("Quiz session");
+    const runId = store.startRun(session, { id: "u1", role: "user", parts: [{ type: "text", text: "Quiz me" }] });
+    store.createArtifact({
+      sessionId: session.id,
+      runId,
+      toolCallId: "tc1",
+      kind: "multiple_choice",
+      version: 1,
+      spec: {
+        concept: "closures",
+        question: "What does a closure capture?",
+        options: [{ text: "Lexical bindings" }, { text: "Only globals" }],
+        correctOptionIndex: 0,
+        explanation: "Closures capture bindings from their lexical scope.",
+      },
+    });
+    const saved = store.saveMemory({
+      sessionId: session.id,
+      runId,
+      kind: "goal",
+      text: "Wants to master closures.",
+      concept: null,
+      basis: "chat",
+      attemptId: null,
+      replaces: null,
+    });
+    expect(saved.ok).toBe(true);
+    if (!saved.ok) throw new Error("expected memory save");
+    store.finishRun(runId, session.id, "completed", { id: "a1", role: "assistant", parts: [{ type: "text", text: "Try this check." }] });
+
+    // 1. GET /api/learner/state redacts the held memory completely.
+    const stateRes = await app.request("/api/learner/state", { headers: auth });
+    expect(stateRes.status).toBe(200);
+    const state = LearnerStateView.parse(await stateRes.json());
+    const heldEntry = state.memories.find((m) => m.id === saved.memory.id);
+    expect(heldEntry).toBeDefined();
+    expect(heldEntry?.held).toBe(true);
+    expect(heldEntry?.text).toBeNull();
+    expect(heldEntry?.concept).toBeNull();
+    expect(heldEntry?.basis).toBeNull();
+    expect(heldEntry?.authoredBy).toBeUndefined();
+
+    // 2. POST /api/memories cannot supersede a held memory (409).
+    const replaceHeld = await app.request("/api/memories", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ kind: "goal", text: "Updated goal", replaces: saved.memory.id }),
+    });
+    expect(replaceHeld.status).toBe(409);
+
+    // 3. POST /api/memories with identical text does NOT deduplicate against (or leak) the held memory.
+    const probeHeld = await app.request("/api/memories", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ kind: "goal", text: "Wants to master closures.", authoredBy: "hermes" }),
+    });
+    expect(probeHeld.status).toBe(201);
+    const created = MemoryView.parse(await probeHeld.json());
+    expect(created.id).not.toBe(saved.memory.id);
+    expect(created.held).toBe(false);
   });
 });

@@ -293,7 +293,7 @@ const createDirectCourse = createRoute({
   path: "/courses/direct",
   description:
     "Create an active course directly from a validated syllabus, bypassing the placement interview (ADR-021). Individual lessons still generate just-in-time inside Mivra.",
-  request: { body: { content: { "application/json": { schema: CreateCourseDirect } } } },
+  request: { body: { required: true, content: { "application/json": { schema: CreateCourseDirect } } } },
   responses: {
     201: {
       description: "The active course and its session",
@@ -302,6 +302,7 @@ const createDirectCourse = createRoute({
     400: errorResponse("Invalid course or syllabus"),
     404: errorResponse("Unknown roadmap node"),
     409: errorResponse("Roadmap node isn't in the active version or is already claimed by another course"),
+    413: errorResponse("Request body is too large"),
   },
 });
 
@@ -369,13 +370,14 @@ const createDirectRoadmap = createRoute({
   path: "/roadmaps/direct",
   description:
     "Create an active learning roadmap directly from a validated DAG of 4-15 course-sized nodes, bypassing the placement interview (ADR-021).",
-  request: { body: { content: { "application/json": { schema: CreateRoadmapDirect } } } },
+  request: { body: { required: true, content: { "application/json": { schema: CreateRoadmapDirect } } } },
   responses: {
     201: {
       description: "The active roadmap and its session",
       content: { "application/json": { schema: z.object({ roadmap: RoadmapView, session: Session }) } },
     },
     400: errorResponse("Invalid roadmap or DAG"),
+    413: errorResponse("Request body is too large"),
   },
 });
 
@@ -1201,13 +1203,14 @@ const createMemory = createRoute({
   path: "/memories",
   description:
     "Record an active memory authored outside chat (CLI or external agent, ADR-021). Ranked below graded evidence and editable/deletable in the Memory panel.",
-  request: { body: { content: { "application/json": { schema: CreateMemoryInput } } } },
+  request: { body: { required: true, content: { "application/json": { schema: CreateMemoryInput } } } },
   responses: {
     201: { description: "The created memory", content: { "application/json": { schema: MemoryView } } },
     200: { description: "Matching active memory already existed", content: { "application/json": { schema: MemoryView } } },
     400: errorResponse("Invalid memory"),
     404: errorResponse("Replaced memory not found"),
     409: errorResponse("Replaced memory is held until a check is answered"),
+    413: errorResponse("Request body is too large"),
   },
 });
 
@@ -1573,6 +1576,8 @@ const turnErrorStatus = { not_found: 404, invalid: 400, conflict: 409, unavailab
 
 /** A check's body: 20 results of up to ~22,000 characters and 240,000 characters of files, escaped, with room to spare. */
 const MAX_CHECK_BYTES = 4 * 1024 * 1024;
+/** Direct authoring JSON body cap (ADR-021): ample for a 20-topic syllabus or 15-node roadmap while preventing unbounded buffering. */
+const MAX_AUTHORING_BYTES = 256 * 1024;
 
 const attemptErrorStatus = { not_found: 404, invalid: 400, conflict: 409, failed: 502 } as const;
 
@@ -1980,6 +1985,14 @@ export function createApp({ db, model, models: modelOptions = {}, security, prov
     "/artifacts/:id/checks",
     bodyLimit({ maxSize: MAX_CHECK_BYTES, onError: (c) => c.json({ error: "This check sent too much. Update `mivra`, which caps what it sends." }, 413) }),
   );
+  // Direct authoring payloads are bounded before JSON parsing (ADR-021).
+  const authoringBodyLimit = bodyLimit({
+    maxSize: MAX_AUTHORING_BYTES,
+    onError: (c) => c.json({ error: `Request body exceeds the ${MAX_AUTHORING_BYTES / 1024} KB limit.` }, 413),
+  });
+  base.post("/courses/direct", authoringBodyLimit);
+  base.post("/roadmaps/direct", authoringBodyLimit);
+  base.post("/memories", authoringBodyLimit);
   const api = base
     .openapi(health, (c) => c.json({ ok: true as const }, 200))
     .openapi(listSessions, (c) => c.json(store.listSessions().map(toSessionJson), 200))

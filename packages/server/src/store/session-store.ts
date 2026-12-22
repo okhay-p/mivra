@@ -5,6 +5,7 @@ import { and, asc, desc, eq, inArray, isNull, isNotNull, max, ne, or, sql } from
 import type { Db } from "../db/client.js";
 import type { ModelSelection } from "../model.js";
 import { dropPendingSessionConcepts, settleSessionConcepts } from "./knowledge-store.js";
+import { conceptKey } from "../runtime/learner-context.js";
 import { artifacts, attempts, courses, documentChunks, documents, lessons, memories, messages, notes, reviewSessions, roadmapNodes, roadmaps, runs, sessionDocuments, sessions, syllabusVersions, vaultImports, type RunStatus } from "../db/schema.js";
 
 export type { RunStatus };
@@ -991,13 +992,20 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
           if (!target) return { ok: false, error: { kind: "not_found", message: "Replaced memory not found" } };
           if (target.held) return { ok: false, error: { kind: "conflict", message: "Replaced memory is held until a check is answered" } };
         } else {
-          // Deduplicate against visible active memories only so held memories can't be probed.
+          // Deduplicate against visible active memories only so held memories can't be probed,
+          // and include the normalized concept so claims about distinct concepts are never dropped.
+          const targetConcept = conceptKey(input.concept ?? "");
           const existing = tx
             .select({ memory: memories, held: heldBy(checkKinds) })
             .from(memories)
             .where(and(eq(memories.kind, input.kind), eq(memories.status, "active")))
             .all()
-            .find((row) => !row.held && sameMemoryText(row.memory.text, input.text));
+            .find(
+              (row) =>
+                !row.held &&
+                sameMemoryText(row.memory.text, input.text) &&
+                conceptKey(row.memory.concept ?? "") === targetConcept,
+            );
           if (existing) return { ok: true, memory: existing.memory, created: false };
         }
 

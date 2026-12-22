@@ -55,7 +55,9 @@ mivra schema memory
 
 ### 3. Author a course directly
 
-Choose a **course** for one focused learning goal (3–12 ordered topics). Use `kind: "lessons"` for conceptual learning with interactive checks, or `kind: "project"` for building a project milestone-by-milestone in the learner's own repository.
+Choose a **course** for one focused learning goal:
+- `kind: "lessons"` — conceptual learning with interactive checks (typically 3–12 ordered topics).
+- `kind: "project"` — building a project milestone-by-milestone in the learner's own repository (**3–10 milestones**, per ADR-017).
 
 Pass `--source <your-agent-name>` (for example `--source hermes`) so Mivra tags the course with its provenance:
 
@@ -156,6 +158,6 @@ mivra memory add --kind known --concept "git rebase" --text "Uses interactive re
 ## Guidelines
 
 - **Respect Mivra's boundaries:** Never try to forge mastery or edit finished lessons. `known` memories are ungraded claims that Mivra ranks below graded evidence.
-- **Keep syllabi finite and grounded:** 3–12 focused topics per course, each with a `reason` tied to what you actually know about the user.
+- **Keep syllabi finite and grounded:** 3–12 focused topics for `lessons` courses and 3–10 milestones for `project` courses, each with a `reason` tied to what you actually know about the user.
 - **Reuse existing concept names:** Check `mivra state --json` first and reuse matching concept names from `mastery` so evidence stays linked.
 - **Always pass `--source`:** Identify yourself (e.g. `--source hermes`) so the user can see what you created in Mivra's UI.
