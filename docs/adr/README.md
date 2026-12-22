@@ -25,6 +25,7 @@ Files use four digits (`0010-*.md`); the code cites them as `ADR-010`. The next 
 - [ADR-017](0017-project-milestones-in-the-syllabus.md): a project course's milestones are its syllabus topics, one per lesson; each `mivra check` replaces the milestone's attempt; it freezes with its lesson
 - [ADR-019](0019-roadmaps.md): roadmaps: a branching DAG of course-sized nodes above courses, session-backed, with roadmap-level placement and `inherit` course confirmation (amends ADR-011)
 - [ADR-020](0020-android-thin-client.md): native Android thin client (Kotlin + Jetpack Compose + Material 3 Expressive & Dynamic Color), QR code pairing, native renderers (no WebView), and read-only Room offline cache
+- [ADR-021](0021-cli-direct-authoring.md): direct authoring via HTTP API and CLI for external agents (courses, roadmaps, memories, learner state, provenance; amends ADR-011 and ADR-019)
 
 ## Proposed
 

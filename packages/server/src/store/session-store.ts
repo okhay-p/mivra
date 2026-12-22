@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { RoadmapPlacementSummary } from "@mivra/protocol";
+import { RoadmapPlacementSummary, type CreateCourseDirect } from "@mivra/protocol";
 import type { UIMessage } from "ai";
 import { and, asc, desc, eq, inArray, isNull, isNotNull, max, ne, or, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import type { ModelSelection } from "../model.js";
 import { dropPendingSessionConcepts, settleSessionConcepts } from "./knowledge-store.js";
+import { conceptKey } from "../runtime/learner-context.js";
 import { artifacts, attempts, courses, documentChunks, documents, lessons, memories, messages, notes, reviewSessions, roadmapNodes, roadmaps, runs, sessionDocuments, sessions, syllabusVersions, vaultImports, type RunStatus } from "../db/schema.js";
 
 export type { RunStatus };
@@ -167,7 +168,7 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
         const now = clock();
         const session = { id: randomUUID(), title: goal.trim().slice(0, 60), titleSetByLearner: false, createdAt: now, updatedAt: now };
         tx.insert(sessions).values(session).run();
-        const course = { id: randomUUID(), sessionId: session.id, goal: goal.trim(), kind, placementDepth, status: "interviewing" as const, icon: null, roadmapNodeId: null, preferredLanguage: null, roadmapSuggestion: null, createdAt: now, updatedAt: now };
+        const course = { id: randomUUID(), sessionId: session.id, goal: goal.trim(), kind, placementDepth, status: "interviewing" as const, icon: null, roadmapNodeId: null, preferredLanguage: null, roadmapSuggestion: null, authoredBy: null, createdAt: now, updatedAt: now };
         tx.insert(courses).values(course).run();
         return { course, session };
       });
@@ -248,10 +249,103 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
           roadmapNodeId: input.roadmapNodeId ?? null,
           preferredLanguage: resolvedLanguage,
           roadmapSuggestion: null,
+          authoredBy: null,
           createdAt: now,
           updatedAt: now,
         };
         tx.insert(courses).values(course).run();
+        return { ok: true, course, session, roadmapId };
+      });
+    },
+
+    /**
+     * Creates an active course directly from a validated syllabus, bypassing the placement interview (ADR-021).
+     * Reuses the same roadmap-node validation and language inheritance as `startCourse`.
+     */
+    createDirectCourse(
+      input: CreateCourseDirect,
+    ):
+      | { ok: true; course: CourseRow; session: SessionRow; roadmapId: string | null }
+      | { ok: false; error: { kind: "invalid" | "not_found" | "conflict"; message: string } } {
+      const kind: CourseRow["kind"] = input.kind ?? "lessons";
+      const trimmedGoal = input.goal.trim();
+
+      return db.transaction((tx) => {
+        const now = clock();
+        let roadmapId: string | null = null;
+        let defaultTitle = trimmedGoal.slice(0, 60);
+        let resolvedLanguage: string | null =
+          input.preferredLanguage === undefined ? null : (input.preferredLanguage?.trim() || null);
+
+        if (input.roadmapNodeId) {
+          const node = tx.select().from(roadmapNodes).where(eq(roadmapNodes.id, input.roadmapNodeId)).get();
+          if (!node) {
+            return { ok: false, error: { kind: "not_found", message: "Roadmap node not found" } };
+          }
+          const roadmap = tx.select().from(roadmaps).where(eq(roadmaps.id, node.roadmapId)).get();
+          if (!roadmap) {
+            return { ok: false, error: { kind: "not_found", message: "Roadmap not found" } };
+          }
+          if (node.version !== roadmap.activeVersion) {
+            return { ok: false, error: { kind: "conflict", message: "Only nodes in the active roadmap version can start a course" } };
+          }
+          const existingClaim = tx.select({ id: courses.id }).from(courses).where(eq(courses.roadmapNodeId, node.id)).get();
+          if (existingClaim) {
+            return { ok: false, error: { kind: "conflict", message: "This roadmap node is already claimed by a course" } };
+          }
+          roadmapId = roadmap.id;
+          defaultTitle = node.title.trim().slice(0, 60) || defaultTitle;
+          if (kind === "project" && input.preferredLanguage === undefined && roadmap.placementSummary) {
+            const parsed = RoadmapPlacementSummary.safeParse(roadmap.placementSummary);
+            if (parsed.success && parsed.data.preferredLanguage) {
+              resolvedLanguage = parsed.data.preferredLanguage;
+            }
+          }
+          tx.update(roadmaps).set({ updatedAt: now }).where(eq(roadmaps.id, roadmap.id)).run();
+        }
+
+        const session: SessionRow = {
+          id: randomUUID(),
+          title: input.syllabus.title ?? defaultTitle,
+          titleSetByLearner: false,
+          createdAt: now,
+          updatedAt: now,
+        };
+        tx.insert(sessions).values(session).run();
+
+        const course: CourseRow = {
+          id: randomUUID(),
+          sessionId: session.id,
+          goal: trimmedGoal,
+          kind,
+          placementDepth: "skip",
+          status: "active",
+          icon: input.syllabus.icon ?? null,
+          roadmapNodeId: input.roadmapNodeId ?? null,
+          preferredLanguage: resolvedLanguage,
+          roadmapSuggestion: null,
+          authoredBy: input.authoredBy ?? null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        tx.insert(courses).values(course).run();
+
+        tx.insert(syllabusVersions)
+          .values({
+            id: randomUUID(),
+            courseId: course.id,
+            version: 1,
+            topics: input.syllabus.topics.map((topic) => ({ id: randomUUID(), ...topic })),
+            known: input.syllabus.known,
+            source: "external" as const,
+            triggerLessonId: null,
+            reason: null,
+            changedTopicIds: [],
+            runId: null,
+            createdAt: now,
+          })
+          .run();
+
         return { ok: true, course, session, roadmapId };
       });
     },
@@ -871,9 +965,72 @@ export function createSessionStore(db: Db, clock: () => Date = () => new Date())
         if (tx.select({ id: memories.id }).from(memories).where(ofThisRun).all().length >= MAX_MEMORIES_PER_RUN) {
           return { ok: false, reason: `A reply can save at most ${MAX_MEMORIES_PER_RUN} memories` };
         }
-        const row = { id: randomUUID(), ...fields, status: "pending" as const, replacesId: replaces, noteId: null, roadmapNodeId: null, createdAt: new Date(), editedAt: null };
+        const row = { id: randomUUID(), ...fields, authoredBy: null, status: "pending" as const, replacesId: replaces, noteId: null, roadmapNodeId: null, createdAt: new Date(), editedAt: null };
         tx.insert(memories).values(row).run();
         return { ok: true, memory: row };
+      });
+    },
+
+    /**
+     * Records an active memory authored outside chat (CLI or external agent, ADR-021).
+     * Never writes graded evidence and never supersedes or reveals a held memory.
+     */
+    createExternalMemory(
+      input: { kind: MemoryRow["kind"]; text: string; concept?: string | null; replaces?: string | null; authoredBy?: string | null },
+      checkKinds: string[],
+    ):
+      | { ok: true; memory: MemoryRow; created: boolean }
+      | { ok: false; error: { kind: "not_found" | "conflict"; message: string } } {
+      return db.transaction((tx) => {
+        const replaces = input.replaces ?? null;
+        if (replaces) {
+          const target = tx
+            .select({ held: heldBy(checkKinds) })
+            .from(memories)
+            .where(and(eq(memories.id, replaces), eq(memories.status, "active")))
+            .get();
+          if (!target) return { ok: false, error: { kind: "not_found", message: "Replaced memory not found" } };
+          if (target.held) return { ok: false, error: { kind: "conflict", message: "Replaced memory is held until a check is answered" } };
+        } else {
+          // Deduplicate against visible active memories only so held memories can't be probed,
+          // and include the normalized concept so claims about distinct concepts are never dropped.
+          const targetConcept = conceptKey(input.concept ?? "");
+          const existing = tx
+            .select({ memory: memories, held: heldBy(checkKinds) })
+            .from(memories)
+            .where(and(eq(memories.kind, input.kind), eq(memories.status, "active")))
+            .all()
+            .find(
+              (row) =>
+                !row.held &&
+                sameMemoryText(row.memory.text, input.text) &&
+                conceptKey(row.memory.concept ?? "") === targetConcept,
+            );
+          if (existing) return { ok: true, memory: existing.memory, created: false };
+        }
+
+        if (replaces) {
+          tx.update(memories).set({ status: "superseded" }).where(eq(memories.id, replaces)).run();
+        }
+        const row: MemoryRow = {
+          id: randomUUID(),
+          kind: input.kind,
+          text: input.text,
+          concept: input.concept ?? null,
+          basis: "external",
+          authoredBy: input.authoredBy ?? null,
+          attemptId: null,
+          sessionId: null,
+          runId: null,
+          status: "active",
+          replacesId: replaces,
+          noteId: null,
+          roadmapNodeId: null,
+          createdAt: clock(),
+          editedAt: null,
+        };
+        tx.insert(memories).values(row).run();
+        return { ok: true, memory: row, created: true };
       });
     },
 

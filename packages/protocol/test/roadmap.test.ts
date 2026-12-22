@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   COURSE_KINDS,
   CourseKind,
+  CreateCourseDirect,
+  CreateMemoryInput,
+  CreateRoadmapDirect,
   CreateRoadmapInput,
   PLACEMENT_DEPTHS,
   PatchRoadmapNode,
@@ -152,5 +155,14 @@ describe("roadmap protocol schemas", () => {
       updatedAt: "2026-12-05T00:00:00.000Z",
     });
     expect(view.nodes[0]?.conceptState.pointers?.status).toBe("practicing");
+  });
+
+  it("rejects empty objects for direct authoring schemas (ADR-006, ADR-021)", () => {
+    expect(CreateCourseDirect.safeParse({}).success).toBe(false);
+    expect(CreateRoadmapDirect.safeParse({}).success).toBe(false);
+    expect(CreateMemoryInput.safeParse({}).success).toBe(false);
+    expect(CreateMemoryInput.safeParse({ kind: "misconception", text: "Missing concept" }).success).toBe(false);
+    expect(CreateMemoryInput.safeParse({ kind: "goal", text: "Learn Rust", authoredBy: "hermes\x1b[31m" }).success).toBe(false);
+    expect(CreateMemoryInput.parse({ kind: "known", text: "Uses Rust daily", concept: "ownership", authoredBy: "hermes" }).authoredBy).toBe("hermes");
   });
 });

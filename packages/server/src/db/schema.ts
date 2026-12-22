@@ -139,7 +139,9 @@ export const memories = sqliteTable(
     kind: text("kind", { enum: ["goal", "preference", "misconception", "known"] }).notNull(),
     text: text("text").notNull(),
     concept: text("concept"),
-    basis: text("basis", { enum: ["wrong_answer", "chat", "import", "learner"] }).notNull(),
+    basis: text("basis", { enum: ["wrong_answer", "chat", "import", "learner", "external"] }).notNull(),
+    /** Optional provenance label for externally authored memories (ADR-021), e.g. "hermes" or "cli". */
+    authoredBy: text("authored_by"),
     attemptId: text("attempt_id").references(() => attempts.id, { onDelete: "set null" }),
     sessionId: text("session_id").references(() => sessions.id, { onDelete: "set null" }),
     runId: text("run_id").references(() => runs.id, { onDelete: "set null" }),
@@ -234,7 +236,7 @@ export const placementDepths = ["quick", "thorough", "skip", "inherit"] as const
 export const courseKinds = ["lessons", "project"] as const;
 export const roadmapPlacementDepths = ["quick", "thorough", "skip"] as const;
 export const roadmapAssertions = ["skipped", "known"] as const;
-export const roadmapVersionSources = ["interview", "tutor", "undo"] as const;
+export const roadmapVersionSources = ["interview", "tutor", "undo", "external"] as const;
 
 /**
  * A learning roadmap (ADR-019): a session-backed branching DAG of 4-15 course-sized nodes above courses.
@@ -254,6 +256,8 @@ export const roadmaps = sqliteTable(
     placementCompletedAt: integer("placement_completed_at", { mode: "timestamp_ms" }),
     /** 0 while interviewing; >= 1 once version 1 is created. */
     activeVersion: integer("active_version").notNull().default(0),
+    /** Optional provenance label when created directly via CLI or an external agent (ADR-021). */
+    authoredBy: text("authored_by"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
   },
@@ -349,6 +353,8 @@ export const courses = sqliteTable(
     preferredLanguage: text("preferred_language"),
     /** The tutor's suggestion, during placement, to plan this broad goal as a roadmap instead (ADR-019); null if none. */
     roadmapSuggestion: text("roadmap_suggestion", { mode: "json" }).$type<{ reason: string }>(),
+    /** Optional provenance label when created directly via CLI or an external agent (ADR-021). */
+    authoredBy: text("authored_by"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
   },
@@ -375,8 +381,8 @@ export const syllabusVersions = sqliteTable(
     version: integer("version").notNull(),
     topics: text("topics", { mode: "json" }).notNull(),
     known: text("known", { mode: "json" }).notNull(),
-    /** Who made this version: the interview, the tutor on request (Change), or adaptive generation (ADR-011). */
-    source: text("source", { enum: ["interview", "tutor", "adaptive", "undo"] }).notNull().default("interview"),
+    /** Who made this version: the interview, the tutor on request (Change), adaptive generation (ADR-011), or external authoring (ADR-021). */
+    source: text("source", { enum: ["interview", "tutor", "adaptive", "undo", "external"] }).notNull().default("interview"),
     /** For an adaptive change, the finished lesson whose results prompted it: at most one change per lesson. */
     triggerLessonId: text("trigger_lesson_id"),
     /** Why it changed, shown to the learner. Null for the first version. */

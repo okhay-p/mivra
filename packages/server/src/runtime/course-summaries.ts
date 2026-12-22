@@ -17,6 +17,8 @@ export interface CourseSummary {
   topics: { title: string; finished: boolean }[];
   /** When the course was completed: its last lesson's finish. Undefined unless complete. */
   completedAt?: Date;
+  /** Optional provenance label when created directly via CLI or an external agent (ADR-021). */
+  authoredBy?: string | null;
 }
 
 /**
@@ -38,6 +40,7 @@ export function courseSummaries(store: SessionStore, lessons: LessonStore, optio
       status: course.status,
       topics,
       ...(course.status === "complete" ? { completedAt: lastFinish ?? course.updatedAt } : {}),
+      authoredBy: course.authoredBy ?? null,
     };
   });
 }

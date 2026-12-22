@@ -42,7 +42,7 @@ export interface ExportMemory {
   kind: "goal" | "preference" | "misconception" | "known";
   text: string;
   concept: string | null;
-  basis: "wrong_answer" | "chat" | "import" | "learner";
+  basis: "wrong_answer" | "chat" | "import" | "learner" | "external";
   noteId: string | null;
   createdAt: Date;
   editedAt: Date | null;
@@ -182,6 +182,7 @@ const basisLabel: Record<ExportMemory["basis"], string> = {
   chat: "what you said in chat",
   import: "your notes",
   learner: "what you marked as known",
+  external: "an external agent or CLI",
 };
 
 /** The vault's files, in a stable order: the index, then concepts, then memories. */

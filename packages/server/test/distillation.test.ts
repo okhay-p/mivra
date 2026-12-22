@@ -592,6 +592,7 @@ describe("known memories in the tutor's context", () => {
     text: "Has notes on recursion.",
     concept: "Recursion",
     basis: "import",
+    authoredBy: null,
     attemptId: null,
     sessionId: null,
     runId: null,

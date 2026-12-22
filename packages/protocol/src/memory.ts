@@ -28,8 +28,42 @@ export const RememberInput = z
   });
 export type RememberInput = z.infer<typeof RememberInput>;
 
-/** How a memory is supported: a graded wrong answer, only something said in chat, the learner's imported notes, or a direct learner assertion (e.g. marking a roadmap node known). */
-export const MemoryBasis = z.enum(["wrong_answer", "chat", "import", "learner"]);
+/** Short provenance tag naming the external agent or CLI that authored an entry (ADR-021), e.g. "hermes" or "cli". */
+export const ExternalSource = z
+  .string()
+  .trim()
+  .min(1)
+  .max(60)
+  .refine((v) => !/[\p{Cc}\p{Cf}]/u.test(v), "Source label must not contain control characters");
+export type ExternalSource = z.infer<typeof ExternalSource>;
+
+/** Body of POST /memories: a memory recorded from outside chat (e.g. CLI or an external agent, ADR-021). */
+export const CreateMemoryInput = z
+  .object({
+    kind: MemoryKind.describe(
+      "goal = what they want to learn or do; preference = how they like to learn; misconception = something they believe that is wrong; known = prior knowledge observed outside Mivra (ranked below graded evidence).",
+    ),
+    text: MemoryText.describe("One short sentence about the learner."),
+    concept: z
+      .string()
+      .trim()
+      .min(1)
+      .max(80)
+      .optional()
+      .describe("Required for a misconception: the concept it is about. Optional for known/goal/preference."),
+    replaces: z.string().trim().min(1).optional().describe("The id of an active memory this one corrects or updates."),
+    authoredBy: ExternalSource.optional().describe('Optional source label shown in Mivra, e.g. "hermes" or "cli".'),
+  })
+  .strict()
+  .superRefine((input, ctx) => {
+    if (input.kind === "misconception" && !input.concept) {
+      ctx.addIssue({ code: "custom", path: ["concept"], message: "A misconception needs a concept" });
+    }
+  });
+export type CreateMemoryInput = z.infer<typeof CreateMemoryInput>;
+
+/** How a memory is supported: a graded wrong answer, only something said in chat, the learner's imported notes, a direct learner assertion (e.g. marking a roadmap node known), or an external agent/CLI (ADR-021). */
+export const MemoryBasis = z.enum(["wrong_answer", "chat", "import", "learner", "external"]);
 export type MemoryBasis = z.infer<typeof MemoryBasis>;
 
 /**
@@ -46,6 +80,8 @@ export const MemoryView = z
     basis: MemoryBasis.nullable(),
     /** For basis `import`, the note it was drawn from. Null otherwise, and while held. */
     source: z.object({ noteId: z.string(), importId: z.string(), importName: z.string(), path: z.string(), title: z.string() }).strict().nullable(),
+    /** Optional provenance tag for externally authored memories (ADR-021), e.g. "hermes". Null while held or unset. */
+    authoredBy: z.string().nullable().optional(),
     createdAt: z.string().datetime(),
     editedAt: z.string().datetime().nullable(),
   })

@@ -444,6 +444,11 @@ describe("CourseBar", () => {
     expect(screen.queryByRole("button", { name: /Systems/ })).toBeNull();
   });
 
+  it("shows a provenance badge when authored externally", () => {
+    render(<CourseBar course={{ ...course, authoredBy: "hermes", syllabus: { ...course.syllabus!, source: "external" } }} />);
+    expect(screen.getByText("By hermes")).toBeTruthy();
+  });
+
   it("offers to turn a broad goal into a roadmap when the tutor suggests it, before the first lesson", async () => {
     const onTurnIntoRoadmap = vi.fn().mockResolvedValueOnce("Couldn't start it").mockResolvedValueOnce(undefined);
     const suggested = { ...course, status: "interviewing" as const, syllabus: null, roadmapSuggestion: { reason: "Systems programming spans several courses." } };

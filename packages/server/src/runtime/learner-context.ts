@@ -123,8 +123,9 @@ export function learnerContext(
       "Use it to build on what they know and revisit what they got wrong. When a check covers one of these concepts, reuse its exact name.",
     );
   }
-  const modelMemories = memories.filter((m) => m.basis !== "learner");
-  const learnerClaims = memories.filter((m) => m.basis === "learner");
+  const isClaimedKnown = (m: MemoryRow) => m.basis === "learner" || (m.basis === "external" && m.kind === "known");
+  const modelMemories = memories.filter((m) => !isClaimedKnown(m));
+  const learnerClaims = memories.filter(isClaimedKnown);
   if (modelMemories.length > 0) {
     const rows = modelMemories.map((m) => ({
       id: m.id,
@@ -132,15 +133,16 @@ export function learnerContext(
       text: m.text,
       ...(m.concept ? { concept: m.concept } : {}),
       basis: m.basis,
+      ...(m.authoredBy ? { authoredBy: m.authoredBy } : {}),
       ...(m.editedAt ? { editedByLearner: true } : {}),
       saved: m.createdAt.toISOString().slice(0, 10),
     }));
     sections.push(
-      "Their memories: your own earlier notes, which may be wrong. A basis of wrong_answer is backed by a graded answer, which may be old; chat is only an impression, so treat it tentatively. Trust anything editedByLearner.",
+      "Their memories: earlier notes, which may be wrong. A basis of wrong_answer is backed by a graded answer, which may be old; chat is only an impression; external was recorded by an external agent or CLI (treat as an ungraded note; graded evidence always outranks it). Trust anything editedByLearner.",
       `<learner_memories>\n${dataRows(rows)}\n</learner_memories>`,
     );
   }
-  // Ranked below graded evidence (ADR-014, ADR-019): a self-reported claim never overrides graded answers.
+  // Ranked below graded evidence (ADR-014, ADR-019, ADR-021): a self-reported or external claim never overrides graded answers.
   if (learnerClaims.length > 0) {
     const rows = learnerClaims.map((m) => ({
       id: m.id,
@@ -148,11 +150,12 @@ export function learnerContext(
       text: m.text,
       ...(m.concept ? { concept: m.concept } : {}),
       basis: m.basis,
+      ...(m.authoredBy ? { authoredBy: m.authoredBy } : {}),
       ...(m.editedAt ? { editedByLearner: true } : {}),
       saved: m.createdAt.toISOString().slice(0, 10),
     }));
     sections.push(
-      "Topics or concepts the learner marked as known (e.g. on a roadmap), ranked below their graded record (<learner_concepts>): treat these as self-reported claims, not proven mastery. Graded evidence always outranks them, so a wrong answer on a claimed concept still signals a gap to revisit.",
+      "Topics or concepts marked as known (e.g. on a roadmap or by an external agent), ranked below their graded record (<learner_concepts>): treat these as ungraded claims, not proven mastery. Graded evidence always outranks them, so a wrong answer on a claimed concept still signals a gap to revisit.",
       `<learner_claimed_known>\n${dataRows(rows)}\n</learner_claimed_known>`,
     );
   }

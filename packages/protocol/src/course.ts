@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ExternalSource } from "./memory.js";
 
 /**
  * Courses (ADR-011): one learning goal, a placement interview, then a syllabus of ordered topics
@@ -265,7 +266,7 @@ export type SyllabusTopic = z.infer<typeof SyllabusTopic>;
 export const SyllabusView = z
   .object({
     version: z.number().int().positive(),
-    source: z.enum(["interview", "tutor", "adaptive", "undo"]),
+    source: z.enum(["interview", "tutor", "adaptive", "undo", "external"]),
     reason: z.string().nullable(),
     changedTopicIds: z.array(z.string()),
     /** Whether the learner can undo this version: an automatic change none of whose new topics has started. */
@@ -276,6 +277,72 @@ export const SyllabusView = z
   })
   .strict();
 export type SyllabusView = z.infer<typeof SyllabusView>;
+
+/** Allowed `known[].source` values for direct syllabi: placement tests don't run for direct courses (ADR-021). */
+export const DirectKnownSource = z.enum(["memory", "guess"]);
+export type DirectKnownSource = z.infer<typeof DirectKnownSource>;
+
+/** Strict syllabus input for direct external authoring (ADR-021): rejects invalid title/icon instead of silently dropping them, forbids placement-test attribution, and stays OpenAPI-serializable. */
+export const DirectSyllabusInput = z
+  .object({
+    title: z
+      .string()
+      .trim()
+      .min(1)
+      .max(COURSE_TITLE_MAX)
+      .optional()
+      .describe('A short name for the course, 2-5 words, shown in the sidebar, e.g. "Discrete Math: Induction".'),
+    icon: CourseIcon.optional().describe("Optional subject icon (Lucide name from courseIcons)."),
+    topics: SyllabusInput.shape.topics.describe(
+      "The ordered topics, first to learn first (1-20 for lessons courses; 3-10 milestones when kind is project, per ADR-017). Each topic gets one lesson.",
+    ),
+    known: z
+      .array(
+        z
+          .object({
+            concept: ConceptName,
+            source: DirectKnownSource.describe(
+              "memory = from their record or memories; guess = your inference. Never attribute to a placement test when creating a course directly.",
+            ),
+            note: z.string().trim().min(1).max(200),
+          })
+          .strict(),
+      )
+      .max(20)
+      .describe("What the learner already knows or doesn't, labelled as memory or guess. Shown to the learner."),
+  })
+  .strict()
+  .superRefine((input, ctx) => {
+    const seen = new Set<string>();
+    input.topics.forEach((topic, i) => {
+      const key = topic.title.trim().toLowerCase();
+      if (seen.has(key)) ctx.addIssue({ code: "custom", path: ["topics", i, "title"], message: "Topic titles must be distinct" });
+      seen.add(key);
+    });
+  });
+export type DirectSyllabusInput = z.infer<typeof DirectSyllabusInput>;
+
+/** Body of POST /courses/direct: creates an active course directly from a validated syllabus (ADR-021). */
+export const CreateCourseDirect = z
+  .object({
+    goal: CourseGoal,
+    kind: CourseKind.optional(),
+    roadmapNodeId: z.string().trim().min(1).optional(),
+    preferredLanguage: PreferredLanguage.nullable().optional(),
+    syllabus: DirectSyllabusInput,
+    authoredBy: ExternalSource.optional().describe('Optional provenance label shown in Mivra, e.g. "hermes" or "cli".'),
+  })
+  .strict()
+  .superRefine((input, ctx) => {
+    if (input.kind === "project" && (input.syllabus.topics.length < 3 || input.syllabus.topics.length > 10)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["syllabus", "topics"],
+        message: "A project course needs 3 to 10 milestones (ADR-017).",
+      });
+    }
+  });
+export type CreateCourseDirect = z.infer<typeof CreateCourseDirect>;
 
 export const CourseStatus = z.enum(["interviewing", "active", "complete"]);
 export type CourseStatus = z.infer<typeof CourseStatus>;
@@ -321,6 +388,8 @@ export const CourseView = z
     roadmap: CourseRoadmapRef.nullable().optional(),
     /** Set when the tutor judged the goal too broad for one course during placement and suggests a roadmap instead (ADR-019). */
     roadmapSuggestion: RoadmapSuggestion.nullable().optional(),
+    /** Optional provenance label when created directly via CLI or an external agent (ADR-021). */
+    authoredBy: z.string().nullable().optional(),
     createdAt: z.string().datetime(),
   })
   .strict();
@@ -343,6 +412,8 @@ export const CourseSummaryView = z
     topicCount: z.number().int().nonnegative(),
     /** When the course was completed; null unless it is complete. */
     completedAt: z.string().datetime().nullable(),
+    /** Optional provenance label when created directly via CLI or an external agent (ADR-021). */
+    authoredBy: z.string().nullable().optional(),
   })
   .strict();
 export type CourseSummaryView = z.infer<typeof CourseSummaryView>;

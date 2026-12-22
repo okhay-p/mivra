@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { CourseKind, CourseSummaryView, MAX_GOAL_CHARS, COURSE_TITLE_MAX } from "./course.js";
 import { MasterySummary } from "./knowledge.js";
+import { ExternalSource } from "./memory.js";
 
 /**
  * Roadmaps (ADR-019): a session-backed, validated branching DAG of 4-15 course-sized nodes above courses.
@@ -187,11 +188,32 @@ export const UpdateRoadmapInput = z
   .strict();
 export type UpdateRoadmapInput = z.infer<typeof UpdateRoadmapInput>;
 
+/** Body of POST /roadmaps/direct: creates an active roadmap directly from a validated DAG (ADR-021). */
+export const CreateRoadmapDirect = z
+  .object({
+    goal: RoadmapGoal,
+    title: z
+      .string()
+      .trim()
+      .min(1)
+      .max(ROADMAP_TITLE_MAX)
+      .optional()
+      .describe('A short name for the roadmap, 2-5 words, shown in the sidebar, e.g. "Systems Programming Roadmap".'),
+    placementSummary: RoadmapPlacementSummaryInput.describe(
+      "Structured summary of the learner's background, target depth, and preferred language.",
+    ),
+    nodes: CreateRoadmapInput.shape.nodes,
+    edges: CreateRoadmapInput.shape.edges,
+    authoredBy: ExternalSource.optional().describe('Optional provenance label shown in Mivra, e.g. "hermes" or "cli".'),
+  })
+  .strict();
+export type CreateRoadmapDirect = z.infer<typeof CreateRoadmapDirect>;
+
 /** Body of POST /roadmaps/:id/undo: the version being undone, which must still be the active one. */
 export const UndoRoadmapChange = z.object({ version: z.number().int().positive() }).strict();
 export type UndoRoadmapChange = z.infer<typeof UndoRoadmapChange>;
 
-export const RoadmapVersionSource = z.enum(["interview", "tutor", "undo"]);
+export const RoadmapVersionSource = z.enum(["interview", "tutor", "undo", "external"]);
 export type RoadmapVersionSource = z.infer<typeof RoadmapVersionSource>;
 
 /** The latest change to a roadmap, for highlighting and Undo (ADR-019 Phase 4, mirroring ADR-011's syllabus change). */
@@ -259,8 +281,30 @@ export const RoadmapView = z
     change: RoadmapChangeView.nullable(),
     nodes: z.array(RoadmapNodeView),
     edges: z.array(RoadmapEdge),
+    /** Set to "external" when version 1 was authored directly via CLI/HTTP rather than an in-app interview (ADR-021). */
+    origin: z.enum(["interview", "external"]).optional(),
+    /** Optional provenance label when created directly via CLI or an external agent (ADR-021). */
+    authoredBy: z.string().nullable().optional(),
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
   })
   .strict();
 export type RoadmapView = z.infer<typeof RoadmapView>;
+
+/** Compact roadmap summary for listing roadmaps and learner state snapshots (ADR-021). */
+export const RoadmapSummaryView = z
+  .object({
+    id: z.string(),
+    sessionId: z.string(),
+    title: z.string(),
+    goal: z.string(),
+    status: RoadmapStatus,
+    nodeCount: z.number().int().nonnegative(),
+    nodesDone: z.number().int().nonnegative(),
+    nodesInProgress: z.number().int().nonnegative(),
+    authoredBy: z.string().nullable().optional(),
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
+export type RoadmapSummaryView = z.infer<typeof RoadmapSummaryView>;

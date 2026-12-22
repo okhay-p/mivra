@@ -380,6 +380,11 @@ export function CourseBar({
             Project
           </Badge>
         )}
+        {(course.authoredBy || syllabus?.source === "external") && (
+          <Badge variant="outline" className="border-border-strong bg-card text-muted-foreground shrink-0 font-mono text-[0.6875rem] font-medium tracking-[0.06em] uppercase">
+            {course.authoredBy ? `By ${course.authoredBy}` : "External"}
+          </Badge>
+        )}
         {syllabus && (
           <CollapsibleTrigger asChild>
             <Button variant="ghost" size="sm" className="ml-auto shrink-0">

@@ -75,6 +75,86 @@ describe("the command line", () => {
     expect(() => parseCommand(["token", "extra"])).toThrow(/Unexpected/);
   });
 
+  it("reads direct authoring, state, memory and schema commands", () => {
+    expect(parseCommand(["state"])).toEqual({ name: "state", json: false });
+    expect(parseCommand(["state", "--json"])).toEqual({ name: "state", json: true });
+
+    expect(parseCommand(["courses"])).toEqual({ name: "courses-list", json: false });
+    expect(parseCommand(["courses", "list", "--json"])).toEqual({ name: "courses-list", json: true });
+    expect(parseCommand(["course", "show", "c1", "--json"])).toEqual({ name: "courses-show", id: "c1", json: true });
+    expect(parseCommand(["courses", "create", "--stdin", "--source", "hermes", "--json"])).toEqual({
+      name: "courses-create",
+      stdin: true,
+      source: "hermes",
+      json: true,
+    });
+    expect(parseCommand(["courses", "create", "--file", "./plan.json"])).toEqual({
+      name: "courses-create",
+      stdin: false,
+      file: "./plan.json",
+      json: false,
+    });
+
+    expect(parseCommand(["roadmaps"])).toEqual({ name: "roadmaps-list", json: false });
+    expect(parseCommand(["roadmaps", "list", "--json"])).toEqual({ name: "roadmaps-list", json: true });
+    expect(parseCommand(["roadmap", "show", "r1"])).toEqual({ name: "roadmaps-show", id: "r1", json: false });
+    expect(parseCommand(["roadmaps", "create", "--stdin", "--source", "hermes"])).toEqual({
+      name: "roadmaps-create",
+      stdin: true,
+      source: "hermes",
+      json: false,
+    });
+
+    expect(parseCommand(["memory", "add", "--kind", "preference", "--text", "Code first", "--source", "hermes", "--json"])).toEqual({
+      name: "memory-add",
+      kind: "preference",
+      text: "Code first",
+      source: "hermes",
+      json: true,
+    });
+    expect(parseCommand(["memory", "add", "--kind", "misconception", "--text", "Confuses stack and heap", "--concept", "memory"])).toEqual({
+      name: "memory-add",
+      kind: "misconception",
+      text: "Confuses stack and heap",
+      concept: "memory",
+      json: false,
+    });
+
+    expect(parseCommand(["schema", "course"])).toEqual({ name: "schema", target: "course" });
+    expect(parseCommand(["schema", "roadmap"])).toEqual({ name: "schema", target: "roadmap" });
+    expect(parseCommand(["schema", "memory"])).toEqual({ name: "schema", target: "memory" });
+
+    for (const argv of [
+      ["state", "extra"],
+      ["state", "--local"],
+      ["state", "--server", "https://h.ts.net"],
+      ["courses", "show"],
+      ["courses", "create"],
+      ["courses", "create", "--stdin", "--local"],
+      ["courses", "create", "--stdin", "--server", "https://h.ts.net"],
+      ["courses", "create", "--stdin", "--file", "a.json"],
+      ["courses", "create", "--stdin", "--source", "  "],
+      ["courses", "bogus"],
+      ["roadmaps", "show"],
+      ["roadmaps", "create"],
+      ["roadmaps", "create", "--stdin", "--local"],
+      ["roadmaps", "create", "--stdin", "--file", "a.json"],
+      ["roadmaps", "bogus"],
+      ["memory"],
+      ["memory", "list"],
+      ["memory", "add", "--kind", "goal", "--text", "x", "--local"],
+      ["memory", "add", "--kind", "goal", "--text", "x", "--server", "https://h.ts.net"],
+      ["memory", "add", "--kind", "bogus", "--text", "x"],
+      ["memory", "add", "--kind", "goal"],
+      ["memory", "add", "--kind", "misconception", "--text", "x"],
+      ["schema"],
+      ["schema", "course", "--local"],
+      ["schema", "bogus"],
+    ]) {
+      expect(() => parseCommand(argv), argv.join(" ")).toThrow(UsageError);
+    }
+  });
+
   it("has help and version flags", () => {
     expect(parseCommand(["--help"])).toEqual({ name: "help" });
     expect(parseCommand(["-v"])).toEqual({ name: "version" });
